@@ -1,0 +1,1439 @@
+// Offline smoke test for KorgAI: loads the compiled shared library and drives
+// it with a tiny fake Recoil AI callback for a few thousand frames.
+// Build & run: g++ -std=c++17 -Ithird_party/recoil tests/mock_test.cpp -ldl -o /tmp/korgai_test && /tmp/korgai_test
+
+#include "ExternalAI/Interface/AISCommands.h"
+#include "ExternalAI/Interface/AISEvents.h"
+#include "ExternalAI/Interface/SSkirmishAICallback.h"
+
+#include <dlfcn.h>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct UnitDef {
+    std::string name;
+    float metal = 0, energy = 0, speed = 0;
+    bool builder = false, attack = false;
+    float extracts = 0, energyMake = 0, wind = 0, upkeep = 0, range = 0, radar = 0;
+    std::vector<int> builds;
+    float health = 100.0f;
+    bool air = false;
+    bool assist = false;
+    float buildDistance = 0.0f;
+    float metalMake = 0.0f;
+    float jammerRadius = 0.0f;
+    float minWater = 0.0f;
+    float maxWater = 0.0f;
+    bool resurrect = false;
+};
+
+struct Unit {
+    int id = 0;
+    int def = 0;
+    float x = 0, y = 0, z = 0;
+    bool beingBuilt = false;
+    int busyUntil = -1;
+    float health = 0.0f;
+    float maxHealth = 0.0f;
+    int team = 1;
+    int guardTarget = -1;
+    int stockpile = 0;
+    int stockpileQueued = 0;
+};
+
+struct Feature {
+    int id = 0;
+    int def = 0;
+    float x = 0.0f, z = 0.0f;
+    bool reclaimable = false;
+    float metal = 0.0f;
+    float reclaimLeft = 0.0f;
+    int resurrectDef = -1;
+};
+
+struct Order {
+    int unit;
+    int def;
+    float x, z;
+    bool factory;
+    int finishFrame;
+};
+
+struct World {
+    int frame = 0;
+    std::map<int, UnitDef> defs;
+    std::map<int, Unit> units;
+    std::map<int, Unit> allyUnits;
+    std::map<int, Unit> enemyUnits;
+    std::map<int, Unit> neutralUnits;
+    bool spawnNeutralFrames = false;
+    int labOrders = 0;
+    std::vector<Order> orders;
+    std::vector<std::pair<int, int>> factoryQueue; // (factory unit id, def id)
+    std::map<int, int> factoryFinish;
+    int nextUnitId = 100;
+    float mapW = 1600.0f, mapH = 1200.0f;
+    float home[3] = {200.0f, 10.0f, 200.0f};
+    std::vector<float> spots = {260.0f, 50.0f, 240.0f, 420.0f, 50.0f, 360.0f, 520.0f, 50.0f, 520.0f, 1450.0f, 50.0f, 1000.0f};
+    float metalIncome = 4.0f, energyIncome = 30.0f;
+    float minWind = 4.0f, maxWind = 10.0f; // average 7 -> solar preferred
+    int humanTeam = -1;
+    float humanAvoidX = -1.0f, humanAvoidZ = -1.0f;
+    int ordersNearHuman = 0;
+    bool pondOnly = false;
+    float pondX = 1200.0f, pondZ = 700.0f, pondR = 150.0f;
+    float maxFightDist = 0.0f;
+    int rejectBuildDefOnce = -1;
+    int rejectedConsumed = 0;
+    int rejectBuildDefAlways = -1;
+    int rejectedAlways = 0;
+    int myTeam = 1;
+    int buildOrders = 0, fightOrders = 0, chatCount = 0, badCommands = 0, reclaimOrders = 0;
+    int unsnappedOrders = 0, deniedMexOrders = 0;
+    float blockedMexX = -1.0f, blockedMexZ = -1.0f;
+    int mexOrdersAtBlockedSpot = 0;
+    int guardOrders = 0, repairOrders = 0;
+    int resurrectOrders = 0, stockpileOrders = 0, launchOrders = 0, specialBuildOrders = 0;
+    std::map<int, Feature> features;
+    std::map<std::string, std::string> options;
+    bool hasWater = false;
+    float waterStartX = 900.0f;
+    std::string logText;
+};
+
+World g;
+
+float worldElevation(float x, float z) {
+    if (g.hasWater) {
+        if (g.pondOnly) {
+            float dx = x - g.pondX, dz = z - g.pondZ;
+            return (dx * dx + dz * dz <= g.pondR * g.pondR) ? -50.0f : 50.0f;
+        }
+        if (x > g.waterStartX) return -50.0f;
+    }
+    return 50.0f;
+}
+
+int fakeGame_getMyTeam(int) { return g.myTeam; }
+int fakeSkirmishAI_getTeamId(int) { return 1; }
+int fakeGetResourceByName(int, const char* name) {
+    if (std::strcmp(name, "Metal") == 0) return 0;
+    if (std::strcmp(name, "Energy") == 0) return 1;
+    return -1;
+}
+void fakeLog(int, const char* msg) {
+    std::printf("  [log] %s\n", msg);
+    if (msg) { g.logText += msg; g.logText += "\n"; }
+}
+
+Unit* findAnyUnit(int id) {
+    auto it = g.units.find(id);
+    if (it != g.units.end()) return &it->second;
+    auto ait = g.allyUnits.find(id);
+    if (ait != g.allyUnits.end()) return &ait->second;
+    auto eit = g.enemyUnits.find(id);
+    return eit == g.enemyUnits.end() ? nullptr : &eit->second;
+}
+
+int fakeUnitGetTeam(int, int id) {
+    Unit* u = findAnyUnit(id);
+    return u ? u->team : -1;
+}
+
+bool isMexDefName(const std::string& n) {
+    return n == "armmex" || n == "armmoho" || n == "cormex" || n == "cormoho" ||
+           n == "legmex" || n == "legmoho";
+}
+bool isCortexMexModel(const std::string& n) {
+    return n == "cormex" || n == "cormoho";
+}
+
+int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
+    if (topic == COMMAND_SEND_TEXT_MESSAGE) {
+        auto* c = static_cast<SSendTextMessageCommand*>(data);
+        std::printf("  [chat] %s\n", c->text ? c->text : "");
+        g.chatCount++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_BUILD) {
+        auto* c = static_cast<SBuildUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end()) { g.badCommands++; return -1; }
+        if (!c->buildPos_posF3 && c->toBuildUnitDefId != 0) {
+            // Factory order; allowed.
+        } else if (uit->second.def == 34 || uit->second.def == 35 || uit->second.def == 43) {
+            // Base builder pad / assist drones / resurrection bots have empty
+            // build lists and must never be given construction orders.
+            g.specialBuildOrders++;
+        }
+        if (!g.defs.count(c->toBuildUnitDefId)) { g.badCommands++; return -1; }
+        if (c->buildPos_posF3) {
+            const std::string& bn = g.defs[c->toBuildUnitDefId].name;
+            float bx = c->buildPos_posF3[0], bz = c->buildPos_posF3[2];
+            if (bn == "armmex" && g.blockedMexX >= 0.0f) {
+                float dx = bx - g.blockedMexX, dz = bz - g.blockedMexZ;
+                if (dx * dx + dz * dz < 120.0f * 120.0f) g.mexOrdersAtBlockedSpot++;
+            }
+            if (g.humanAvoidX >= 0.0f) {
+                float dx = bx - g.humanAvoidX, dz = bz - g.humanAvoidZ;
+                if (dx * dx + dz * dz < 500.0f * 500.0f) g.ordersNearHuman++;
+            }
+            if (isMexDefName(bn)) {
+                // Mimic BAR's Deny Invalid Mex Orders gadget: a new/upgrade
+                // mex order is accepted only at the exact base position of any
+                // existing allied mex on that spot (not its shifted model midPos).
+                auto deniedByExisting = [&](const std::map<int, Unit>& mp) {
+                    for (const auto& kv : mp) {
+                        const Unit& u = kv.second;
+                        auto dit = g.defs.find(u.def);
+                        if (dit == g.defs.end() || !isMexDefName(dit->second.name)) continue;
+                        float dx = u.x - bx, dz = u.z - bz;
+                        if (dx * dx + dz * dz > 180.0f * 180.0f) continue;
+                        if (std::fabs(u.x - bx) > 0.01f || std::fabs(u.z - bz) > 0.01f)
+                            return true;
+                    }
+                    return false;
+                };
+                if (deniedByExisting(g.units) || deniedByExisting(g.allyUnits)) {
+                    g.deniedMexOrders++;
+                    g.buildOrders++;
+                    return 0; // silent gadget rejection
+                }
+            }
+        }
+        if (c->toBuildUnitDefId == g.rejectBuildDefAlways) {
+            // Simulate a placement that is rejected every single time.
+            g.rejectedAlways++;
+            g.buildOrders++;
+            return 0;
+        }
+        if (c->toBuildUnitDefId == g.rejectBuildDefOnce && !g.rejectedConsumed) {
+            // Simulate engine silently rejecting a placement while still
+            // acknowledging the AI command.
+            g.rejectedConsumed = 1;
+            g.buildOrders++;
+            return 0;
+        }
+        bool factory = c->buildPos_posF3 == nullptr;
+        if (!factory) {
+            // A non-shift build order replaces the builder's previous command.
+            // Drop any uncompleted order for this builder to mirror Recoil;
+            // this catches AI bugs that overwrite solar/factory with mex/converter.
+            for (auto it = g.orders.begin(); it != g.orders.end();) {
+                if (it->unit == c->unitId && !it->factory) it = g.orders.erase(it);
+                else ++it;
+            }
+            uit->second.busyUntil = -1;
+            uit->second.guardTarget = -1;
+        } else {
+            uit->second.guardTarget = -1;
+        }
+        float x = factory ? uit->second.x : c->buildPos_posF3[0];
+        float z = factory ? uit->second.z : c->buildPos_posF3[2];
+        if (!factory) {
+            // Every mock def uses the default even 4x4 footprint: engine
+            // Pos2BuildPos snaps these to multiples of 16. Verify KorgAI sends
+            // pre-snapped positions so BAR's build-command gadgets don't rewrite
+            // the command mid-build.
+            if (std::fmod(x, 16.0f) != 0.0f || std::fmod(z, 16.0f) != 0.0f) g.unsnappedOrders++;
+        }
+        if (!factory) {
+            Order o{c->unitId, c->toBuildUnitDefId, x, z, false, g.frame + 90};
+            g.orders.push_back(o);
+            uit->second.busyUntil = g.frame + 90;
+            if (g.spawnNeutralFrames) {
+                Unit nf;
+                nf.id = g.nextUnitId++;
+                nf.def = c->toBuildUnitDefId;
+                nf.x = x; nf.z = z;
+                nf.beingBuilt = true;
+                nf.team = 1;
+                g.neutralUnits[nf.id] = nf;
+            }
+        } else {
+            // Factory production is handled through factoryQueue only; it does
+            // not also create a ground-builder Order.
+            g.factoryQueue.push_back({c->unitId, c->toBuildUnitDefId});
+            if (g.factoryQueue.size() == 1) g.factoryFinish[c->unitId] = g.frame + 90;
+        }
+        if (c->toBuildUnitDefId == 3) g.labOrders++;
+        g.buildOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_RECLAIM_FEATURE) {
+        auto* c = static_cast<SReclaimFeatureUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end() || g.features.find(c->toReclaimFeatureId) == g.features.end()) {
+            g.badCommands++; return -1;
+        }
+        uit->second.busyUntil = g.frame + 60;
+        uit->second.guardTarget = -1;
+        g.reclaimOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_REPAIR) {
+        auto* c = static_cast<SRepairUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        Unit* target = findAnyUnit(c->toRepairUnitId);
+        if (uit == g.units.end() || target == nullptr) { g.badCommands++; return -1; }
+        uit->second.busyUntil = g.frame + 30;
+        uit->second.guardTarget = -1;
+        g.repairOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_GUARD) {
+        auto* c = static_cast<SGuardUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        Unit* target = findAnyUnit(c->toGuardUnitId);
+        if (uit == g.units.end() || target == nullptr) { g.badCommands++; return -1; }
+        uit->second.guardTarget = c->toGuardUnitId;
+        uit->second.busyUntil = -1;
+        g.guardOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_RESURRECT_AREA) {
+        auto* c = static_cast<SResurrectAreaUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end()) { g.badCommands++; return -1; }
+        uit->second.busyUntil = g.frame + 60;
+        uit->second.guardTarget = -1;
+        g.resurrectOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_STOCKPILE) {
+        auto* c = static_cast<SStockpileUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end()) { g.badCommands++; return -1; }
+        int add = (c->options & UNIT_COMMAND_OPTION_SHIFT_KEY) ? 5 : 1;
+        uit->second.stockpile = std::min(20, uit->second.stockpile + add);
+        g.stockpileOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_ATTACK_AREA) {
+        auto* c = static_cast<SAttackAreaUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end() || c->toAttackPos_posF3 == nullptr) { g.badCommands++; return -1; }
+        uit->second.busyUntil = g.frame + 120;
+        if (uit->second.def == 37 && uit->second.stockpile > 0) {
+            uit->second.stockpile--;
+            g.launchOrders++;
+        }
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_FIGHT) {
+        auto* c = static_cast<SFightUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end()) { g.badCommands++; return -1; }
+        if (c->toPos_posF3) {
+            float dx = uit->second.x - c->toPos_posF3[0];
+            float dz = uit->second.z - c->toPos_posF3[2];
+            float d = std::sqrt(dx * dx + dz * dz);
+            if (d > g.maxFightDist) g.maxFightDist = d;
+        }
+        uit->second.busyUntil = g.frame + 300;
+        g.fightOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_ATTACK || topic == COMMAND_UNIT_MOVE ||
+        topic == COMMAND_UNIT_ATTACK_AREA) {
+        g.fightOrders++;
+        return 0;
+    }
+    std::printf("  [warn] unhandled command topic %d\n", topic);
+    return 0;
+}
+
+void advanceWorld() {
+    // Finish builder tasks.
+    for (auto& kv : g.units) {
+        Unit& u = kv.second;
+        if (u.busyUntil >= 0 && g.frame >= u.busyUntil) u.busyUntil = -1;
+    }
+    for (auto it = g.orders.begin(); it != g.orders.end();) {
+        if (g.frame >= it->finishFrame) {
+            if (g.spawnNeutralFrames) {
+                for (auto nit = g.neutralUnits.begin(); nit != g.neutralUnits.end(); ) {
+                    if (nit->second.def == it->def &&
+                        std::fabs(nit->second.x - it->x) < 1.0f &&
+                        std::fabs(nit->second.z - it->z) < 1.0f)
+                        nit = g.neutralUnits.erase(nit);
+                    else ++nit;
+                }
+            }
+            Unit nu;
+            nu.id = g.nextUnitId++;
+            nu.def = it->def;
+            nu.x = it->x; nu.z = it->z;
+            nu.maxHealth = g.defs[nu.def].health;
+            nu.health = nu.maxHealth;
+            if (nu.def == 29) {
+                for (auto uit = g.units.begin(); uit != g.units.end(); ) {
+                    if (uit->second.def == 2 &&
+                        std::fabs(uit->second.x - nu.x) < 60.0f &&
+                        std::fabs(uit->second.z - nu.z) < 60.0f) {
+                        uit = g.units.erase(uit);
+                    } else ++uit;
+                }
+            }
+            if (nu.def == 45) {
+                for (auto uit = g.units.begin(); uit != g.units.end(); ) {
+                    if (uit->second.def == 8 &&
+                        std::fabs(uit->second.x - nu.x) < 60.0f &&
+                        std::fabs(uit->second.z - nu.z) < 60.0f) {
+                        uit = g.units.erase(uit);
+                    } else ++uit;
+                }
+            }
+            g.units[nu.id] = nu;
+            it = g.orders.erase(it);
+        } else ++it;
+    }
+    // Finish factory queues.
+    for (auto it = g.factoryQueue.begin(); it != g.factoryQueue.end();) {
+        int factory = it->first;
+        auto fit = g.factoryFinish.find(factory);
+        if (fit != g.factoryFinish.end() && g.frame >= fit->second) {
+            Unit nu;
+            nu.id = g.nextUnitId++;
+            nu.def = it->second;
+            auto f = g.units.find(factory);
+            nu.x = (f != g.units.end() ? f->second.x : 0) + 32;
+            nu.z = (f != g.units.end() ? f->second.z : 0) + 32;
+            nu.maxHealth = g.defs[nu.def].health;
+            nu.health = nu.maxHealth;
+            g.units[nu.id] = nu;
+            g.factoryQueue.erase(it);
+            g.factoryFinish.erase(factory);
+            if (!g.factoryQueue.empty()) g.factoryFinish[g.factoryQueue.front().first] = g.frame + 90;
+            it = g.factoryQueue.begin();
+        } else ++it;
+    }
+}
+
+float fakeMapElevation(int, float x, float z) { return worldElevation(x, z); }
+float fakeMapMinWind(int) { return g.minWind; }
+float fakeMapMaxWind(int) { return g.maxWind; }
+float fakeMapCurWind(int) { return (g.minWind + g.maxWind) * 0.5f; }
+bool fakeTeamHasAI(int, int teamId) { return teamId != g.humanTeam; }
+void fakeMapStartPos(int, float* out) { out[0] = g.home[0]; out[1] = g.home[1]; out[2] = g.home[2]; }
+bool fakePossibleBuild(int, int defId, float* pos, int) {
+    if (!pos || pos[0] <= 0.0f || pos[2] <= 0.0f) return false;
+    float h = worldElevation(pos[0], pos[2]);
+    auto it = g.defs.find(defId);
+    if (it != g.defs.end()) {
+        if (it->second.minWater > 0.5f) return -h >= it->second.minWater;
+        if (h < -it->second.maxWater) return false;
+    }
+    return true;
+}
+int fakeMapWidth(int) { return int(g.mapW / 8.0f); }
+int fakeMapHeight(int) { return int(g.mapH / 8.0f); }
+int fakeResourceSpots(int, int res, float* out, int max) {
+    if (res != 0) return 0;
+    int n = int(g.spots.size());
+    if (out) {
+        int c = std::min(n, max);
+        std::memcpy(out, g.spots.data(), sizeof(float) * c);
+        return c;
+    }
+    return n;
+}
+
+int fakeGetUnitDefs(int, int* out, int max) {
+    int n = int(g.defs.size());
+    if (!out) return n;
+    int i = 0;
+    for (auto& kv : g.defs) if (i < max) out[i++] = kv.first;
+    return i;
+}
+const char* fakeDefName(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? "unknown" : it->second.name.c_str();
+}
+float fakeDefCost(int, int id, int res) {
+    auto it = g.defs.find(id);
+    if (it == g.defs.end()) return 0;
+    return res == 0 ? it->second.metal : (res == 1 ? it->second.energy : 0);
+}
+float fakeDefSpeed(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0 : it->second.speed;
+}
+bool fakeDefIsBuilder(int, int id) {
+    auto it = g.defs.find(id);
+    return it != g.defs.end() && it->second.builder;
+}
+bool fakeDefCanAttack(int, int id) {
+    auto it = g.defs.find(id);
+    return it != g.defs.end() && it->second.attack;
+}
+float fakeDefExtracts(int, int id, int res) {
+    auto it = g.defs.find(id);
+    return (res == 0 && it != g.defs.end()) ? it->second.extracts : 0;
+}
+float fakeDefMakes(int, int id, int res) {
+    auto it = g.defs.find(id);
+    return (res == 1 && it != g.defs.end()) ? it->second.energyMake : 0;
+}
+float fakeDefWind(int, int id, int res) {
+    auto it = g.defs.find(id);
+    return (res == 1 && it != g.defs.end()) ? it->second.wind : 0;
+}
+float fakeDefUpkeep(int, int id, int res) {
+    auto it = g.defs.find(id);
+    return (res == 1 && it != g.defs.end()) ? it->second.upkeep : 0;
+}
+float fakeDefMaxRange(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0 : it->second.range;
+}
+int fakeDefRadar(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0 : int(it->second.radar);
+}
+int fakeDefBuilds(int, int id, int* out, int max) {
+    auto it = g.defs.find(id);
+    if (it == g.defs.end()) return 0;
+    int n = int(it->second.builds.size());
+    if (!out) return n;
+    int c = std::min(n, max);
+    for (int i = 0; i < c; i++) out[i] = it->second.builds[i];
+    return c;
+}
+float fakeDefHealth(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0.0f : it->second.health;
+}
+bool fakeDefAir(int, int id) {
+    auto it = g.defs.find(id);
+    return it != g.defs.end() && it->second.air;
+}
+bool fakeDefAssist(int, int id) {
+    auto it = g.defs.find(id);
+    return it != g.defs.end() && it->second.assist;
+}
+float fakeDefBuildDistance(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0.0f : it->second.buildDistance;
+}
+float fakeDefMakesResource(int, int id, int res) {
+    auto it = g.defs.find(id);
+    return (res == 0 && it != g.defs.end()) ? it->second.metalMake : 0.0f;
+}
+int fakeDefJammer(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0 : int(it->second.jammerRadius);
+}
+float fakeDefMinWater(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0.0f : it->second.minWater;
+}
+float fakeDefMaxWater(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0.0f : it->second.maxWater;
+}
+bool fakeDefResurrect(int, int id) {
+    auto it = g.defs.find(id);
+    return it != g.defs.end() && it->second.resurrect;
+}
+
+int fakeGetFriendlyUnits(int, int* out, int max) {
+    int n = int(g.units.size() + g.allyUnits.size());
+    if (!out) return n;
+    int i = 0;
+    for (auto& kv : g.allyUnits) if (i < max) out[i++] = kv.first;
+    for (auto& kv : g.units) if (i < max) out[i++] = kv.first;
+    return i;
+}
+int fakeGetEnemyUnits(int, int* out, int max) {
+    int n = int(g.enemyUnits.size());
+    if (!out) return n;
+    int i = 0;
+    for (auto& kv : g.enemyUnits) if (i < max) out[i++] = kv.first;
+    return i;
+}
+int fakeGetNeutralUnitsIn(int, float* pos, float radius, bool, int* out, int max) {
+    int n = 0, i = 0;
+    for (auto& kv : g.neutralUnits) {
+        const Unit& u = kv.second;
+        if (pos) {
+            float dx = pos[0] - u.x, dz = pos[2] - u.z;
+            if (dx * dx + dz * dz > radius * radius) continue;
+        }
+        n++;
+        if (out && i < max) out[i++] = kv.first;
+    }
+    return out ? i : n;
+}
+int fakeUnitGetDef(int, int id) {
+    Unit* u = findAnyUnit(id);
+    return u ? u->def : -1;
+}
+void fakeUnitGetPos(int, int id, float* out) {
+    Unit* u = findAnyUnit(id);
+    if (!u) { out[0] = out[1] = out[2] = 0; return; }
+    out[0] = u->x; out[1] = u->y; out[2] = u->z;
+    // Recoil's AI Unit_getPos returns model midPos, not the Lua/base pos.
+    // Cortex mex models are off-centre; this mirrors the v0.1.14 log where
+    // cormex/cormoho reported positions shifted from their metal spot.
+    auto dit = g.defs.find(u->def);
+    if (dit != g.defs.end() && isCortexMexModel(dit->second.name)) {
+        out[0] += 32.0f;
+        out[2] -= 24.0f;
+    }
+}
+float fakeUnitGetHealth(int, int id) {
+    Unit* u = findAnyUnit(id);
+    if (!u) return 0.0f;
+    if (u->health > 0.0f) return u->health;
+    auto dit = g.defs.find(u->def);
+    return dit != g.defs.end() ? dit->second.health : 100.0f;
+}
+float fakeUnitGetMaxHealth(int, int id) {
+    Unit* u = findAnyUnit(id);
+    if (!u) return 0.0f;
+    if (u->maxHealth > 0.0f) return u->maxHealth;
+    auto dit = g.defs.find(u->def);
+    return dit != g.defs.end() ? dit->second.health : 100.0f;
+}
+bool fakeUnitBeingBuilt(int, int id) {
+    auto it = g.units.find(id);
+    return it != g.units.end() && it->second.beingBuilt;
+}
+int fakeUnitCommands(int, int id) {
+    auto it = g.units.find(id);
+    if (it == g.units.end()) return 0;
+    if (it->second.guardTarget >= 0) return 1;
+    if (it->second.busyUntil >= 0 && g.frame < it->second.busyUntil) return 1;
+    int n = 0;
+    for (auto& q : g.factoryQueue) if (q.first == id) n++;
+    return n;
+}
+int fakeUnitCurrentCommandGetId(int, int id, int idx) {
+    auto it = g.units.find(id);
+    if (it == g.units.end() || idx < 0) return 0;
+    if (it->second.guardTarget >= 0) return idx == 0 ? 25 : 0;
+    int n = 0;
+    for (auto& q : g.factoryQueue) {
+        if (q.first != id) continue;
+        if (n == idx) return -q.second;
+        n++;
+    }
+    return 0;
+}
+int fakeUnitCurrentCommandGetParams(int, int id, int idx, float* params, int maxParams) {
+    auto it = g.units.find(id);
+    if (it == g.units.end() || idx != 0 || it->second.guardTarget < 0 || !params || maxParams < 1)
+        return 0;
+    params[0] = float(it->second.guardTarget);
+    return 1;
+}
+int fakeUnitGetStockpile(int, int id) {
+    auto it = g.units.find(id);
+    return it == g.units.end() ? 0 : it->second.stockpile;
+}
+int fakeUnitGetStockpileQueued(int, int id) {
+    auto it = g.units.find(id);
+    return it == g.units.end() ? 0 : it->second.stockpileQueued;
+}
+int fakeGetFeaturesIn(int, float* pos, float radius, bool, int* out, int max) {
+    int n = 0;
+    for (auto& kv : g.features) {
+        const Feature& f = kv.second;
+        if (pos) {
+            float dx = pos[0] - f.x, dz = pos[2] - f.z;
+            if (dx * dx + dz * dz > radius * radius) continue;
+        }
+        if (out && n < max) out[n] = f.id;
+        n++;
+        if (n >= max && out) break;
+    }
+    return n;
+}
+int fakeFeatureGetDef(int, int id) {
+    auto it = g.features.find(id);
+    return it == g.features.end() ? -1 : it->second.def;
+}
+bool fakeFeatureDefIsReclaimable(int, int def) { return def == 1; }
+float fakeFeatureReclaimLeft(int, int id) {
+    auto it = g.features.find(id);
+    return it == g.features.end() ? 0.0f : it->second.reclaimLeft;
+}
+void fakeFeaturePos(int, int id, float* out) {
+    auto it = g.features.find(id);
+    if (it == g.features.end()) { out[0] = out[1] = out[2] = 0.0f; return; }
+    out[0] = it->second.x; out[1] = 50.0f; out[2] = it->second.z;
+}
+float fakeFeatureDefCost(int, int def, int res) { return (def == 1 && res == 0) ? 20.0f : 0.0f; }
+int fakeFeatureGetResurrectDef(int, int id) {
+    auto it = g.features.find(id);
+    return it == g.features.end() ? -1 : it->second.resurrectDef;
+}
+const char* fakeOptionValue(int, const char* key) {
+    auto it = g.options.find(key);
+    return it == g.options.end() ? nullptr : it->second.c_str();
+}
+float fakeEcoCurrent(int, int res) { return res == 0 ? 800.0f : 900.0f; }
+float fakeEcoIncome(int, int res) { return res == 0 ? g.metalIncome : g.energyIncome; }
+float fakeEcoUsage(int, int res) { return res == 0 ? 0.0f : 10.0f; }
+float fakeEcoStorage(int, int res) { return res == 0 ? 1000.0f : 1000.0f; }
+
+void fillCallback(SSkirmishAICallback& cb) {
+    std::memset(&cb, 0, sizeof(cb));
+    cb.Engine_handleCommand = fakeEngineHandleCommand;
+    cb.SkirmishAI_getTeamId = fakeSkirmishAI_getTeamId;
+    cb.Log_log = fakeLog;
+    cb.Game_getMyTeam = fakeGame_getMyTeam;
+    cb.getResourceByName = fakeGetResourceByName;
+    cb.Economy_getCurrent = fakeEcoCurrent;
+    cb.Economy_getIncome = fakeEcoIncome;
+    cb.Economy_getUsage = fakeEcoUsage;
+    cb.Economy_getStorage = fakeEcoStorage;
+    cb.getUnitDefs = fakeGetUnitDefs;
+    cb.UnitDef_getName = fakeDefName;
+    cb.UnitDef_getCost = fakeDefCost;
+    cb.UnitDef_getSpeed = fakeDefSpeed;
+    cb.UnitDef_isBuilder = fakeDefIsBuilder;
+    cb.UnitDef_isAbleToAttack = fakeDefCanAttack;
+    cb.UnitDef_getExtractsResource = fakeDefExtracts;
+    cb.UnitDef_getResourceMake = fakeDefMakes;
+    cb.UnitDef_getWindResourceGenerator = fakeDefWind;
+    cb.UnitDef_getUpkeep = fakeDefUpkeep;
+    cb.UnitDef_getMaxWeaponRange = fakeDefMaxRange;
+    cb.UnitDef_getRadarRadius = fakeDefRadar;
+    cb.UnitDef_getBuildOptions = fakeDefBuilds;
+    cb.UnitDef_getHealth = fakeDefHealth;
+    cb.UnitDef_isAbleToFly = fakeDefAir;
+    cb.UnitDef_isAbleToAssist = fakeDefAssist;
+    cb.UnitDef_getBuildDistance = fakeDefBuildDistance;
+    cb.UnitDef_getMakesResource = fakeDefMakesResource;
+    cb.UnitDef_getJammerRadius = fakeDefJammer;
+    cb.UnitDef_getMinWaterDepth = fakeDefMinWater;
+    cb.UnitDef_getMaxWaterDepth = fakeDefMaxWater;
+    cb.UnitDef_isAbleToResurrect = fakeDefResurrect;
+    cb.getEnemyUnitsInRadarAndLos = fakeGetEnemyUnits;
+    cb.getFriendlyUnits = fakeGetFriendlyUnits;
+    cb.getNeutralUnitsIn = fakeGetNeutralUnitsIn;
+    cb.Unit_getTeam = fakeUnitGetTeam;
+    cb.Unit_getDef = fakeUnitGetDef;
+    cb.Unit_getCurrentCommands = fakeUnitCommands;
+    cb.Unit_CurrentCommand_getId = fakeUnitCurrentCommandGetId;
+    cb.Unit_CurrentCommand_getParams = fakeUnitCurrentCommandGetParams;
+    cb.Unit_getStockpile = fakeUnitGetStockpile;
+    cb.Unit_getStockpileQueued = fakeUnitGetStockpileQueued;
+    cb.Unit_getPos = fakeUnitGetPos;
+    cb.Unit_getHealth = fakeUnitGetHealth;
+    cb.Unit_getMaxHealth = fakeUnitGetMaxHealth;
+    cb.Unit_isBeingBuilt = fakeUnitBeingBuilt;
+    cb.Map_getStartPos = fakeMapStartPos;
+    cb.Map_getWidth = fakeMapWidth;
+    cb.Map_getHeight = fakeMapHeight;
+    cb.Map_getElevationAt = fakeMapElevation;
+    cb.Map_getMinWind = fakeMapMinWind;
+    cb.Map_getMaxWind = fakeMapMaxWind;
+    cb.Map_getCurWind = fakeMapCurWind;
+    cb.Team_hasAIController = fakeTeamHasAI;
+    cb.Map_getResourceMapSpotsPositions = fakeResourceSpots;
+    cb.Map_isPossibleToBuildAt = fakePossibleBuild;
+    cb.getFeaturesIn = fakeGetFeaturesIn;
+    cb.Feature_getDef = fakeFeatureGetDef;
+    cb.FeatureDef_isReclaimable = fakeFeatureDefIsReclaimable;
+    cb.Feature_getReclaimLeft = fakeFeatureReclaimLeft;
+    cb.Feature_getPosition = fakeFeaturePos;
+    cb.FeatureDef_getContainedResource = fakeFeatureDefCost;
+    cb.Feature_getResurrectDef = fakeFeatureGetResurrectDef;
+    cb.SkirmishAI_OptionValues_getValueByKey = fakeOptionValue;
+}
+
+void setupDefs() {
+    g.defs[1] = {"armcom", 1000, 0, 15.0f, true, true, 0, 0, 0, 0, 220, 0, {2, 3, 4, 7, 12, 13, 16, 19, 23, 24, 31, 33, 40}};
+    g.defs[2] = {"armmex", 50, 500, 0, false, true, 1.0f, 0, 0, 0, 0, 0, {}};
+    g.defs[3] = {"armlab", 500, 950, 0, true, true, 0, 0, 0, 0, 0, 0, {5, 6, 43, 17, 18}};
+    g.defs[4] = {"armsolar", 155, 0, 0, false, true, 0, 0, 0, -20, 0, 0, {}};
+    g.defs[5] = {"armck", 100, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 13, 16, 19, 23, 24, 31, 33, 40}};
+    g.defs[6] = {"armpw", 54, 0, 18.0f, false, true, 0, 0, 0, 0, 150, 0, {}};
+    g.defs[7] = {"armllt", 85, 0, 0, false, true, 0, 0, 0, 0, 300, 0, {}};
+    // Cheaper Cortex defs must be ignored while playing Armada.
+    g.defs[8] = {"cormex", 30, 300, 0, false, true, 1.0f, 0, 0, 0, 0, 0, {}};
+    g.defs[9] = {"corlab", 400, 800, 0, true, true, 0, 0, 0, 0, 0, 0, {11}};
+    g.defs[10] = {"corsolar", 100, 0, 0, false, true, 0, 0, 0, -20, 0, 0, {}};
+    g.defs[11] = {"corpw", 40, 0, 18.0f, false, true, 0, 0, 0, 0, 150, 0, {}};
+    g.defs[12] = {"armrad", 60, 0, 0, false, true, 0, 0, 0, 0, 0, 600, {}};
+    g.defs[13] = {"armalab", 2600, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {14, 39, 15, 17, 18}};
+    g.defs[14] = {"armfark", 210, 0, 75.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 4, 7, 31}};
+    g.defs[15] = {"armfast", 200, 0, 18.0f, false, true, 0, 0, 0, 0, 300, 0, {}};
+    g.defs[16] = {"armnanotc", 230, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[16].health = 560.0f; g.defs[16].assist = true; g.defs[16].buildDistance = 400.0f;
+    g.defs[17] = {"armjeth", 60, 0, 18.0f, false, true, 0, 0, 0, 0, 320, 0, {}};
+    g.defs[17].health = 130.0f;
+    g.defs[18] = {"armrock", 120, 0, 18.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[18].health = 180.0f;
+    g.defs[19] = {"armrl", 80, 0, 0, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[19].health = 220.0f;
+    g.defs[20] = {"armap", 200, 0, 40.0f, false, true, 0, 0, 0, 0, 300, 0, {}};
+    g.defs[20].health = 260.0f; g.defs[20].air = true;
+    g.defs[21] = {"armgant", 3200, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {22}};
+    g.defs[21].health = 4000.0f;
+    g.defs[22] = {"armmar", 350, 0, 12.0f, false, true, 0, 0, 0, 0, 450, 0, {}};
+    g.defs[22].health = 1800.0f;
+    g.defs[23] = {"armadvsol", 300, 0, 0, false, true, 0, 0, 0, -80, 0, 0, {}};
+    g.defs[23].health = 300.0f;
+    g.defs[24] = {"armap", 800, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {25, 26, 27, 28}};
+    g.defs[24].health = 800.0f;
+    g.defs[25] = {"armca", 100, 0, 20.0f, true, true, 0, 0, 0, 0, 0, 0, {24}};
+    g.defs[25].health = 120.0f; g.defs[25].air = true;
+    g.defs[26] = {"armfig", 90, 0, 20.0f, false, true, 0, 0, 0, 0, 400, 0, {}};
+    g.defs[26].health = 130.0f; g.defs[26].air = true;
+    g.defs[27] = {"armkam", 110, 0, 20.0f, false, true, 0, 0, 0, 0, 300, 0, {}};
+    g.defs[27].health = 150.0f; g.defs[27].air = true;
+    g.defs[28] = {"armthund", 160, 0, 15.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[28].health = 210.0f; g.defs[28].air = true;
+    g.defs[29] = {"armmoho", 300, 1000, 0, false, false, 4.0f, 0, 0, 0, 0, 0, {}};
+    g.defs[29].health = 300.0f;
+    g.defs[30] = {"armfus", 1000, 0, 0, false, false, 0, 500.0f, 0, 0, 0, 0, {}};
+    g.defs[30].health = 1200.0f;
+    g.defs[31] = {"armmakr", 150, 0, 0, false, false, 0, 0, 0, 10, 0, 0, {}};
+    g.defs[31].health = 200.0f; g.defs[31].metalMake = 1.5f;
+    g.defs[32] = {"armmmkr", 350, 0, 0, false, false, 0, 0, 0, 30, 0, 0, {}};
+    g.defs[32].health = 300.0f; g.defs[32].metalMake = 4.0f;
+    g.defs[33] = {"armjamt", 100, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[33].health = 250.0f; g.defs[33].jammerRadius = 600.0f;
+    // Commander base-builder turret and assist drone (spawned by BAR Lua gadget).
+    g.defs[34] = {"armrespawn", 1, 0, 0, true, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[34].health = 500.0f; g.defs[34].assist = true; g.defs[34].buildDistance = 2000.0f;
+    g.defs[35] = {"armassistdrone", 30, 0, 210.0f, true, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[35].health = 80.0f; g.defs[35].assist = true; g.defs[35].air = true;
+    g.defs[35].buildDistance = 180.0f;
+    // T2 strategic buildings and their armed "Exploiter" decoy extractor.
+    g.defs[36] = {"armamd", 1500, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[36].health = 1200.0f;
+    g.defs[37] = {"armsilo", 8100, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[37].health = 2000.0f;
+    g.defs[38] = {"armbrtha", 4500, 0, 0, false, true, 0, 0, 0, 0, 4650, 0, {}};
+    g.defs[38].health = 1500.0f;
+    // T2 land constructor (second T2 lab builder option).
+    g.defs[39] = {"armack", 430, 0, 33.0f, true, true, 0, 0, 0, 0, 0, 0, {21, 29, 30, 32, 36, 37, 38}};
+    g.defs[39].health = 1000.0f;
+    // Naval branch on water maps.
+    g.defs[40] = {"armsy", 450, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {41, 42}};
+    g.defs[40].health = 900.0f; g.defs[40].minWater = 30.0f;
+    g.defs[41] = {"armsub", 150, 0, 30.0f, false, true, 0, 0, 0, 0, 400, 0, {}};
+    g.defs[41].health = 300.0f; g.defs[41].minWater = 1.0f;
+    g.defs[42] = {"armroy", 350, 0, 25.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[42].health = 800.0f; g.defs[42].minWater = 1.0f;
+    // Resurrection bot (T1 bot lab build option).
+    g.defs[43] = {"armrectr", 130, 0, 78.0f, true, true, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[43].health = 300.0f; g.defs[43].resurrect = true;
+    // Armed T1.5 "Exploiter" mex: same extraction as T1, must not be picked as T2.
+    g.defs[44] = {"armamex", 200, 0, 0, false, false, 1.0f, 0, 0, 0, 0, 0, {}};
+    g.defs[44].health = 500.0f;
+    // Wind generator (used when map average wind is above 7).
+    g.defs[58] = {"armwin", 40, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[58].wind = 25.0f; g.defs[58].health = 196.0f;
+    // Secondary medium / heavy laser tower option (anti-swarm mix).
+    g.defs[59] = {"armbeamer", 190, 0, 0, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[59].health = 650.0f;
+    g.defs[60] = {"comeffigylvl1", 1, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[60].health = 100.0f;
+    g.defs[1].builds.push_back(58);
+    g.defs[1].builds.push_back(59);
+    g.defs[5].builds.push_back(58);
+    g.defs[5].builds.push_back(59);
+    g.features[500] = {500, 1, 1300.0f, 900.0f, true, 20.0f, 1.0f, -1};
+    g.features[501] = {501, 2, 460.0f, 440.0f, false, 0.0f, 1.0f, 6};
+}
+
+void addCortexDefs() {
+    g.defs[45] = {"cormoho", 300, 1000, 0, false, false, 4.0f, 0, 0, 0, 0, 0, {}};
+    g.defs[45].health = 300.0f;
+    g.defs[46] = {"coralab", 2200, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {47, 50}};
+    g.defs[46].health = 2000.0f;
+    g.defs[47] = {"corack", 430, 0, 33.0f, true, true, 0, 0, 0, 0, 0, 0, {8, 9, 10, 45, 46}};
+    g.defs[47].health = 1000.0f;
+    g.defs[48] = {"corcom", 1000, 0, 15.0f, true, true, 0, 0, 0, 0, 220, 0, {8, 9, 10, 46}};
+    g.defs[49] = {"corck", 100, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {8, 9, 10, 46}};
+    g.defs[50] = {"corak", 40, 0, 18.0f, false, true, 0, 0, 0, 0, 150, 0, {}};
+    // Allow Cortex T1 labs to build the Cortex constructor and T2 lab.
+    g.defs[9].builds = {11, 49};
+}
+
+void addVehicleDefs() {
+    g.defs[51] = {"armvp", 590, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {52, 53, 54}};
+    g.defs[51].health = 900.0f;
+    g.defs[52] = {"armcv", 120, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 19, 51, 55}};
+    g.defs[53] = {"armflash", 120, 0, 30.0f, false, true, 0, 0, 0, 0, 180, 0, {}};
+    g.defs[54] = {"armstump", 150, 0, 20.0f, false, true, 0, 0, 0, 0, 250, 0, {}};
+    g.defs[55] = {"armavp", 2000, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {56, 57}};
+    g.defs[55].health = 2000.0f;
+    g.defs[56] = {"armacv", 450, 0, 25.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 21, 29, 30, 38, 55}};
+    g.defs[57] = {"armbull", 300, 0, 20.0f, false, true, 0, 0, 0, 0, 250, 0, {}};
+    // The Arm commander and T1 constructor can both build vehicle plants.
+    g.defs[1].builds.push_back(51);
+    g.defs[1].builds.push_back(55);
+    g.defs[5].builds.push_back(51);
+}
+
+void addAllyUnits() {
+    // Allied team units returned by getFriendlyUnits must be ignored by KorgAI.
+    Unit allyCom;
+    allyCom.id = 900; allyCom.def = 1; allyCom.x = 1500.0f; allyCom.y = 50.0f; allyCom.z = 1150.0f;
+    allyCom.health = 1000.0f; allyCom.maxHealth = 1000.0f; allyCom.team = 0;
+    g.allyUnits[900] = allyCom;
+    Unit allyMex;
+    allyMex.id = 901; allyMex.def = 2; allyMex.x = 1350.0f; allyMex.y = 50.0f; allyMex.z = 1150.0f;
+    allyMex.health = 100.0f; allyMex.maxHealth = 100.0f; allyMex.team = 0;
+    g.allyUnits[901] = allyMex;
+}
+
+} // namespace
+
+int main() {
+    void* lib = dlopen("./dist/KorgAI/0.1.21/libSkirmishAI.so", RTLD_NOW);
+    if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
+    auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
+    auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
+    auto prelease = reinterpret_cast<int(*)(int)>(dlsym(lib, "release"));
+    if (!pinit || !pevent || !prelease) { std::printf("missing exports\n"); return 1; }
+
+    SSkirmishAICallback cb;
+    fillCallback(cb);
+    SReleaseEvent rel{};
+
+    auto runFrames = [&](int aiId, int frames) {
+        for (int frame = 0; frame <= frames; frame++) {
+            g.frame = frame;
+            advanceWorld();
+            SUpdateEvent ev{frame};
+            pevent(aiId, EVENT_UPDATE, &ev);
+        }
+    };
+
+    // Scenario 1: normal T1 economy, no enemies, with allied-team units present.
+    setupDefs();
+    addAllyUnits();
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(1, &cb) != 0) { std::printf("init failed\n"); return 1; }
+    SInitEvent initEvent{1, &cb, false};
+    pevent(1, EVENT_INIT, &initEvent);
+    runFrames(1, 3600);
+    pevent(1, EVENT_RELEASE, &rel);
+    prelease(1);
+
+    int nMex = 0, nEnergy = 0, nFactory = 0, nCtor = 0, nCombat = 0, nDef = 0, nJeth = 0;
+    for (auto& kv : g.units) {
+        switch (kv.second.def) {
+            case 2: nMex++; break;
+            case 4: nEnergy++; break;
+            case 3: nFactory++; break;
+            case 5: nCtor++; break;
+            case 6: nCombat++; break;
+            case 7: nDef++; break;
+            case 17: nJeth++; break;
+        }
+    }
+    std::printf("build orders=%d fight orders=%d reclaim=%d chats=%d bad=%d\n",
+                g.buildOrders, g.fightOrders, g.reclaimOrders, g.chatCount, g.badCommands);
+    std::printf("units: mex=%d energy=%d factory=%d ctor=%d combat=%d defense=%d aaunit=%d\n",
+                nMex, nEnergy, nFactory, nCtor, nCombat, nDef, nJeth);
+    bool ownHome = g.logText.find("home=(200,200)") != std::string::npos;
+    bool ok = g.buildOrders > 0 && g.reclaimOrders > 0 && g.badCommands == 0 &&
+              nMex >= 1 && nEnergy >= 1 && nFactory >= 1 && nCombat >= 1 && nJeth == 0 && ownHome;
+
+    // Scenario 2: high income, enemy aircraft near base, damaged commander.
+    // Verifies role-based AA production/static AA, nano support + guard, T2 and repair.
+    g = World{};
+    setupDefs();
+    addAllyUnits();
+    g.metalIncome = 120.0f;
+    g.energyIncome = 300.0f;
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 300.0f, 1000.0f};
+    // BAR's spawn gadget gives the commander a base-builder turret and an
+    // assist drone that initially guard the commander.
+    g.units[40] = {40, 34, 260.0f, 50.0f, 260.0f, false, -1, 500.0f, 500.0f, 1, 10};
+    g.units[41] = {41, 35, 220.0f, 50.0f, 220.0f, false, -1, 80.0f, 80.0f, 1, 10};
+    Unit air;
+    air.id = 5000; air.def = 20; air.x = 520.0f; air.y = 50.0f; air.z = 430.0f;
+    air.maxHealth = 260.0f; air.health = 260.0f;
+    g.enemyUnits[5000] = air;
+    if (pinit(2, &cb) != 0) { std::printf("init2 failed\n"); return 1; }
+    SInitEvent initEvent2{2, &cb, false};
+    pevent(2, EVENT_INIT, &initEvent2);
+    runFrames(2, 5400);
+    pevent(2, EVENT_RELEASE, &rel);
+    prelease(2);
+
+    int nAAStatic = 0, nAAUnit = 0, nNano = 0, nAdvFac = 0, nMix = 0;
+    int nGantry = 0, nT3 = 0, nAdvEnergy = 0, nAirFactory = 0, nAirUnit = 0, nAdvMex = 0, nFusion = 0;
+    int nConverter = 0, nJammer = 0, nDefense = 0;
+    int nAntinuke = 0, nNuke = 0, nLRPC = 0, nResurrect = 0, nT1Ctor = 0, nT2Ctor = 0, nExploiter = 0, nArmfark = 0;
+    for (auto& kv : g.units) {
+        switch (kv.second.def) {
+            case 19: nAAStatic++; break;
+            case 17: nAAUnit++; break;
+            case 16: nNano++; break;
+            case 13: nAdvFac++; break;
+            case 15: case 18: nMix++; break;
+            case 21: nGantry++; break;
+            case 22: nT3++; break;
+            case 23: nAdvEnergy++; break;
+            case 24: nAirFactory++; break;
+            case 26: case 27: case 28: nAirUnit++; break;
+            case 29: nAdvMex++; break;
+            case 30: nFusion++; break;
+            case 31: case 32: nConverter++; break;
+            case 33: nJammer++; break;
+            case 7: nDefense++; break;
+            case 36: nAntinuke++; break;
+            case 37: nNuke++; break;
+            case 38: nLRPC++; break;
+            case 43: nResurrect++; break;
+            case 5: nT1Ctor++; break;
+            case 39: nT2Ctor++; break;
+            case 44: nExploiter++; break;
+            case 14: nArmfark++; break;
+        }
+    }
+    // Base-builder turret and assist drone should have been released from
+    // guarding the commander and reassigned to a factory once one exists.
+    auto guardIsFactory = [&](int unitId) {
+        auto it = g.units.find(unitId);
+        if (it == g.units.end() || it->second.guardTarget < 0 || it->second.guardTarget == 10)
+            return false;
+        auto tit = g.units.find(it->second.guardTarget);
+        if (tit == g.units.end()) return false;
+        auto dit = g.defs.find(tit->second.def);
+        return dit != g.defs.end() && dit->second.builder && !dit->second.builds.empty();
+    };
+    bool baseReassigned = guardIsFactory(40);
+    bool droneReassigned = guardIsFactory(41);
+    float t2LabDist = -1.0f;
+    for (auto& a : g.units) if (a.second.def == 13) {
+        float best = 1e9f;
+        for (auto& b : g.units) if (b.second.def == 3) {
+            float dx = a.second.x - b.second.x, dz = a.second.z - b.second.z;
+            best = std::min(best, std::sqrt(dx * dx + dz * dz));
+        }
+        t2LabDist = best;
+    }
+    // Factory exit apron: no other building should sit within ~190 elmos of
+    // a manufacturing building (turret right in front of T2 lab used to block exits).
+    float minFactoryOther = 1e9f;
+    std::vector<int> facDefs = {3, 13, 21, 24};
+    for (auto& a : g.units) {
+        bool aFac = std::find(facDefs.begin(), facDefs.end(), a.second.def) != facDefs.end();
+        if (!aFac) continue;
+        for (auto& b : g.units) {
+            if (a.first == b.first) continue;
+            bool bFac = std::find(facDefs.begin(), facDefs.end(), b.second.def) != facDefs.end();
+            if (bFac) continue;
+            auto bd = g.defs.find(b.second.def);
+            if (bd == g.defs.end() || bd->second.speed > 1.0f) continue; // only buildings
+            float dx = a.second.x - b.second.x, dz = a.second.z - b.second.z;
+            float d = std::sqrt(dx * dx + dz * dz);
+            minFactoryOther = std::min(minFactoryOther, d);
+        }
+    }
+    // Nano towers should gather into a compact cluster (about four mutually close).
+    std::vector<std::pair<float, float>> nanoPos;
+    for (auto& kv : g.units)
+        if (kv.second.def == 16) nanoPos.push_back({kv.second.x, kv.second.z});
+    int maxNanoCluster = 0;
+    for (const auto& a : nanoPos) {
+        int c = 0;
+        for (const auto& b : nanoPos) {
+            float dx = a.first - b.first, dz = a.second - b.second;
+            if (dx * dx + dz * dz < 480.0f * 480.0f) c++;
+        }
+        maxNanoCluster = std::max(maxNanoCluster, c);
+    }
+    std::printf("air scenario: build=%d fight=%d reclaim=%d guard=%d repair=%d resurrect=%d stockpile=%d launch=%d bad=%d nanoCluster=%d factoryClear=%.0f t2NearLab=%.0f\n",
+                g.buildOrders, g.fightOrders, g.reclaimOrders, g.guardOrders, g.repairOrders,
+                g.resurrectOrders, g.stockpileOrders, g.launchOrders, g.badCommands, maxNanoCluster,
+                minFactoryOther, t2LabDist);
+    std::printf("air units: aaStatic=%d aaUnit=%d nano=%d advFactory=%d mix=%d gantry=%d t3=%d advEnergy=%d airFactory=%d airUnit=%d advMex=%d fusion=%d conv=%d jam=%d def=%d anti=%d nuke=%d lrpc=%d rez=%d t1Ctor=%d t2Ctor=%d exploiter=%d baseGuard=%d droneGuard=%d\n",
+                nAAStatic, nAAUnit, nNano, nAdvFac, nMix, nGantry, nT3, nAdvEnergy, nAirFactory,
+                nAirUnit, nAdvMex, nFusion, nConverter, nJammer, nDefense, nAntinuke, nNuke,
+                nLRPC, nResurrect, nT1Ctor, nT2Ctor, nExploiter, int(baseReassigned), int(droneReassigned));
+    bool ok2 = g.badCommands == 0 && g.guardOrders > 0 && g.repairOrders > 0 &&
+               nAAStatic >= 1 && nAAUnit >= 1 && nNano >= 1 && nAdvFac >= 1 && nMix >= 1 &&
+               nGantry >= 1 && nT3 >= 1 && nAdvEnergy >= 1 && nAirFactory >= 1 && nAirUnit >= 1 &&
+               nAdvMex >= 1 && nFusion >= 2 && nConverter >= 8 && nDefense >= 2 &&
+               nAntinuke >= 1 && nNuke >= 1 && nLRPC >= 1 && nResurrect >= 1 &&
+               g.resurrectOrders >= 1 && g.stockpileOrders >= 1 && g.launchOrders >= 1 &&
+               nT1Ctor >= 2 && nT2Ctor >= 2 && nExploiter == 0 && nArmfark == 0 &&
+               g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
+               nNano >= 4 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
+               t2LabDist >= 0.0f && t2LabDist <= 820.0f;
+    ok = ok && ok2;
+
+    // Scenario 3: scouting when no enemy is visible (one combat unit must move out).
+    g = World{};
+    setupDefs();
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    Unit scout;
+    scout.id = 11; scout.def = 6; scout.x = 200.0f; scout.y = 50.0f; scout.z = 200.0f;
+    scout.health = 100.0f; scout.maxHealth = 100.0f; scout.team = 1;
+    g.units[11] = scout;
+    if (pinit(3, &cb) != 0) { std::printf("init3 failed\n"); return 1; }
+    SInitEvent initEvent3{3, &cb, false};
+    pevent(3, EVENT_INIT, &initEvent3);
+    runFrames(3, 420);
+    pevent(3, EVENT_RELEASE, &rel);
+    prelease(3);
+    bool ok3 = g.fightOrders > 0 && g.maxFightDist > 800.0f && g.badCommands == 0;
+    std::printf("scout scenario: fight=%d maxDist=%.0f bad=%d\n", g.fightOrders, g.maxFightDist, g.badCommands);
+    ok = ok && ok3;
+
+    // Scenario 4: raid group hunts a visible enemy extractor while main army fights enemy combat unit.
+    g = World{};
+    g.mapW = 6000.0f; g.mapH = 4000.0f; // enemies outside home-defence radius
+    setupDefs();
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    for (int i = 0; i < 9; ++i) {
+        Unit raider;
+        raider.id = 20 + i; raider.def = 6;
+        raider.x = 240.0f + i * 8.0f; raider.y = 50.0f; raider.z = 230.0f + i * 8.0f;
+        raider.health = 100.0f; raider.maxHealth = 100.0f; raider.team = 1;
+        g.units[raider.id] = raider;
+    }
+    Unit enemyTank;
+    enemyTank.id = 5000; enemyTank.def = 6; enemyTank.x = 3000.0f; enemyTank.y = 50.0f; enemyTank.z = 2500.0f;
+    enemyTank.health = 100.0f; enemyTank.maxHealth = 100.0f; enemyTank.team = 2;
+    g.enemyUnits[5000] = enemyTank;
+    Unit enemyMex;
+    enemyMex.id = 5001; enemyMex.def = 2; enemyMex.x = 4500.0f; enemyMex.y = 50.0f; enemyMex.z = 3500.0f;
+    enemyMex.health = 100.0f; enemyMex.maxHealth = 100.0f; enemyMex.team = 2;
+    g.enemyUnits[5001] = enemyMex;
+    if (pinit(4, &cb) != 0) { std::printf("init4 failed\n"); return 1; }
+    SInitEvent initEvent4{4, &cb, false};
+    pevent(4, EVENT_INIT, &initEvent4);
+    runFrames(4, 150);
+    pevent(4, EVENT_RELEASE, &rel);
+    prelease(4);
+    bool ok4 = g.fightOrders > 0 && g.maxFightDist > 1000.0f && g.badCommands == 0;
+    std::printf("raid scenario: fight=%d maxDist=%.0f bad=%d\n", g.fightOrders, g.maxFightDist, g.badCommands);
+    ok = ok && ok4;
+
+    // Scenario 5: a silently rejected factory placement must be detected, cleared
+    // from pending, blacklisted briefly and retried at another site quickly.
+    g = World{};
+    setupDefs();
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    g.rejectBuildDefOnce = 3; // armlab
+    if (pinit(5, &cb) != 0) { std::printf("init5 failed\n"); return 1; }
+    SInitEvent initEvent5{5, &cb, false};
+    pevent(5, EVENT_INIT, &initEvent5);
+    runFrames(5, 700);
+    pevent(5, EVENT_RELEASE, &rel);
+    prelease(5);
+    int nFac5 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 3) nFac5++;
+    bool ok5 = g.rejectedConsumed == 1 && nFac5 >= 1 && g.badCommands == 0;
+    std::printf("rejected-build scenario: rejected=%d factory=%d bad=%d\n",
+                g.rejectedConsumed, nFac5, g.badCommands);
+    ok = ok && ok5;
+
+    // Scenario 6: solar placement rejected forever must not starve factory.
+    g = World{};
+    setupDefs();
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    g.rejectBuildDefAlways = 4; // armsolar
+    if (pinit(6, &cb) != 0) { std::printf("init6 failed\n"); return 1; }
+    SInitEvent initEvent6{6, &cb, false};
+    pevent(6, EVENT_INIT, &initEvent6);
+    runFrames(6, 900);
+    pevent(6, EVENT_RELEASE, &rel);
+    prelease(6);
+    int nFac6 = 0, nCtor6 = 0, nCombat6 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 3) nFac6++;
+        if (kv.second.def == 5) nCtor6++;
+        if (kv.second.def == 6) nCombat6++;
+    }
+    bool ok6 = g.rejectedAlways >= 1 && nFac6 >= 1 && nCtor6 + nCombat6 >= 1 &&
+               g.badCommands == 0;
+    std::printf("solar-rejected scenario: rejected=%d factory=%d produced=%d bad=%d\n",
+                g.rejectedAlways, nFac6, nCtor6 + nCombat6, g.badCommands);
+    ok = ok && ok6;
+    // Scenario 7: water map must detect water, build a naval factory and ships.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.hasWater = true; g.waterStartX = 900.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(7, &cb) != 0) { std::printf("init7 failed\n"); return 1; }
+    SInitEvent initEvent7{7, &cb, false};
+    pevent(7, EVENT_INIT, &initEvent7);
+    runFrames(7, 4200);
+    pevent(7, EVENT_RELEASE, &rel);
+    prelease(7);
+    int nNavalFac7 = 0, nShip7 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 40) nNavalFac7++;
+        if (kv.second.def == 41 || kv.second.def == 42) nShip7++;
+    }
+    bool ok7 = g.badCommands == 0 && nNavalFac7 >= 1 && nShip7 >= 1;
+    std::printf("naval scenario: navalFactory=%d ships=%d bad=%d\n", nNavalFac7, nShip7, g.badCommands);
+    ok = ok && ok7;
+
+    // Scenario 8: lobby options are parsed.
+    g = World{};
+    setupDefs();
+    g.options["difficulty"] = "hard";
+    g.options["aggression"] = "aggressive";
+    g.options["factorytype"] = "vehicles";
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(8, &cb) != 0) { std::printf("init8 failed\n"); return 1; }
+    SInitEvent initEvent8{8, &cb, false};
+    pevent(8, EVENT_INIT, &initEvent8);
+    runFrames(8, 30);
+    pevent(8, EVENT_RELEASE, &rel);
+    prelease(8);
+    bool ok8 = g.badCommands == 0 &&
+               g.logText.find("difficulty=hard aggression=aggressive factorytype=vehicles") != std::string::npos &&
+               g.logText.find("diff=2 aggr=2") != std::string::npos;
+    std::printf("options scenario: parsed=%d bad=%d\n", int(ok8), g.badCommands);
+    ok = ok && ok8;
+
+    // Scenario 9: Cortex moho upgrade with off-centre model midPos. Unit_getPos
+    // reports shifted cormex/cormoho positions; the AI must recover the metal
+    // spot/base position so the mex-denier gadget accepts the upgrade order.
+    g = World{};
+    setupDefs();
+    addCortexDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 48, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(9, &cb) != 0) { std::printf("init9 failed\n"); return 1; }
+    SInitEvent initEvent9{9, &cb, false};
+    pevent(9, EVENT_INIT, &initEvent9);
+    runFrames(9, 4200);
+    pevent(9, EVENT_RELEASE, &rel);
+    prelease(9);
+    int nMoho9 = 0, nMoho9Cor = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 45) nMoho9++;
+        if (kv.second.def == 45 || kv.second.def == 47) nMoho9Cor++;
+    }
+    bool ok9 = g.badCommands == 0 && g.deniedMexOrders == 0 && nMoho9 >= 1 &&
+               g.logText.find("metal spots") != std::string::npos;
+    std::printf("cortex-moho scenario: moho=%d cor=%d denied=%d bad=%d\n",
+                nMoho9, nMoho9Cor, g.deniedMexOrders, g.badCommands);
+    ok = ok && ok9;
+
+    // Scenario 10: vehicle branch selected by the per-AI coin flip (team 1 on
+    // this map size hashes to vehicles). Must build vehicle plants/T2 vehicles.
+    g = World{};
+    setupDefs();
+    addVehicleDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(10, &cb) != 0) { std::printf("init10 failed\n"); return 1; }
+    SInitEvent initEvent10{10, &cb, false};
+    pevent(10, EVENT_INIT, &initEvent10);
+    runFrames(10, 3000);
+    pevent(10, EVENT_RELEASE, &rel);
+    prelease(10);
+    int nVp10 = 0, nAvp10 = 0, nVeh10 = 0, nLab10 = 0, nALab10 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 51) nVp10++;
+        if (kv.second.def == 55) nAvp10++;
+        if (kv.second.def == 52 || kv.second.def == 56 || kv.second.def == 53 ||
+            kv.second.def == 54 || kv.second.def == 57) nVeh10++;
+        if (kv.second.def == 3) nLab10++;
+        if (kv.second.def == 13) nALab10++;
+    }
+    bool ok10 = g.badCommands == 0 && nVp10 >= 1 && nAvp10 >= 1 && nVeh10 >= 2 &&
+                nLab10 == 0 && nALab10 == 0;
+    std::printf("vehicle scenario: vp=%d avp=%d veh=%d lab=%d alab=%d bad=%d\n",
+                nVp10, nAvp10, nVeh10, nLab10, nALab10, g.badCommands);
+    ok = ok && ok10;
+
+    // Scenario 11: an allied-team extractor on a metal spot must prevent our
+    // AI from ordering a competing mex on the same spot.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    Unit allyOnSpot;
+    allyOnSpot.id = 901; allyOnSpot.def = 2;
+    allyOnSpot.x = 1456.0f; allyOnSpot.y = 50.0f; allyOnSpot.z = 1008.0f;
+    allyOnSpot.health = 100.0f; allyOnSpot.maxHealth = 100.0f; allyOnSpot.team = 0;
+    g.allyUnits[901] = allyOnSpot;
+    g.blockedMexX = 1456.0f; g.blockedMexZ = 1008.0f;
+    if (pinit(11, &cb) != 0) { std::printf("init11 failed\n"); return 1; }
+    SInitEvent initEvent11{11, &cb, false};
+    pevent(11, EVENT_INIT, &initEvent11);
+    runFrames(11, 3600);
+    pevent(11, EVENT_RELEASE, &rel);
+    prelease(11);
+    int nOwnMex11 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 2 || kv.second.def == 29) nOwnMex11++;
+    bool ok11 = g.badCommands == 0 && g.mexOrdersAtBlockedSpot == 0 && nOwnMex11 >= 1;
+    std::printf("ally-spot scenario: ownMex=%d blockedSpotOrders=%d bad=%d\n",
+                nOwnMex11, g.mexOrdersAtBlockedSpot, g.badCommands);
+    ok = ok && ok11;
+
+    // Scenario 12: high map wind (>7) must choose wind generators and pack them closely.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.minWind = 9.0f; g.maxWind = 15.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(12, &cb) != 0) { std::printf("init12 failed\n"); return 1; }
+    SInitEvent initEvent12{12, &cb, false};
+    pevent(12, EVENT_INIT, &initEvent12);
+    runFrames(12, 3000);
+    pevent(12, EVENT_RELEASE, &rel);
+    prelease(12);
+    int nWind12 = 0, nSolar12 = 0, windCluster = 0;
+    std::vector<std::pair<float, float>> windPos;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 58) { nWind12++; windPos.push_back({kv.second.x, kv.second.z}); }
+        if (kv.second.def == 4) nSolar12++;
+    }
+    for (const auto& a : windPos) {
+        int c = 0;
+        for (const auto& b : windPos) {
+            float dx = a.first - b.first, dz = a.second - b.second;
+            if (dx * dx + dz * dz < 90.0f * 90.0f) c++;
+        }
+        windCluster = std::max(windCluster, c);
+    }
+    bool ok12 = g.badCommands == 0 && nWind12 >= 3 && nSolar12 == 0 && windCluster >= 2 &&
+                g.logText.find("wind=9-15 avg=12") != std::string::npos;
+    std::printf("wind scenario: wind=%d solar=%d windCluster=%d bad=%d\n",
+                nWind12, nSolar12, windCluster, g.badCommands);
+    ok = ok && ok12;
+
+    // Scenario 13: tiny pond must not qualify for a naval base.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.hasWater = true; g.pondOnly = true;
+    g.pondX = 1200.0f; g.pondZ = 700.0f; g.pondR = 140.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(13, &cb) != 0) { std::printf("init13 failed\n"); return 1; }
+    SInitEvent initEvent13{13, &cb, false};
+    pevent(13, EVENT_INIT, &initEvent13);
+    runFrames(13, 4200);
+    pevent(13, EVENT_RELEASE, &rel);
+    prelease(13);
+    int nNavalPond = 0;
+    for (auto& kv : g.units) if (kv.second.def == 40) nNavalPond++;
+    bool ok13 = g.badCommands == 0 && nNavalPond == 0;
+    std::printf("pond scenario: navalFactory=%d bad=%d\n", nNavalPond, g.badCommands);
+    ok = ok && ok13;
+
+    // Scenario 14: do not build inside an allied human player's base.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.humanTeam = 0;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    Unit humanBase;
+    humanBase.id = 900; humanBase.def = 3; humanBase.x = 900.0f; humanBase.y = 50.0f;
+    humanBase.z = 900.0f; humanBase.health = 1000.0f; humanBase.maxHealth = 1000.0f;
+    humanBase.team = 0;
+    g.allyUnits[900] = humanBase;
+    g.humanAvoidX = 900.0f; g.humanAvoidZ = 900.0f;
+    if (pinit(14, &cb) != 0) { std::printf("init14 failed\n"); return 1; }
+    SInitEvent initEvent14{14, &cb, false};
+    pevent(14, EVENT_INIT, &initEvent14);
+    runFrames(14, 3600);
+    pevent(14, EVENT_RELEASE, &rel);
+    prelease(14);
+    int nOwnB14 = 0;
+    for (auto& kv : g.units) if (kv.second.def != 1 && kv.second.def != 100) nOwnB14++;
+    bool ok14 = g.badCommands == 0 && g.ordersNearHuman == 0 && nOwnB14 >= 2;
+    std::printf("human-base scenario: ordersNearHuman=%d ownUnits=%d bad=%d\n",
+                g.ordersNearHuman, nOwnB14, g.badCommands);
+    ok = ok && ok14;
+
+    // Scenario 15: early build-up must fill power plants before optional tech
+    // (the v0.1.16 Comet Catcher log stayed at 2 solars for several minutes).
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 6.0f; g.energyIncome = 40.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(15, &cb) != 0) { std::printf("init15 failed\n"); return 1; }
+    SInitEvent initEvent15{15, &cb, false};
+    pevent(15, EVENT_INIT, &initEvent15);
+    runFrames(15, 1600);
+    pevent(15, EVENT_RELEASE, &rel);
+    prelease(15);
+    int nEarlyEnergy = 0, nEarlyMex = 0, nEarlyFac = 0, nEarlyDef = 0, nEarlyAA = 0, nEarlyNano = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 4 || kv.second.def == 58) nEarlyEnergy++;
+        if (kv.second.def == 2) nEarlyMex++;
+        if (kv.second.def == 3) nEarlyFac++;
+        if (kv.second.def == 7) nEarlyDef++;
+        if (kv.second.def == 19) nEarlyAA++;
+        if (kv.second.def == 16) nEarlyNano++;
+    }
+    bool ok15 = g.badCommands == 0 && nEarlyEnergy >= 5 && nEarlyMex >= 2 && nEarlyFac == 1 &&
+                nEarlyDef >= 1 && nEarlyAA >= 1 && nEarlyNano >= 1;
+    std::printf("early-eco scenario: power=%d mex=%d factory=%d def=%d aa=%d nano=%d bad=%d\n",
+                nEarlyEnergy, nEarlyMex, nEarlyFac, nEarlyDef, nEarlyAA, nEarlyNano, g.badCommands);
+    ok = ok && ok15;
+
+    // Scenario 16: effigy listed before the commander must not hijack base
+    // position/faction detection (effigy names also contain "com").
+    g = World{};
+    setupDefs();
+    g.units[1] = {1, 60, 900.0f, 50.0f, 800.0f, false, -1, 100.0f, 100.0f, 1};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f, 1};
+    if (pinit(16, &cb) != 0) { std::printf("init16 failed\n"); return 1; }
+    SInitEvent initEvent16{16, &cb, false};
+    pevent(16, EVENT_INIT, &initEvent16);
+    runFrames(16, 360);
+    pevent(16, EVENT_RELEASE, &rel);
+    prelease(16);
+    bool ok16 = g.badCommands == 0 &&
+                g.logText.find("home=(200,200)") != std::string::npos &&
+                g.logText.find("faction=arm") != std::string::npos;
+    std::printf("commander-detect scenario: faction=%d home=%d bad=%d\n",
+                int(g.logText.find("faction=arm") != std::string::npos),
+                int(g.logText.find("home=(200,200)") != std::string::npos), g.badCommands);
+    ok = ok && ok16;
+
+    // Scenario 17: hidden neutral nanoframes must keep the pending task alive
+    // (no duplicate lab order from a second idle builder).
+    g = World{};
+    setupDefs();
+    g.spawnNeutralFrames = true;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f, 1};
+    g.units[11] = {11, 5, 260.0f, 50.0f, 560.0f, false, -1, 300.0f, 300.0f, 1};
+    if (pinit(17, &cb) != 0) { std::printf("init17 failed\n"); return 1; }
+    SInitEvent initEvent17{17, &cb, false};
+    pevent(17, EVENT_INIT, &initEvent17);
+    runFrames(17, 700);
+    pevent(17, EVENT_RELEASE, &rel);
+    prelease(17);
+    int nLab17 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 3) nLab17++;
+    bool ok17 = g.badCommands == 0 && g.labOrders == 1 && nLab17 == 1;
+    std::printf("nanoframe-pending scenario: labOrders=%d labs=%d bad=%d\n",
+                g.labOrders, nLab17, g.badCommands);
+    ok = ok && ok17;
+
+    if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
+    std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
+    return ok ? 0 : 1;
+}

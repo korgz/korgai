@@ -1,0 +1,12 @@
+# Local game logs, screenshots and match artifacts
+*.log
+infolog.txt
+*.png
+
+# Build outputs / packaged releases
+dist/
+_tmp/
+
+# Python caches
+__pycache__/
+*.pyc
