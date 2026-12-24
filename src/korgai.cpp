@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.21";
+static constexpr const char* KORGAI_VERSION = "0.1.22";
 
 enum class UnitRole {
     Other,
@@ -209,6 +209,7 @@ public:
     int aaDef = -1;
     int radarDef = -1;
     int nanoDef = -1;
+    int advNanoDef = -1;
     int antinukeDef = -1;
     int nukeDef = -1;
     int lrpcDef = -1;
@@ -243,6 +244,7 @@ public:
     int lastChatFrame = -10000;
     int lastEnergyFailFrame = -100000;
     int issuedLogs = 0;
+    int nukeMassSinceFrame = -1;
 
     void log(const std::string& msg) const {
         if (cb && cb->Log_log) {
@@ -739,7 +741,7 @@ public:
         airFactoryDef = advAirFactoryDef = -1;
         converterDef = advConverterDef = jammerDef = -1;
         constructorDef = defenseDef = heavyDefenseDef = radarDef = -1;
-        aaDef = nanoDef = -1;
+        aaDef = nanoDef = advNanoDef = -1;
         antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = -1;
         combatDefs.clear();
 
@@ -1076,6 +1078,23 @@ public:
                 if (!d.isBuilder || d.speed > 1.0f || !d.buildOptions.empty() || d.costMetal <= 10.0f) continue;
                 if (isWaterOnlyDef(d.id) || isBaseBuilderDef(d.id)) continue;
                 if (d.buildDistance > 0.0f && d.canAssist) { nanoDef = d.id; break; }
+            }
+        }
+        // Advanced construction turret (e.g. armnanotct2 / cornanotct2) when
+        // available from T2 constructors: more build power and range.
+        if (nanoDef >= 0) {
+            const float baseCost = defs[nanoDef].costMetal;
+            for (auto& kv : defs) {
+                const DefInfo& d = kv.second;
+                if (!sameFaction(d) || d.id == nanoDef) continue;
+                if (!d.isBuilder || d.speed > 1.0f || !d.buildOptions.empty() || !d.canAssist ||
+                    d.buildDistance <= 0.0f || d.costMetal <= baseCost * 1.5f)
+                    continue;
+                if (isWaterOnlyDef(d.id) || isBaseBuilderDef(d.id)) continue;
+                std::string ln = lower(d.name);
+                if (!contains(ln, "nano")) continue;
+                if (contains(ln, "plat")) continue;
+                if (advNanoDef < 0 || d.costMetal < defs[advNanoDef].costMetal) advNanoDef = d.id;
             }
         }
 
@@ -2468,8 +2487,18 @@ public:
             if (nNuke > 0) desiredNano += 4;    // full 4-tower cluster near the silo
             desiredNano = std::min(desiredNano, 80);
         }
+        int nAdvNano = 0, pendAdvNano = 0;
+        if (advNanoDef >= 0) {
+            for (const UnitInfo& u : ownUnits) if (u.def == advNanoDef) nAdvNano++;
+            for (const Pending& p : pending)
+                if (p.kind == 6 && p.defId == advNanoDef) pendAdvNano++;
+        }
+        int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 35.0f)
+                                 ? std::min(24, 2 + int(std::max(0.0f, mIncome) / 30.0f))
+                                 : 0;
         int radarTarget = (radarDef >= 0 && nFactory + pendFactory >= 1)
-                              ? (1 + (nFactory >= 2 ? 1 : 0) + (nMex >= 10 ? 1 : 0))
+                              ? (1 + (nFactory >= 2 ? 1 : 0) + (nMex >= 10 ? 1 : 0) +
+                                 std::min(8, int(std::max(0.0f, mIncome) / 70.0f)))
                               : 0;
         int desiredConverters = energySurplus
                                     ? std::min(40, 2 + nFactory * 2 +
@@ -2879,10 +2908,19 @@ public:
         };
 
         auto tryNano = [&](const UnitInfo& builder) -> bool {
-            if (nanoDef < 0 || !canBuilderBuild(builder.def, nanoDef)) return false;
+            int towerDef = nanoDef;
+            bool useAdv = false;
+            if (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 35.0f &&
+                (nAdvNano + pendAdvNano) < desiredAdvNano &&
+                canBuilderBuild(builder.def, advNanoDef)) {
+                towerDef = advNanoDef;
+                useAdv = true;
+            }
+            if (towerDef < 0 || !canBuilderBuild(builder.def, towerDef)) return false;
+            float towerClear = useAdv ? 80.0f : 70.0f;
             auto addNano = [&](float x, float z) -> bool {
-                if (!issueBuild(builder.id, nanoDef, x, z, false)) return false;
-                pending.push_back({nanoDef, x, z, frame, -1, 6, builder.id});
+                if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
+                pending.push_back({towerDef, x, z, frame, -1, 6, builder.id});
                 return true;
             };
             // Prefer growing an existing cluster: place a new tower near an
@@ -2894,7 +2932,7 @@ public:
             auto countNanitesNear = [&](float x, float z) {
                 int c = 0;
                 for (const UnitInfo& u : ownUnits) {
-                    if (u.def == nanoDef && !u.beingBuilt && dist2D(u.x, u.z, x, z) < 280.0f) c++;
+                    if ((u.def == nanoDef || u.def == advNanoDef) && !u.beingBuilt && dist2D(u.x, u.z, x, z) < 280.0f) c++;
                 }
                 for (const Pending& p : pending) {
                     if (p.kind == 6 && dist2D(p.x, p.z, x, z) < 280.0f) c++;
@@ -2902,7 +2940,7 @@ public:
                 return c;
             };
             for (const UnitInfo& u : ownUnits) {
-                if (u.def != nanoDef || u.beingBuilt) continue;
+                if ((u.def != nanoDef && u.def != advNanoDef) || u.beingBuilt) continue;
                 nanoAnchors.push_back({u.x, u.z, countNanitesNear(u.x, u.z), 0});
             }
             for (const Pending& p : pending) {
@@ -2919,7 +2957,7 @@ public:
                 if (a.neighbours >= 4) continue;
                 float x = 0, z = 0;
                 for (float startR : {100.0f, 170.0f, 240.0f}) {
-                    if (findBuildSpotAround(a.x, a.z, nanoDef, 70.0f, x, z, startR, 300.0f)) {
+                    if (findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z, startR, 300.0f)) {
                         if (addNano(x, z)) return true;
                     }
                 }
@@ -2957,7 +2995,7 @@ public:
             for (const Anchor& a : anchors) {
                 float x = 0, z = 0;
                 for (float startR : {110.0f, 180.0f, 260.0f}) {
-                    if (findBuildSpotAround(a.x, a.z, nanoDef, 70.0f, x, z, startR, 360.0f)) {
+                    if (findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z, startR, 360.0f)) {
                         if (addNano(x, z)) return true;
                     }
                 }
@@ -3382,7 +3420,7 @@ public:
         }
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || u.stunned) continue;
-            bool isNano = (u.def == nanoDef);
+            bool isNano = (u.def == nanoDef || u.def == advNanoDef);
             bool isBase = isBaseBuilderDef(u.def);
             bool isDrone = isAssistDroneDef(u.def);
             if (!isNano && !isBase && !isDrone) continue;
@@ -3570,11 +3608,16 @@ public:
                 };
 
                 bool picked = false;
+                bool airFac = (u.def == airFactoryDef || u.def == advAirFactoryDef);
                 // Air answer: alternate dedicated AA units with normal army
-                // production when enemy aircraft are in play.
+                // production when enemy aircraft are in play. Even without
+                // visible enemy air, keep some fighters in the air mix.
                 if (enemyAir > 0 && (producedCounter % 2 == 0)) {
                     int aa = cheapestWithRole(UnitRole::AntiAir);
                     if (aa >= 0) { toBuild = aa; producedCounter++; picked = true; }
+                } else if (!picked && airFac && enemyAir == 0 && (producedCounter % 4 == 0)) {
+                    int ftr = cheapestWithRole(UnitRole::AntiAir);
+                    if (ftr >= 0) { toBuild = ftr; producedCounter++; picked = true; }
                 }
                 if (!picked && mIncome >= 8.0f) {
                     // Role-balanced production mix. Fast raiders/assaults get
@@ -3642,6 +3685,7 @@ public:
 
     void runStrategic() {
         if (antinukeDef < 0 && nukeDef < 0) return;
+        std::vector<int> readyNukes;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || u.stunned) continue;
             bool isAnti = (antinukeDef >= 0 && u.def == antinukeDef);
@@ -3654,32 +3698,50 @@ public:
             int queued = cb->Unit_getStockpileQueued ? cb->Unit_getStockpileQueued(aiId, u.id) : 0;
             int wantStock = isAnti ? 10 : 4;
             if (stock + queued < wantStock) {
-                // Only queue when the engine exposes stockpile counters, so a
-                // missing callback cannot make us spam stockpile commands.
                 if (cb->Unit_getStockpile && cb->Unit_getStockpileQueued) {
                     issueStockpile(u.id, true);
                 }
             }
             if (isNuke && stock > 0) {
                 auto lit = lastNukeLaunchFrame.find(u.id);
-                if (lit == lastNukeLaunchFrame.end() || frame - lit->second > 180) {
-                    // Fire at the enemy base (or the nearest visible enemy
-                    // cluster if we have no better target). The cooldown avoids
-                    // spamming attack orders while a launch command lingers.
-                    float tx = enemyBase[0], ty = enemyBase[1], tz = enemyBase[2];
-                    float bestD = 1e30f;
-                    for (const EnemyInfo& e : enemies) {
-                        float d = dist2D(e.x, e.z, enemyBase[0], enemyBase[2]);
-                        if (d < bestD && e.x > 0.0f && e.z > 0.0f) {
-                            bestD = d;
-                            tx = e.x; ty = e.y; tz = e.z;
-                        }
-                    }
-                    if (issueAttackArea(u.id, tx, ty, tz, 180.0f))
-                        lastNukeLaunchFrame[u.id] = frame;
-                }
+                if (lit == lastNukeLaunchFrame.end() || frame - lit->second > 180)
+                    readyNukes.push_back(u.id);
             }
         }
+        if (readyNukes.empty()) {
+            nukeMassSinceFrame = -1;
+            return;
+        }
+        // Choose the highest-value visible enemy cluster for a mass volley;
+        // fall back to the mirrored enemy start when nothing is visible.
+        float tx = enemyBase[0], ty = enemyBase[1], tz = enemyBase[2];
+        float bestScore = -1.0f;
+        for (const EnemyInfo& e : enemies) {
+            if (e.x <= 0.0f || e.z <= 0.0f) continue;
+            float cluster = 0.0f;
+            for (const EnemyInfo& o : enemies) {
+                if (dist2D(e.x, e.z, o.x, o.z) > 350.0f) continue;
+                float p = std::max(10.0f, o.power);
+                if (o.isEconomy || o.isNuke || o.isExtractor) p *= 1.4f;
+                cluster += p;
+            }
+            if (cluster > bestScore) { bestScore = cluster; tx = e.x; ty = e.y; tz = e.z; }
+        }
+        int antiNear = 0;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAntiNuke && dist2D(e.x, e.z, tx, tz) < 900.0f) antiNear++;
+        }
+        // Mass missiles so a volley can overwhelm anti-nukes; with no
+        // anti-nuke nearby a single ready silo fires right away.
+        int need = std::max(1, std::min(4, antiNear));
+        if (nukeMassSinceFrame < 0) nukeMassSinceFrame = frame;
+        bool timeout = frame - nukeMassSinceFrame > 1800;
+        if (int(readyNukes.size()) < need && !timeout) return;
+        for (int id : readyNukes) {
+            if (issueAttackArea(id, tx, ty, tz, 320.0f))
+                lastNukeLaunchFrame[id] = frame;
+        }
+        nukeMassSinceFrame = -1;
     }
 
     // Simple threat-grid route heuristic: when the straight line to a target
@@ -4080,7 +4142,7 @@ public:
             if (u.def == converterDef || u.def == advConverterDef) nConverter++;
             if (u.def == jammerDef) nJammer++;
             if (u.def == aaDef) nAA++;
-            if (u.def == nanoDef) nNano++;
+            if (u.def == nanoDef || u.def == advNanoDef) nNano++;
             if (u.def == antinukeDef) nAntinuke++;
             if (u.def == nukeDef) nNuke++;
             if (u.def == lrpcDef) nLRPC++;

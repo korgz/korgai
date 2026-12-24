@@ -843,6 +843,9 @@ void setupDefs() {
     g.defs[59].health = 650.0f;
     g.defs[60] = {"comeffigylvl1", 1, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
     g.defs[60].health = 100.0f;
+    g.defs[61] = {"armnanotct2", 840, 0, 0, true, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[61].health = 900.0f; g.defs[61].assist = true; g.defs[61].buildDistance = 500.0f;
+    g.defs[39].builds.push_back(61);
     g.defs[1].builds.push_back(58);
     g.defs[1].builds.push_back(59);
     g.defs[5].builds.push_back(58);
@@ -896,7 +899,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.21/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.22/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -974,7 +977,7 @@ int main() {
     int nAAStatic = 0, nAAUnit = 0, nNano = 0, nAdvFac = 0, nMix = 0;
     int nGantry = 0, nT3 = 0, nAdvEnergy = 0, nAirFactory = 0, nAirUnit = 0, nAdvMex = 0, nFusion = 0;
     int nConverter = 0, nJammer = 0, nDefense = 0;
-    int nAntinuke = 0, nNuke = 0, nLRPC = 0, nResurrect = 0, nT1Ctor = 0, nT2Ctor = 0, nExploiter = 0, nArmfark = 0;
+    int nAntinuke = 0, nNuke = 0, nLRPC = 0, nResurrect = 0, nT1Ctor = 0, nT2Ctor = 0, nExploiter = 0, nArmfark = 0, nAdvNano = 0;
     for (auto& kv : g.units) {
         switch (kv.second.def) {
             case 19: nAAStatic++; break;
@@ -996,6 +999,7 @@ int main() {
             case 37: nNuke++; break;
             case 38: nLRPC++; break;
             case 43: nResurrect++; break;
+            case 61: nAdvNano++; break;
             case 5: nT1Ctor++; break;
             case 39: nT2Ctor++; break;
             case 44: nExploiter++; break;
@@ -1059,8 +1063,8 @@ int main() {
                 g.buildOrders, g.fightOrders, g.reclaimOrders, g.guardOrders, g.repairOrders,
                 g.resurrectOrders, g.stockpileOrders, g.launchOrders, g.badCommands, maxNanoCluster,
                 minFactoryOther, t2LabDist);
-    std::printf("air units: aaStatic=%d aaUnit=%d nano=%d advFactory=%d mix=%d gantry=%d t3=%d advEnergy=%d airFactory=%d airUnit=%d advMex=%d fusion=%d conv=%d jam=%d def=%d anti=%d nuke=%d lrpc=%d rez=%d t1Ctor=%d t2Ctor=%d exploiter=%d baseGuard=%d droneGuard=%d\n",
-                nAAStatic, nAAUnit, nNano, nAdvFac, nMix, nGantry, nT3, nAdvEnergy, nAirFactory,
+    std::printf("air units: aaStatic=%d aaUnit=%d nano=%d advNano=%d advFactory=%d mix=%d gantry=%d t3=%d advEnergy=%d airFactory=%d airUnit=%d advMex=%d fusion=%d conv=%d jam=%d def=%d anti=%d nuke=%d lrpc=%d rez=%d t1Ctor=%d t2Ctor=%d exploiter=%d baseGuard=%d droneGuard=%d\n",
+                nAAStatic, nAAUnit, nNano, nAdvNano, nAdvFac, nMix, nGantry, nT3, nAdvEnergy, nAirFactory,
                 nAirUnit, nAdvMex, nFusion, nConverter, nJammer, nDefense, nAntinuke, nNuke,
                 nLRPC, nResurrect, nT1Ctor, nT2Ctor, nExploiter, int(baseReassigned), int(droneReassigned));
     bool ok2 = g.badCommands == 0 && g.guardOrders > 0 && g.repairOrders > 0 &&
@@ -1071,7 +1075,7 @@ int main() {
                g.resurrectOrders >= 1 && g.stockpileOrders >= 1 && g.launchOrders >= 1 &&
                nT1Ctor >= 2 && nT2Ctor >= 2 && nExploiter == 0 && nArmfark == 0 &&
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
-               nNano >= 4 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
+               nNano >= 4 && nAdvNano >= 1 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
                t2LabDist >= 0.0f && t2LabDist <= 820.0f;
     ok = ok && ok2;
 

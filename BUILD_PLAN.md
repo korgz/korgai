@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.21
+Version: 0.1.22
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.21.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.22.zip`
 
 ## Current build (already in the zip)
 
@@ -117,7 +117,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.21.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.21.zip
+   /home/oskars/opencode/korgai-v0.1.22.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -190,4 +190,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.21.zip`
   nanoframe hidden from getFriendlyUnits; expensive builds also timed out mid-construction), fixed
   metal spot scan running before base discovery, hardened commander/faction detection against
   effigy units, tightened pending radius 40->24, pruned stale maps; added 2 regression scenarios.
+- v0.1.22 from long-game reference logs: added T2 advanced construction turret support (up to 24),
+  radar scaling with income, peacetime fighter mix in air factories, and mass nuclear volleys
+  (target highest-value visible cluster, synchronized launch sized to nearby anti-nukes).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
