@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.23
+Version: 0.1.24
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.23.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.24.zip`
 
 ## Current build (already in the zip)
 
@@ -117,7 +117,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.23.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.23.zip
+   /home/oskars/opencode/korgai-v0.1.24.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -196,4 +196,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.23.zip`
 - v0.1.23 additional long-game findings: heavy AA tower mix, late-game T2 factory scaling
   (2nd at 150+ income, 3rd at 320+), jammer scaling up to 4, and distinct air-strike target
   selection (valuable low-AA targets, avoids enemy AA/aircraft).
+- v0.1.24 from long-game findings: advanced radar tier selection/building at 2+ radars and 50+
+  income, plus pending-aware light/heavy tower and radar selection to prevent one-tick bulk
+  ordering of only the cheaper tier.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
