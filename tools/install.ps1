@@ -1,0 +1,117 @@
+# Installs KorgAI into a Beyond All Reason installation (Windows).
+# Run Install.bat, or: powershell -ExecutionPolicy Bypass -File install.ps1
+param(
+    [string]$BarRoot = "",
+    [string]$Engine = ""
+)
+
+$ErrorActionPreference = "Stop"
+$Short = "KorgAI"
+$Version = "0.1.21"
+$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Payload = Join-Path $Here "KorgAI\$Version"
+if (-not (Test-Path -LiteralPath (Join-Path $Payload "AIInfo.lua"))) {
+    # Running straight from the source repo: payload is under dist/.
+    $Payload = Join-Path $Here "dist\KorgAI\$Version"
+}
+
+function Say($msg) { Write-Host "  $msg" }
+function Fail($msg) { Write-Host ""; Write-Host "  INSTALL FAILED: $msg" -ForegroundColor Red; exit 1 }
+
+if (-not (Test-Path -LiteralPath (Join-Path $Payload "AIInfo.lua"))) {
+    Fail "KorgAI files are missing. Extract the whole zip and run Install.bat again."
+}
+
+if (-not $BarRoot) {
+    if ($env:BAR_DATA -and (Test-Path -LiteralPath (Join-Path $env:BAR_DATA "engine"))) {
+        $BarRoot = Split-Path -Parent $env:BAR_DATA
+    } elseif ($env:BAR_ROOT) {
+        $BarRoot = $env:BAR_ROOT
+    } else {
+        $candidates = @(
+            (Join-Path $env:LOCALAPPDATA "Programs\Beyond-All-Reason"),
+            (Join-Path $env:ProgramFiles "Beyond-All-Reason")
+        )
+        if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} "Beyond-All-Reason") }
+        foreach ($c in $candidates) {
+            if ($c -and (Test-Path -LiteralPath (Join-Path $c "data\engine") -PathType Container)) {
+                $BarRoot = $c
+                break
+            }
+        }
+    }
+}
+if (-not $BarRoot) { Fail "Could not find BAR automatically. Pass -BarRoot 'C:\path\to\Beyond-All-Reason'." }
+
+# Accept either the install root (contains data) or the data folder itself.
+$data = $null
+foreach ($d in @($BarRoot, (Join-Path $BarRoot "data"))) {
+    if (Test-Path -LiteralPath (Join-Path $d "engine") -PathType Container) {
+        $data = (Resolve-Path -LiteralPath $d).Path
+        break
+    }
+}
+if (-not $data) { Fail "No 'data\engine' found under $BarRoot." }
+
+$running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.ProcessName -match '^(spring|spring-headless|spring-dedicated|Beyond-All-Reason)$'
+})
+if ($running.Count -gt 0) {
+    Fail "BAR is running. Close BAR completely, then run Install.bat again."
+}
+
+$engineRoot = Join-Path $data "engine"
+if (-not $Engine) {
+    $engines = @(Get-ChildItem -LiteralPath $engineRoot -Directory | Where-Object { $_.Name -like "recoil_*" } | Sort-Object Name -Descending)
+    if ($engines.Count -eq 0) {
+        $engines = @(Get-ChildItem -LiteralPath $engineRoot -Directory | Sort-Object Name -Descending)
+    }
+    if ($engines.Count -eq 0) { Fail "No engine directory found in $engineRoot." }
+    $Engine = $engines[0].Name
+    if ($engines.Count -gt 1) {
+        Say "Multiple engines found; installing into newest: $Engine"
+    }
+}
+$engineDir = Join-Path $engineRoot $Engine
+if (-not (Test-Path -LiteralPath $engineDir -PathType Container)) {
+    Fail "Engine '$Engine' not found under $engineRoot."
+}
+
+$target = Join-Path $engineDir "AI\Skirmish\$Short\$Version"
+New-Item -ItemType Directory -Force -Path $target | Out-Null
+foreach ($f in @("AIInfo.lua", "AIOptions.lua", "SkirmishAI.dll")) {
+    $src = Join-Path $Payload $f
+    if (-not (Test-Path -LiteralPath $src)) { Fail "Missing payload file: $src" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $target $f) -Force
+}
+
+# The lobby hides AIs without a built-in simple name while "Simple AI list" is on.
+# It writes its setting on close, so this runs with BAR closed.
+$devmode = Join-Path $data "devmode.txt"
+if (-not (Test-Path -LiteralPath $devmode)) { New-Item -ItemType File -Path $devmode | Out-Null }
+$igl = Join-Path $data "LuaMenu\Config\IGL_data.lua"
+if (Test-Path -LiteralPath $igl) {
+    $text = [IO.File]::ReadAllText($igl)
+    if ($text -notmatch 'simpleAiList\s*=\s*false') {
+        Copy-Item -LiteralPath $igl "$igl.before-korgai" -Force
+        if ($text -match 'simpleAiList\s*=\s*true') {
+            $text = $text -replace 'simpleAiList\s*=\s*true', 'simpleAiList = false'
+        } elseif ($text -match '\["Chili lobby"\]\s*=\s*\{') {
+            $text = ([regex]'(\["Chili lobby"\]\s*=\s*\{)').Replace($text, "`$1`n`t`tsimpleAiList = false,", 1)
+        } elseif ($text -match 'return\s*\{') {
+            $text = ([regex]'(return\s*\{)').Replace($text, "`$1`n`t[`"Chili lobby`"] = {`n`t`tsimpleAiList = false,`n`t},", 1)
+        } else {
+            Fail "Unrecognised lobby settings file: $igl"
+        }
+        [IO.File]::WriteAllText($igl, $text, (New-Object Text.UTF8Encoding($false)))
+    }
+} else {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $igl) | Out-Null
+    $text = "return {`n`t[`"Chili lobby`"] = {`n`t`tsimpleAiList = false,`n`t},`n}`n"
+    [IO.File]::WriteAllText($igl, $text, (New-Object Text.UTF8Encoding($false)))
+}
+
+Say "Installed KorgAI $Version into:"
+Say "  $target"
+Say "The lobby is set to show the full AI list (Simple AI list off)."
+Say "Start BAR -> Skirmish or Host -> Add AI -> KorgAI v0.1.21"

@@ -1,0 +1,514 @@
+# KorgAI
+
+KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
+the engine's public C AI interface.
+
+Version: **0.1.21**  
+Short name: **KorgAI**
+
+## What it does
+
+- Finds its base from its own first unit (not `Map_getStartPos`, which can still be zero during AI
+  init and previously made both bots walk to the same corner/build spot).
+- Reads the game's unit definitions at runtime and filters to its own faction
+  (`arm`/`cor`/`leg` prefix) so it never picks another faction's cheaper units.
+- Discovers:
+  - a metal extractor
+  - a solar/wind energy building (handles BAR negative `energyUpkeep`)
+  - a T1 factory, its constructor and its cheapest combat units
+  - a cheap static defence turret with real weapon range
+  - a radar building
+- Economy scales from derived targets:
+  - metal extractors expand from map metal spots nearest the base
+  - energy target scales with metal income, factory count and current danger
+  - a second T1 factory is added once metal income supports it
+  - constructors are queued before combat units (up to 2 + factories)
+  - static defence and radar are derived from expansion and threat
+  - T2 land lab is built when metal income reaches 18/s; the full T2 construction bot
+    (`armack`/`corack`, not the limited combat engineer) is queued first, with T2 constructor count
+    scaling from 1 up to 6 with metal income; mixed-cost T2 combat units follow
+  - build-power support towers (e.g. `armnanotc`) are built at 14/s and clustered in groups of up
+    to four near high-value buildings (nuke silo, gantry, T2 factory, LRPC, fusion); towers guard
+    nearby unfinished construction first, then the nearest factory. Extra towers are added near a
+    nuclear silo (up to 8 total) so several towers speed silo construction together; BAR's
+    commander base-builder turret (`armrespawn`/`correspawn`) and assist drones are released from
+    guarding the commander and re-pointed at the nearest factory once T1 exists
+  - advanced solar (`armadvsol`/`coradvsol`) replaces extra basic solars once metal income reaches
+    16/s; fusion reactors (`armfus`/`corfus`) are added from 40/s once T2 exists
+  - T2 constructors upgrade finished T1 extractors to advanced extractors (`armmoho`/`cormoho`) by
+    building the T2 extractor over them at the extractor's canonical base position (correcting
+    Recoil's model-midpoint `Unit_getPos` shift for off-centre Cortex models so BAR's mex-denier
+    gadget accepts the order); the armed T1.5 "Exploiter" (`armamex`/`corexp`) is explicitly
+    excluded because it extracts at the T1 rate; factory count scales at 12/30/55 metal/s
+  - **Bot vs vehicle branch:** each AI picks bot labs or vehicle plants (T1 and matching T2 branch)
+    using a stable per-AI hash, so mixed games contain both; lobby option `factorytype`
+    (auto/bots/vehicles) can force either branch
+  - T3 gantry (`armshltx` / `corgant`) is built after T2 when metal income reaches 40/s
+  - **T2 strategic buildings:** multiple fusion reactors (`armfus`/`corfus`), anti-nuke
+    (`armamd`/`corfmd`), nuclear silo (`armsilo`/`corsilo`, with stockpile orders and attack-area
+    launch orders) and long-range plasma artillery (`armbrtha`/`corbuzz`) are built by T2
+    constructors once T2 exists and income/energy allows; anti-nuke target rises if an enemy silo
+    is seen
+  - **Resurrection:** T1 resurrection bots (`armrectr`/`cornecro`/`legrezbot`) are produced once and
+    automatically resurrect wreckage near the base, then fall back to reclaim/repair
+  - **Naval branch:** on maps with water, finds a valid deep-water shipyard site and builds a
+    shipyard plus ships; naval constructor count is capped
+  - **Lobby options:** `AIOptions.lua` exposes `difficulty` (easy/normal/hard), `aggression`
+    (defensive/normal/aggressive) and `factorytype` (auto/bots/vehicles), read through
+    `SkirmishAI_OptionValues_getValueByKey()` with safe defaults for old clients
+  - **Spacing:** manufacturing buildings reserve a clear exit apron (about 190–240 elmos around
+    T1/T2/T3/air/naval factories and gantries); turrets and other structures can no longer block
+    factory exits. Energy buildings (solar panels/wind turbines) do the opposite: they are packed
+    tightly in compact blocks (a few elmos gap), so solar/wind farms stay dense.
+  - **Wind vs solar:** reads `Map_getMinWind`/`Map_getMaxWind`. Average wind above 7 builds cheap
+    wind generators (packed tightly together); otherwise it builds solar panels.
+  - **Naval water check:** naval factories require real deep water (`minWaterDepth`) and a large
+    open-water area (300+ elmos clear radius, mostly water at 430 elmos), so AIs no longer build
+    shipyards in tiny ponds/puddles.
+  - **Human ally bases:** teams without an AI controller are detected via `Team_hasAIController`;
+    KorgAI keeps its buildings and extractors out of an allied human player's base area.
+  - **Multidirectional eco scaling:** the opening fills an early power farm (6 solar / 4 wind
+    generators) before extra factories or long expansion walks; true power deficits always build
+    cheap generators first. Energy targets and advanced solar/fusion scale earlier, metal
+    converters scale up to 14 with surplus energy (built before optional defence/radar), and
+    build-power nano towers start earlier and cluster near production/strategic buildings. The
+    minesweeper pseudo-builder (`armmlv`/`cormlv`) no longer inflates constructor counts.
+- **Unit roles and counter-composition** (compact internal role table): raider / assault /
+  skirmish / riot / artillery / heavy / anti-air. Factories mix roles from their own build-options
+  list as income grows instead of spamming one unit; extra raiders/assaults are mixed in vs enemy
+  artillery or heavies.
+- **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
+  AA units are produced and static AA (separate `aaDef`) is placed only when enemy aircraft are seen
+  (or a late precautionary one at high income). KorgAI also detects the T1/T2 air plants from their
+  build options, builds the T1 air plant at 20/s income and T2 air plant at 40/s, and produces mixed
+  air units: fighters/AA when enemy aircraft exist, gunships/raiders and bombers otherwise. Air units
+  join the same squad/attack gate so they strike with the army instead of trickling individually.
+- **Spatial threat memory:** a decaying 400-elmo threat grid records visible enemy power. Turrets and
+  AA are placed toward the strongest remembered threat direction in successive approach lines; far
+  expansion spots under heavy threat are skipped, outer extractors get local turret cover, the army
+  responds to attacks on outer extractors, and advancing squads detour around strong remembered
+  threat clusters.
+- **Repair:** idle builders repair damaged nearby units/buildings (`COMMAND_UNIT_REPAIR`) before
+  reclaiming; low-energy reclaim prioritises energy-rich features.
+- Builder task assignment checks that a builder can actually build the chosen def; each factory
+  produces from its own build-options list, mixing roles and costs as income grows.
+- Construction checks terrain/features/blockers with `Map_isPossibleToBuildAt` and places buildings
+  around the base in spaced rings, skipping unbuildable metal spots. Placement is water-aware
+  (water-only buildings require water; land buildings require land).
+- **Reclaim:** idle builders clear reclaimable resource features (rocks, trees, etc.) near the base
+  via `COMMAND_UNIT_RECLAIM_FEATURE`, freeing build space and recovering metal/energy.
+- **Threat-aware defences:** turrets are placed toward the nearest visible enemy or the enemy-facing
+  side of the base along successive approach lines (forward/mid/rear) instead of a blind ring around
+  home, with forward turrets also covering unguarded outer extractors.
+- Army uses a small state machine:
+  - **gather**: combat units form up at a rally point between the base and the enemy instead of
+    trickling in one by one; attack size derives from factories and extractor count
+  - **defend**: if a visible enemy comes within 2600 elmos of home, the whole army turns to fight it
+  - **attack**: once formed, all units focus the same visible enemy nearest the army, or march on
+    the mirrored enemy start position when nothing is visible
+  - **target focus**: nearby damaged/high-value targets are preferred, and AA-capable squads switch
+    priority to enemy aircraft
+  - **scouting/search**: when no enemy is visible, 1-2 fast raider units scout ahead and the army
+    patrols across map search waypoints (enemy-side-base mirror first, then a grid sweep across the
+    map) instead of standing on a dead base
+  - **retreat/regroup**: if the visible enemy force near the squad outweighs it by >45%, or the
+    squad drops below half its attack size, it falls back to rally; badly damaged units pull back
+    toward home for repair
+- Writes progress to `infolog.txt` (including `anti=`, `nuke=`, `lrpc=`, `naval=`, `rez=`, `diff=`,
+  `aggr=` and an end-of-game `summary` line) and announces itself in chat once at start.
+- `tools/analyze_log.py` parses one or more `infolog.txt` files offline and prints per-team peaks,
+  ending stats and tuning hints (the offline tuning half of the loop).
+
+It is a growing mid-weight bot. It is strongest on land maps; naval support is basic (one shipyard
+plus ships on water maps), and the offline tuning helper is simple log analysis.
+
+## Real-game log fixes + latest additions (v0.1.0 update)
+
+- **Crash fixed (real log 2026-12-23):** KorgAI called
+  `Feature_isReclaimable`, which exists only in newer Recoil master headers and was **not present in
+  the installed engine tag 2026.09.03**. Reading that callback slot past the end of the engine
+  callback struct called garbage and crashed Spring when an idle builder first tried reclaiming.
+  Fix: vendored Recoil headers are now pinned to tag `2026.09.03`, and reclaim uses the older,
+  supported `Feature_getReclaimLeft` + `FeatureDef_isReclaimable` callbacks.
+  Never update these headers to master without checking the target engine release.
+- **Task-priority starvation fixed:** real logs showed `aa=0 nano=0` because open-ended metal-spot
+  expansion always succeeded before support tasks. Radar, defences, AA, energy, nano and T3 now come
+  before general mex expansion, so support structures actually get built.
+- **Advanced energy + T3:** advanced solar tier and T3 gantry detection/production added; factory
+  production count scales with income.
+- **Second real-log observations:** both bots expanded to ~18 mex, built T2, formed a 34-unit army
+  and fought normally right up to the reclaim crash; no other KorgAI errors appeared in `infolog.txt`.
+- **Callisto log (multiplayer disconnect):** attached log contained no Spring crash/stacktrace — it
+  ended with `Disconnected, reason:, nil, nil` at frame 8647 and returned to lobby. KorgAI ran cleanly
+  (low-income map: 3-4 mex, 2 factories, 5-9 army, no advEnergy/nano because income stayed low).
+  Added early extra-mex expansion before optional advanced-energy/nano spending and richer periodic
+  logs (`team=`, `mInc=`, `e=current/income+usage`) for tuning.
+- **ABI safety note:** `SSkirmishAICallback.h` is now pinned to engine tag `2026.09.03`; do not update
+  it to newer master headers unless BAR's engine version is updated too.
+- **Disconnect log analysis:** another attached `infolog.txt` was a client log (`IsHost=0`, remote
+  `HostIP=185.175.59.135`). It ended at frame 8647 with `Disconnected, reason:, nil, nil` and then
+  `[GameEnd] lost connection to server`; there was no Spring crash/stacktrace and both KorgAI
+  instances were still logging normal economy/army state. `nil, nil` means the remote host closed the
+  socket without sending a reason; the host machine's log is needed for that event.
+- **2v2 / team-game fix:** `getFriendlyUnits()` in Recoil returns the whole **ally team**, not just
+  our own team. KorgAI previously treated allied AI units as its own, issued commands to them (which
+  the engine rejects with `unit->team != team`), and stopped with `if (!assigned) break;` when the
+  first idle builder was an ally's unit — so in a 2v2 one AI on each side stood still all game.
+  Fixed by filtering friendly units with `Unit_getTeam() == team`, and by continuing to the next
+  idle builder instead of breaking when a builder cannot perform a task.
+- **Air branch added:** air plant detection (`armap`/`corap`, `armaap`/`coraap`), T1/T2 air plant
+  construction thresholds, air-unit roles (fighters/AA, gunships/raiders, bombers, air scouts), and
+  mixed air production alongside the land army.
+- **Scouting added:** fast raiders are detached as scouts when no enemy is visible; map waypoints are
+  searched systematically and the main army advances to the next waypoint after a base is cleared,
+  preventing armies from parking forever at a dead enemy base.
+- **Next 5 systems added:**
+  - **Energy converters:** detects metal makers (`armmakr`/`cormakr`, advanced `armmmkr`/`cormmkr`) and builds them only with a durable energy surplus (energy income above usage and healthy storage), scaling up to ~6 with surplus.
+  - **Outer extractor guards:** far extractors (>1200 elmos from home) without a friendly defence within 900 elmos increase the defence target and get a turret placed beside them.
+  - **Raid groups:** when the main army is fighting, a small fast raider element (up to 3) splits off to hit enemy economy.
+  - **Retaliatory raids:** raiders prioritise visible enemy constructors (+500 score bias) and extractors (+400 bias), or search the next map waypoint when no enemy economy is visible.
+  - **Jammer + wider radar network:** detects static jammers (`jammerRadius`) and builds 1–2 near the base/threat direction from 18/s; radar target scales with factory count/extractors and extra radars are placed to cover outer extractors.
+- **T2 economy added:** advanced metal extractor detection (`armmoho`/`cormoho`, excluding
+  underwater variants) and upgrade of completed T1 extractors by T2 builders once the T2 lab is up;
+  fusion reactor detection/build (`armfus`/`corfus`) from 40/s income; energy weighting counts
+  advanced solar and fusion output.
+- **Metal expansion no longer halts:** real 2v2 log showed the active bot stopping at 18 mex.
+  Causes/fixes: threat map used to hard-skip any spot >1200 elmos from home with threat >350 — now
+  threat is a soft scoring penalty (only the commander avoids extreme threat); constructor spot
+  range raised from 9000 to 20000; idle builders now alternate metal expansion and support tasks so
+  one constructor never gets stuck forever on support/energy; basic energy target scales with
+  factories/income and is now capped (high income relies on advanced solar/fusion); nano placement
+  retries around all factories/rings; T3 gantry placement relaxes spacing when the base is crowded.
+- **v0.1.11 regression fix (resources built, factory/gantry never started):** v0.1.9 had replaced
+  the proven v0.1.8 build-spot search with extra `Map_getLosMap` / `getFeaturesIn` /
+  `Map_findClosestBuildSite` snapping. Real v0.1.9/v0.1.10 logs showed mex and solar placements
+  still being rejected by the engine while the snapped candidates were used, and because the
+  opening tried two energy buildings before the factory, the endless failed solar task starved the
+  first factory forever (`factory=0`, `gantry=0`; only mex/converter resources appeared).
+  Fixed by restoring the v0.1.8 placement search (ring candidates around home checked with
+  `Map_isPossibleToBuildAt`, own-unit/pending/metal-spot/failed-site clearance, no engine snapping)
+  and making the opening order: first mex -> first energy -> first factory -> second energy -> more
+  factories. If an energy build fails, the first factory is attempted immediately instead of
+  retrying solar forever. Failed mex sites are now blacklisted as well as failed ring sites, and
+  failure logs include builder def/pos/distance/commands/current command and `possibleNow=`.
+- **v0.1.11 pending-task self-heal:** pending tasks track their builder; if the builder becomes idle
+  with no structure at the site, KorgAI logs the failure, reclaims any blocking feature now visible
+  there, blacklists the site briefly and retries elsewhere. Periodic status logs also include `m=`
+  (current metal) alongside `mInc=` and energy values. Mock tests include a persistent
+  solar-rejection scenario proving the factory and units are still produced.
+- **Bug-hunt hardening added:** metal-spot discovery retries if the map query is empty on the first
+  frame instead of silently giving up; home anchor prefers the commander rather than arbitrary first
+  friendly unit; unit-def result counts are bounds-clamped; health values are clamped to valid ranges;
+  indentation/type cleanup for `MAX_METAL_SPOT_DIST`.
+
+## Previous additions (v0.1.0 update)
+
+- Role table + role-based factory mix, enemy air detection, AA unit/static response.
+- Decaying threat grid used for defence placement and safer expansion.
+- Nano support tower + guard/assist order; repair of damaged units/buildings; energy-aware reclaim.
+- Damaged-unit retreat, lower-health/high-value focus fire, AA target priority.
+- Offline mock tests now cover two scenarios: normal T1 game and a high-income + enemy-air +
+  damaged-base scenario (verifies AA, nano guard, T2 and repair paths).
+
+## Earlier audit fixes (v0.1.0 update)
+
+- Base position now comes from the commander unit (fix for two bots walking to the same place).
+- Faction filter fixes Cortex/Legion players picking Armada units.
+- Real armed check uses max weapon range, so solar/radar are not mistaken for turrets.
+- Negative energy upkeep solar detection.
+- Pending construction radius reduced so neighbours do not satisfy tasks.
+- Under-construction structures counted; map build check added; factory facing parameter fixed.
+- Added radar, dynamic energy/defence/factory targets and grouped army state machine.
+
+## Files
+
+- `src/korgai.cpp` — the whole AI (own code, C++17)
+- `data/AIInfo.lua`, `data/AIOptions.lua` — engine metadata and lobby options
+- `third_party/recoil/` — vendored RecoilEngine AI interface headers pinned to engine tag
+  `2026.09.03` (GPL-2.0+); only used to compile
+- `tests/mock_test.cpp` — offline smoke test with a fake engine callback
+- `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
+- `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
+- `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
+- `dist/KorgAI/0.1.21/` — built AI files
+- `dist/korgai-v0.1.21.zip` — ready-to-transfer Windows package
+
+## Install on Windows
+
+1. Close BAR completely.
+2. Extract `dist/korgai-v0.1.21.zip` somewhere.
+3. Double-click **`Install.bat`**.
+
+The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
+the newest engine under:
+
+```
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.21\
+```
+
+It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
+`simpleAiList = false` in `data\LuaMenu\Config\IGL_data.lua`) so custom AIs are shown.
+
+If BAR is somewhere unusual, run from PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond-All-Reason"
+# or choose a specific engine:
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
+```
+
+Manual install: copy `dist\KorgAI\0.1.21` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.21\` and turn off **Settings > Developer >
+Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
+
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.21**.
+
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.21-0.1.21>`;
+startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
+`mInc=`, `scout=` and `raid=`.
+
+> Only the host needs KorgAI installed. After a BAR engine update, the engine folder is replaced;
+> run `Install.bat` again.
+
+## Build from source
+
+Linux:
+
+```bash
+./build.sh                    # builds .so with g++ and .dll with Zig
+./test.sh                     # optional: mock run
+```
+
+Requirements: `g++` with C++17 and Zig (install with `pip install --user ziglang`; invoke via
+`python3 -m ziglang c++`).
+
+The Windows DLL is cross-compiled with Zig and links only against Windows system CRT DLLs.
+
+## How it decides (short version)
+
+Every second (`TICK_FRAMES = 30`):
+
+1. Collect friendly units, classify them from their unit defs, collect visible enemies.
+2. Retire completed/timed-out build tasks.
+3. For each idle mobile builder (constructors first, commander after):
+   - first extractor if none, then 2 energy buildings, then first factory; extra factories scale
+     with effective income; T2 lab at 18/s, air plant at 20/s, shipyard at 15/s on water;
+   - support rotation: fusion reactors, anti-nuke, nuke silo, LRPC, advanced solar, radar,
+     approach-line turrets, AA, Moho upgrades, converters, jammer, nano support, then energy;
+   - expand metal spots (soft threat penalty, heavy-threat spots skipped), then repair damaged
+     units/buildings, otherwise reclaim features with metal/energy-need weighting.
+   - Resurrection bots try wreckage first before falling back to usual builder/reclaim tasks.
+4. Each factory keeps a production queue: up to 2 units for T1/naval/air, up to 5 for T2/T3
+   land factories, with the best construction bot until its income-scaled target is met (T1 2-5,
+   T2 1-6), one resurrection bot if available, then a role-mixed combat unit blend (cheap raider/assault/skirmish/artillery/heavy rotations, switching toward AA when enemy
+   air is present). Command queues are inspected (`-defId` ids) so constructors are not duplicated
+   and limited combat-engineer builders are not mistaken for full constructors. Nano towers, the
+   base-builder pad and assist drones guard/assist the nearest reachable factory.
+5. Combat units form at the rally point, then attack as a squad with focus fire, threat-aware
+   detours, retreat when outgunned or heavily damaged, and switch to home/outer-extractor defence
+   if an enemy approaches. Reinforcements and air groups gather at the rally point and push in
+   batches (air-heavy waves wait for at least 4 aircraft) instead of trickling in one by one.
+   Strategic silos queue stockpile orders and attack-area launches.
+
+Construction sites are chosen in rings around the start position, avoiding water, existing units,
+pending sites and unclaimed metal spots. Chosen positions are pre-snapped to Recoil's 16-elmo
+`Pos2BuildPos` grid before validation and before sending the command (BAR's Lua build-command
+gadgets compare command positions to the snapped buildee position). Metal spots come from BAR's
+`mex_count`/`mex_xN`/`mex_zN` GameRulesParams when published by the API Resource Spot Finder, with
+the map callback as a fallback. If a build command still fails, the task is detected, the site is
+blacklisted and the builder retries elsewhere; energy placement failures can never starve the
+first factory.
+
+- v0.1.12 build-placement compatibility fix: pre-snap every non-factory build order to Recoil's
+  `Pos2BuildPos` grid before validation and issue it, so BAR gadgets (`Deny Invalid Mex Orders`,
+  `Overlapping build assist`, `Builder buggeroff`) see the same position as the engine's actual
+  buildee and do not rewrite/stop the builder's queue mid-build. Use BAR's
+  `mex_count`/`mex_xN`/`mex_zN` GameRulesParams for exact metal patch centres (fallback to
+  `Map_getResourceMapSpotsPositions`), skip stunned builders and the initial commander/base-builder/
+  drone spawn window, keep failed sites blacklisted much longer while skipping adjacent ring slots,
+  and wait for neutral nanoframes before declaring a task failed. Added richer diagnostics: key def
+  names, roster at frame 0/360, task-active command/position lines, and failure lines with nearby
+  friendly/neutral/enemy units + features. Mock tests include a snapped-order assertion.
+
+- v0.1.13 critical scheduler fix (found in v0.1.12 real log): `assignBuilderTasks` called
+  `doExpand()`/`doSupport()` unconditionally after opening logic and overwrote the `assigned` flag.
+  This issued a second mex/converter command to the same commander in the same tick, replacing the
+  just-issued solar/bot-lab command and leaving stale pending tasks that later failed and caused
+  zig-zag walking. Opening tasks now cannot be overwritten; a builder with an active pending task is
+  never assigned again; converters require an actual power generator; non-core placement clearances
+  and first ring radius were tightened so solar/lab/converter/defences cluster close to the
+  commander/home with minimal walking. Mock engine now simulates non-shift build-order replacement.
+
+- v0.1.14 gameplay fixes and feature completion (from the v0.1.13 real log + screenshot feedback):
+  - **Wrong T2 mex detected:** the old selection picked the cheapest extractor costing >1.5x T1,
+    which was BAR's armed T1.5 "Exploiter" (`armamex`/`corexp`, still only T1 extraction), not the
+    real T2 `armmoho`/`cormoho`. Selection now requires a genuinely higher extraction rate, so
+    T2 constructors upgrade T1 mexes to Moho; failed upgrade sites are skipped for 40s.
+  - **Wrong T2 constructor detected:** factory-plan selection picked the cheapest builder option
+    (`armfark`/`corfast`, a combat engineer limited to a handful of T1 utility structures), so
+    fusion/moho/anti-nuke/nuke/LRPC could never be built and only one tech unit did everything.
+    Constructors are now scored by strategic build capability/breadth, selecting `armack`/`corack`.
+  - **Constructor count inflation fixed:** tick status `ctor` previously counted assist drones and
+    base-builder pads; `isConstructionUnit` + `buildOptionsKnown` now exclude drones/pads/effigies/
+    resurrect bots and empty-build-list units can never receive construction orders. Counts scale
+    with income (T1 up to 5, T2 up to 6) and per-factory queue inspection prevents duplication.
+  - **Base builder turret + assist drones:** `armrespawn`/`correspawn` and assist drones initially
+    guard the commander; once a factory exists they are re-pointed (with guard-target check to
+    avoid spam) to the nearest reachable factory/construction work. Base builder range is respected.
+  - **T2 strategic buildings:** fusion reactors, anti-nuke, nuclear silo (stockpile + attack-area
+    launch), LRPC, advanced converter, and resurrection bot production/use added; fusion/anti/nuke/
+    LRPC share high-priority support slots before endless Moho upgrades.
+  - **Factory spacing/exit room:** T1 lab 230, T2 lab 300, gantry 430, air plants 240/300, large
+    buildings never relax below 65% clearance; fixes advanced lab spawned next to another lab and
+    big units stuck on exit.
+  - **Naval/water:** water detection, water-aware placement, shipyard + ship production on maps
+    with water; **lobby options:** difficulty + aggression in `AIOptions.lua`; **tuning:** structured
+    end summary + `tools/analyze_log.py`; **energy target cap** prevents 40+ basic solars at high
+    income; **threat grid** now also drives approach-line turrets, outer-mex army response, and
+    route detours; **reclaim** weights energy/metal by current need.
+  - **Mock test bugs fixed:** factory orders no longer produce duplicate ground-order units, fake
+    factory command queues return real queued defs, and regressions cover armfark-vs-armack, empty
+    build lists, base/drone guard reassignment, fusion/nuke/anti/LRPC, resurrection, naval, options.
+
+- v0.1.15 fixes from the v0.1.14 3v3 log and feedback:
+  - **Cortex Moho fix:** Recoil's AI `Unit_getPos` returns model `midPos`, and Cortex `cormex`/
+    `cormoho` models are off-centre; v0.1.14 sent the upgrade command at the shifted midpoint, which
+    BAR's `Deny Invalid Mex Orders` gadget rejected instantly (1043 logged failures across all
+    Cortex teams, zero Moho upgrades). Extractor positions are now mapped back to their canonical
+    metal-spot/base position, so `cormoho` upgrades at the exact existing mex position.
+  - **3v3 allied metal-spot races:** `isSpotClaimed` now includes extractors belonging to allied
+    teams (and visible enemy extractors), not just the AI's own units/pending tasks, preventing
+    duplicate `armmex`/`cormex` orders on spots an ally already holds.
+  - **Failed-site reclaim spam:** upgrade tasks no longer reclaim unrelated nearby debris, and
+    blocking-feature reclaims are rate-limited per feature (1 hour game-time cooldown) with cooldown
+    logging, eliminating repeated `reclaiming blocking feature` entries.
+  - **Bot vs vehicle factories:** land factory selection no longer always prefers `*lab*`. A
+    per-AI stable hash picks bots or vehicles (matching T1/T2 branch), with new lobby option
+    `factorytype` (auto/bots/vehicles). Fixes previous all-bot games.
+  - **Larger factory output:** T2/T3 land factories queue up to 5 orders (instead of 2) and keep
+    producing their mixed constructor/role composition continuously; air/naval queue up to 3.
+  - **Nano tower clusters:** support towers scale to four and cluster together, starting new
+    clusters near strategic buildings (nuke silo/anti-nuke, gantry, T2 factory, LRPC, fusion);
+    extra towers are added around a nuclear silo so up to four can assist its construction at once.
+    Towers guard nearby unfinished construction first, then the nearest factory.
+  - **Mock coverage:** added Cortex midPos/denier regression, vehicle-branch selection, allied mex
+    spot avoidance, nano-cluster assertion, and failed-site/queue checks.
+
+- v0.1.16 fixes from the v0.1.15 Supreme Isthmus 3v3 log + screenshot feedback:
+  - **Factory exit block:** a turret placed right in front of a T2 factory trapped produced units;
+    manufacturing buildings now reserve a clear exit apron and never relax that clearance.
+  - **Tight energy farms:** solar/wind placement uses a dense grid-like ring scan so energy
+    buildings pack right next to each other, while keeping factories clear.
+  - **Small pond naval bases:** water detection now requires deep water and a large open-water
+    area; tiny ponds are rejected instead of trapping a shipyard.
+  - **Map wind:** wind speed is read from the map; average wind > 7 selects packed wind turbines,
+    otherwise solar panels. Wind values are logged at init.
+  - **Faster eco:** early metal-extractor expansion gets priority; energy/advanced-solar/fusion
+    thresholds are lower and targets larger; converters scale to 10 with surplus power; nano
+    support towers start earlier and scale higher. `armmlv`/`cormlv` minesweepers are no longer
+    counted as constructors or assigned constructor tasks.
+  - **Group attacks:** newly produced land/air reinforcements stage at the rally point and launch
+    together as a wave after reaching a batch size (air wave minimum 4), instead of running to the
+    enemy alone one by one.
+  - **Human ally base:** human-controlled allied teams are detected and KorgAI avoids placing its
+    buildings/extractors inside their base area.
+  - **Mock coverage:** added wind selection/packing, tiny-pond rejection, human-base avoidance,
+    factory exit-apron distance, and updated all 14 scenarios.
+
+- v0.1.17 eco build-order fix (from the v0.1.16 Comet Catcher 2v2 log): KorgAI had only 2 power
+  plants at 1.5–6 minutes while sitting on a big energy deficit, because early metal extractors,
+  extra factories and long constructor walks were prioritized ahead of energy. The build order is
+  now **power first**: after the opening mex/factory, builders fill an early generator farm
+  (6 solar / 4 wind), any real power deficit builds cheap generators before other tasks, then
+  metal expansion, extra factories and T2. Converters are built in larger runs (up to 14) before
+  optional radar/defence, and converter priority is biased higher while surplus power exists.
+  Added an early-eco regression scenario asserting 7 power plants by ~1200 mock frames.
+
+- v0.1.18 base-order / defence fix (from the v0.1.17 2v2 log):
+  - **No defences bug:** KorgAI had `def=0 aa=0 nano=0` for the whole 11-minute game — the heavier
+    eco priority always satisfied a builder task inside `doSupport`, so turrets/AA/nanos/radar were
+    never reached. Base defence, AA and build towers are now guaranteed priority blocks in the main
+    builder loop, and support tasks rotate explicitly (eco / strategic / mex upgrades).
+  - **One land lab, T2 near it:** `desiredFactories` no longer builds a second T1 lab at 12/30/55
+    income (only extra labs at 150/320+ late game). T2 lab placement now prefers a spot right beside
+    the single T1 lab (and its nano/defence coverage).
+  - **Base build towers instead of factory spam:** after the first lab, KorgAI builds a nano tower
+    near it, then builds more tower clusters as income/T2/strategic buildings grow (up to 12).
+  - **Anti-air + anti-swarm laser towers:** every AI with a lab now builds at least one base AA
+    tower (`armrl`/`corrl`) and one laser tower (`armllt`/`corllt`) before T2; both scale with
+    base/income/enemy air (desired defence 2+, AA 1–4) and the first towers form a ring around home
+    rather than sitting only far toward the enemy.
+  - **Support no longer starves tech:** doSupport cycles eco / strategic / Moho-upgrade turns so
+    fusion/anti-nuke/nuke/LRPC and Moho upgrades still happen.
+  - **Mock coverage:** early-eco scenario now also requires 1 laser tower, 1 AA tower and 1 nano;
+    high-income scenario checks T2 lab is within 820 elmos of the T1 lab and builds 12 nano towers,
+    4 defences, 2 AA and 14 converters. All 15 scenarios pass.
+
+- v0.1.19 build-order and defence mix tuning:
+  Reference games showed **one T1 lab**, mixed light laser towers with medium/heavy anti-swarm
+  towers (`armbeamer`/`corhllt`), many nano towers, strong advanced-solar scaling and metal makers,
+  with T2 labs delayed. KorgAI now:
+  - mixes in a **secondary heavy/anti-swarm tower** after the first 2 light laser towers
+    (Arm `armbeamer`, Cortex `corhllt`/next cheapest heavier non-AA static tower);
+  - scales `def` target much higher: `3 + nMex/2 + income/25` (up to +6) plus danger/far-mex
+    bonuses, so base turret count tracks base size rather than staying at 2–4;
+  - scales nano build towers up to **16** with earlier income thresholds and T2/strategic bonuses;
+  - scales advanced solar earlier (`8/16/28/42/60/85/120` income tiers, up to 7) and trims late
+    basic solar count so power growth shifts to advanced solar/fusion;
+  - keeps the single T1 lab → base nano → AA + laser tower → T2 beside the T1 lab order from
+    v0.1.18.
+
+- v0.1.20 long-game scaling from 44–57 minute reference games:
+  - Late-game builds are dominated by huge **nano-tower farms** (24–167 towers by 40+ min),
+    **advanced solar** (15–52), **metal makers** (8–36), **fusion** (5–16), **defence** (LLT/HLLT/
+    beamer/AA, 20–40+), **nuclear silo spam** (8–34 in the largest games), **LRPCs** (1–12) and
+    **gantries** (1–23), plus air strike waves of 6–118 bombers massed after failed strikes.
+  - KorgAI scaling caps raised for long games: nano towers up to 80 (income + factory + T2 +
+    strategic bonuses), converters up to 40, advanced solar scaling up to ~25 tiers, fusion up to
+    ~15, nuke silos up to 20, LRPCs up to 8, gantries up to 8, air plants up to 4, advanced air
+    plants up to 3, shipyards up to 3, land factories up to 4 on very high late income, and
+    AA/defence scaling with base size and income.
+  - **Mass waves/raids:** land attack waves scale up to 12-unit batches; air groups mass larger
+    waves with factory count (up to 12 aircraft before striking); raid detachments scale up to 8
+    units late game.
+  - High-income mock scenario now builds 28 nano towers, 38 converters, 10 advanced solar,
+    4 fusion reactors and 3 nuke silos in the same test duration; all 17 scenarios pass.
+
+- v0.1.21 bug-check pass (code review + clang-tidy + two new regression scenarios):
+  - **Neutral nanoframe pending bug fixed:** BAR marks fresh nanoframes neutral until ~5% built;
+    `getFriendlyUnits()` hides them. `cleanupPending` previously treated a neutral nanoframe as a
+    completed structure, erased the pending task, and the hidden nanoframe was not counted in
+    `nX` — so another idle builder could start a duplicate lab/T2/expensive building. Pending tasks
+    now stay alive while a neutral nanoframe exists, and active expensive builds are no longer
+    dropped by the 2-minute pending timeout.
+  - **Discovery race fixed:** `discoverMetalSpots` could run before the commander/base existed
+    (when `discoverDefs` returned early), sorting spots from map corner 0,0 and marking scanning
+    complete. Metal spots now scan only after base/faction discovery succeeds.
+  - **Commander detection hardened:** effigies (`comeffigylvl1`, etc.) also contain "com" and could
+    be selected as commander/faction anchor if listed first, giving home position `(0,0)` / wrong
+    faction prefix. Base/faction now come from `armcom*/corcom*/legcom*` units, ignoring effigies.
+  - **Pending/telemetry radius tightened:** same-structure completion radius 40 → 24 elmos
+    (tightly packed wind turbines can be 32 apart), neutral detection separate; maps pruned for
+    failed-site reclaims and nuke launch timestamps.
+  - **Regression tests:** added commander-detect (effigy listed first) and neutral-nanoframe
+    pending (two idle builders, only one lab order) scenarios — 17 scenarios total pass.
+
+## Mock test
+
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventeen fake games with unit defs
+modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
+tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
+solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
+It checks build/command validity, normal economy and reclaim, high-income scaling/strategic/secondary
+systems, base/drone guard reassignment, no construction orders from empty-build-list units, water
+placement + ships, lobby options, zero snap errors and zero bad commands.
+
+```bash
+g++ -std=c++17 -O2 -Ithird_party/recoil tests/mock_test.cpp -ldl -o /tmp/korgai_test
+/tmp/korgai_test
+```
+
+## License
+
+KorgAI source is GPL-2.0-or-later. The vendored headers under `third_party/recoil/` are from
+RecoilEngine and carry their original GPL license.
