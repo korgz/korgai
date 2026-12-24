@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.23";
+static constexpr const char* KORGAI_VERSION = "0.1.24";
 
 enum class UnitRole {
     Other,
@@ -209,6 +209,7 @@ public:
     int aaDef = -1;
     int heavyAADef = -1;
     int radarDef = -1;
+    int advRadarDef = -1;
     int nanoDef = -1;
     int advNanoDef = -1;
     int antinukeDef = -1;
@@ -741,7 +742,7 @@ public:
         mexDef = advMexDef = energyDef = advEnergyDef = fusionDef = factoryDef = advFactoryDef = gantDef = -1;
         airFactoryDef = advAirFactoryDef = -1;
         converterDef = advConverterDef = jammerDef = -1;
-        constructorDef = defenseDef = heavyDefenseDef = radarDef = -1;
+        constructorDef = defenseDef = heavyDefenseDef = radarDef = advRadarDef = -1;
         aaDef = heavyAADef = nanoDef = advNanoDef = -1;
         antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = -1;
         combatDefs.clear();
@@ -1003,13 +1004,26 @@ public:
             if (combatDefs.size() > 3) combatDefs.resize(3);
         }
 
-        // Radar / vision support building.
+        // Radar / vision support building. Pick the cheap short-range radar
+        // and an optional larger/advanced radar tier for late-game coverage.
         for (auto& kv : defs) {
             const DefInfo& d = kv.second;
             if (!sameFaction(d)) continue;
             if (d.isBuilder || d.speed > 1.0f || d.radarRadius <= 0.0f || d.costMetal <= 0.0f) continue;
             if (isWaterOnlyDef(d.id)) continue;
             if (radarDef < 0 || d.costMetal < defs[radarDef].costMetal) radarDef = d.id;
+        }
+        if (radarDef >= 0) {
+            const float cheapCost = defs[radarDef].costMetal;
+            const float cheapRadius = defs[radarDef].radarRadius;
+            for (auto& kv : defs) {
+                const DefInfo& d = kv.second;
+                if (!sameFaction(d) || d.id == radarDef) continue;
+                if (d.isBuilder || d.speed > 1.0f || d.radarRadius <= cheapRadius * 1.15f || d.costMetal <= cheapCost * 1.5f)
+                    continue;
+                if (isWaterOnlyDef(d.id)) continue;
+                if (advRadarDef < 0 || d.costMetal < defs[advRadarDef].costMetal) advRadarDef = d.id;
+            }
         }
 
         // Static defence: cheapest armed immobile non-builder, excluding
@@ -2802,9 +2816,10 @@ public:
             if (defenseDef < 0 || !canBuilderBuild(builder.def, defenseDef)) return false;
             // Mix light laser towers with heavier anti-swarm towers (beamer /
             // heavy laser) after the first two light towers.
+            int doneDef = nDefense + pendDef;
             int towerDef = defenseDef;
-            if (heavyDefenseDef >= 0 && nDefense >= 2 &&
-                (nDefense % 3 == 2 || inDanger) &&
+            if (heavyDefenseDef >= 0 && doneDef >= 2 &&
+                (doneDef % 3 == 2 || inDanger) &&
                 canBuilderBuild(builder.def, heavyDefenseDef)) {
                 towerDef = heavyDefenseDef;
             }
@@ -2888,9 +2903,10 @@ public:
 
         auto tryAA = [&](const UnitInfo& builder) -> bool {
             if (aaDef < 0 || !canBuilderBuild(builder.def, aaDef)) return false;
+            int doneAA = nAA + pendAA;
             int towerDef = aaDef;
-            if (heavyAADef >= 0 && nAA >= 2 &&
-                (nAA % 3 == 2 || (enemyAir > 0 && (nAA % 2) == 1)) &&
+            if (heavyAADef >= 0 && doneAA >= 2 &&
+                (doneAA % 3 == 2 || (enemyAir > 0 && (doneAA % 2) == 1)) &&
                 canBuilderBuild(builder.def, heavyAADef)) {
                 towerDef = heavyAADef;
             }
@@ -3031,6 +3047,10 @@ public:
 
         auto tryRadar = [&](const UnitInfo& builder) -> bool {
             if (radarDef < 0 || !canBuilderBuild(builder.def, radarDef)) return false;
+            int radarTowerDef = radarDef;
+            if (advRadarDef >= 0 && (nRadar + pendRadar) >= 2 && mIncome >= 50.0f &&
+                canBuilderBuild(builder.def, advRadarDef))
+                radarTowerDef = advRadarDef;
             // Wider radar network: additional radars cover outer extractors.
             if (nRadar >= 1) {
                 const UnitInfo* outer = nullptr;
@@ -3040,7 +3060,7 @@ public:
                     if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
                     bool covered = false;
                     for (const UnitInfo& r : ownUnits) {
-                        if (r.def == radarDef && dist2D(r.x, r.z, u.x, u.z) < 1300.0f) {
+                        if ((r.def == radarDef || r.def == advRadarDef) && dist2D(r.x, r.z, u.x, u.z) < 1400.0f) {
                             covered = true; break;
                         }
                     }
@@ -3050,18 +3070,18 @@ public:
                 }
                 if (outer) {
                     float x = 0, z = 0;
-                    if (findBuildSpotAround(outer->x, outer->z, radarDef, 100.0f, x, z, 120.0f, 700.0f)) {
-                        if (issueBuild(builder.id, radarDef, x, z, false)) {
-                            pending.push_back({radarDef, x, z, frame, -1, 4, builder.id});
+                    if (findBuildSpotAround(outer->x, outer->z, radarTowerDef, 100.0f, x, z, 120.0f, 700.0f)) {
+                        if (issueBuild(builder.id, radarTowerDef, x, z, false)) {
+                            pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
                             return true;
                         }
                     }
                 }
             }
             float x = 0, z = 0;
-            if (!findBuildSpot(radarDef, 100.0f, x, z, 220.0f, 1800.0f)) return false;
-            if (!issueBuild(builder.id, radarDef, x, z, false)) return false;
-            pending.push_back({radarDef, x, z, frame, -1, 4, builder.id});
+            if (!findBuildSpot(radarTowerDef, 100.0f, x, z, 220.0f, 1800.0f)) return false;
+            if (!issueBuild(builder.id, radarTowerDef, x, z, false)) return false;
+            pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
             return true;
         };
 
@@ -4203,7 +4223,7 @@ public:
             if (u.def == airFactoryDef) nAirFactory++;
             if (u.def == advAirFactoryDef) nAdvAirFactory++;
             if (u.def == navalFactoryDef) nNavalFactory++;
-            if (u.def == radarDef) nRadar++;
+            if (u.def == radarDef || u.def == advRadarDef) nRadar++;
             if (u.def == converterDef || u.def == advConverterDef) nConverter++;
             if (u.def == jammerDef) nJammer++;
             if (u.def == aaDef || u.def == heavyAADef) nAA++;
