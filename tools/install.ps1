@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Short = "KorgAI"
-$Version = "0.1.22"
+$Version = "0.1.23"
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Payload = Join-Path $Here "KorgAI\$Version"
 if (-not (Test-Path -LiteralPath (Join-Path $Payload "AIInfo.lua"))) {
@@ -114,4 +114,4 @@ if (Test-Path -LiteralPath $igl) {
 Say "Installed KorgAI $Version into:"
 Say "  $target"
 Say "The lobby is set to show the full AI list (Simple AI list off)."
-Say "Start BAR -> Skirmish or Host -> Add AI -> KorgAI v0.1.22"
+Say "Start BAR -> Skirmish or Host -> Add AI -> KorgAI v0.1.23"

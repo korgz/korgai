@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.22";
+static constexpr const char* KORGAI_VERSION = "0.1.23";
 
 enum class UnitRole {
     Other,
@@ -207,6 +207,7 @@ public:
     int defenseDef = -1;
     int heavyDefenseDef = -1;
     int aaDef = -1;
+    int heavyAADef = -1;
     int radarDef = -1;
     int nanoDef = -1;
     int advNanoDef = -1;
@@ -741,7 +742,7 @@ public:
         airFactoryDef = advAirFactoryDef = -1;
         converterDef = advConverterDef = jammerDef = -1;
         constructorDef = defenseDef = heavyDefenseDef = radarDef = -1;
-        aaDef = nanoDef = advNanoDef = -1;
+        aaDef = heavyAADef = nanoDef = advNanoDef = -1;
         antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = -1;
         combatDefs.clear();
 
@@ -1057,6 +1058,21 @@ public:
             if (isWaterOnlyDef(d.id)) continue;
             if (d.role != UnitRole::AntiAir && !d.antiAirOnly) continue;
             if (aaDef < 0 || d.costMetal < defs[aaDef].costMetal) aaDef = d.id;
+        }
+        // Secondary medium/heavy anti-air tower (e.g. flak/eradicator/defender
+        // tier) mixed with the cheap AA tower after the first pair.
+        if (aaDef >= 0) {
+            const float lightAACost = defs[aaDef].costMetal;
+            for (auto& kv : defs) {
+                const DefInfo& d = kv.second;
+                if (!sameFaction(d) || d.id == aaDef) continue;
+                if (d.isBuilder || !d.canAttack || d.speed > 1.0f || d.costMetal <= lightAACost * 1.5f) continue;
+                if (isWaterOnlyDef(d.id)) continue;
+                if (d.extractsMetal > 0.0f || d.energyMake > 0.0f || d.energyUpkeep < -0.01f ||
+                    d.windGen > 0.01f) continue;
+                if (d.role != UnitRole::AntiAir && !d.antiAirOnly) continue;
+                if (heavyAADef < 0 || d.costMetal < defs[heavyAADef].costMetal) heavyAADef = d.id;
+            }
         }
 
         // Build-power support tower (e.g. armnanotc / cornanotc). Prefer the
@@ -2399,6 +2415,9 @@ public:
         // high late-game income adds a second/third land factory.
         int desiredFactories = 1 + (effIncome >= 150.0f ? 1 : 0) + (effIncome >= 320.0f ? 1 : 0) +
                                (effIncome >= 600.0f ? 1 : 0);
+        int desiredAdvFactories = (advFactoryDef >= 0 && nFactory >= 1 && effIncome >= 18.0f)
+                                      ? 1 + (effIncome >= 150.0f ? 1 : 0) + (effIncome >= 320.0f ? 1 : 0)
+                                      : 0;
         // Scale energy much faster early: wind turbines are very cheap when
         // map wind is high, while solar needs more buildings for the same power.
         int desiredEnergy = preferWind
@@ -2506,7 +2525,8 @@ public:
                                                        int(std::max(0.0f, mIncome) / 25.0f))
                                     : 0;
         int desiredJammer = (jammerDef >= 0 && nFactory >= 1 && mIncome >= 18.0f)
-                                ? 1 + (mIncome >= 35.0f ? 1 : 0)
+                                ? 1 + (mIncome >= 35.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
+                                      (mIncome >= 160.0f ? 1 : 0)
                                 : 0;
 
         auto tryMex = [&](const UnitInfo& builder) -> bool {
@@ -2868,15 +2888,21 @@ public:
 
         auto tryAA = [&](const UnitInfo& builder) -> bool {
             if (aaDef < 0 || !canBuilderBuild(builder.def, aaDef)) return false;
+            int towerDef = aaDef;
+            if (heavyAADef >= 0 && nAA >= 2 &&
+                (nAA % 3 == 2 || (enemyAir > 0 && (nAA % 2) == 1)) &&
+                canBuilderBuild(builder.def, heavyAADef)) {
+                towerDef = heavyAADef;
+            }
             // First AA towers cover the base itself; later ones move toward
             // the enemy approach/visible aircraft.
             if (nAA < 2) {
                 for (float startR : {170.0f, 240.0f, 320.0f}) {
                     float x = 0, z = 0;
-                    if (findBuildSpotAround(home[0], home[2], aaDef, 85.0f, x, z,
+                    if (findBuildSpotAround(home[0], home[2], towerDef, 85.0f, x, z,
                                             startR, 1050.0f)) {
-                        if (!issueBuild(builder.id, aaDef, x, z, false)) return false;
-                        pending.push_back({aaDef, x, z, frame, -1, 7, builder.id});
+                        if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
+                        pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
                         return true;
                     }
                 }
@@ -2899,11 +2925,11 @@ public:
                 cz += dz / len * reach;
             }
             float x = 0, z = 0;
-            if (!findBuildSpotAround(cx, cz, aaDef, 85.0f, x, z, 130.0f, 950.0f)) {
-                if (!findBuildSpot(aaDef, 85.0f, x, z, 220.0f, 1100.0f)) return false;
+            if (!findBuildSpotAround(cx, cz, towerDef, 85.0f, x, z, 130.0f, 950.0f)) {
+                if (!findBuildSpot(towerDef, 85.0f, x, z, 220.0f, 1100.0f)) return false;
             }
-            if (!issueBuild(builder.id, aaDef, x, z, false)) return false;
-            pending.push_back({aaDef, x, z, frame, -1, 7, builder.id});
+            if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
+            pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
             return true;
         };
 
@@ -3147,8 +3173,7 @@ public:
             }
             // Tech to a T2 lab early, right beside the T1 lab and its nano
             // support, before expanding to a full metal-spot target.
-            if (!assigned && advFactoryDef >= 0 && nFactory >= 1 && effIncome >= 18.0f &&
-                (nAdvFactory + pendAdvFactory) < 1) {
+            if (!assigned && (nAdvFactory + pendAdvFactory) < desiredAdvFactories) {
                 assigned = tryAdvFactory(b);
                 if (assigned) pendAdvFactory++;
             }
@@ -3988,6 +4013,8 @@ public:
         }
 
         float tx = rally[0], ty = rally[1], tz = rally[2];
+        float airTx = 0.0f, airTy = 0.0f, airTz = 0.0f;
+        bool useAirTarget = false;
         bool atTarget = false;
         if (defend && threat) {
             tx = threat->x; ty = threat->y; tz = threat->z;
@@ -3997,9 +4024,12 @@ public:
             // centroid; with no enemy in sight, search the next map waypoint.
             const EnemyInfo* focus = nullptr;
             float bestScore = 1e30f;
-            int ownAA = 0;
+            int ownAA = 0, ownAir = 0;
             for (const UnitInfo& u : ownUnits) {
-                if (u.isCombat && !u.beingBuilt && u.role == UnitRole::AntiAir) ownAA++;
+                if (!u.isCombat || u.beingBuilt) continue;
+                if (u.role == UnitRole::AntiAir) ownAA++;
+                auto dit = defs.find(u.def);
+                if (dit != defs.end() && dit->second.isAir) ownAir++;
             }
             for (const EnemyInfo& e : enemies) {
                 // Focus the most killable/high-value visible target near the
@@ -4016,6 +4046,35 @@ public:
                 tx = sx; ty = sy; tz = sz;
             } else {
                 tx = enemyBase[0]; ty = enemyBase[1]; tz = enemyBase[2];
+            }
+            // Air groups pick a valuable target with weak nearby anti-air:
+            // nukes/economy/extractors get bonus, AA and enemy aircraft get
+            // avoided when possible.
+            if (ownAir >= 2 && !enemies.empty()) {
+                const EnemyInfo* airFocus = nullptr;
+                float airBest = -1e30f;
+                for (const EnemyInfo& e : enemies) {
+                    if (e.x <= 0.0f || e.z <= 0.0f) continue;
+                    float sc = 0.0f;
+                    if (e.isNuke) sc += 1800.0f;
+                    if (e.isEconomy) sc += 550.0f;
+                    if (e.isExtractor) sc += 280.0f;
+                    if (e.isConstructor) sc += 200.0f;
+                    if (e.role == UnitRole::AntiAir || e.isAir) sc -= 900.0f;
+                    sc += std::min(400.0f, e.power * 0.3f);
+                    int aaNear = 0;
+                    for (const EnemyInfo& o : enemies) {
+                        if ((o.role == UnitRole::AntiAir) && dist2D(o.x, o.z, e.x, e.z) < 700.0f)
+                            aaNear++;
+                    }
+                    sc -= float(aaNear) * 700.0f;
+                    sc -= dist2D(e.x, e.z, home[0], home[2]) * 0.12f;
+                    if (sc > airBest) { airBest = sc; airFocus = &e; }
+                }
+                if (airFocus) {
+                    airTx = airFocus->x; airTy = airFocus->y; airTz = airFocus->z;
+                    useAirTarget = true;
+                }
             }
             atTarget = true;
         }
@@ -4063,18 +4122,24 @@ public:
             }
             if (u.commands > 0) continue;
 
+            bool unitAir = false;
+            if (auto dit = defs.find(u.def); dit != defs.end()) unitAir = dit->second.isAir;
+            float uTx = tx, uTy = ty, uTz = tz;
+            if (attacking && !defend && unitAir && useAirTarget) {
+                uTx = airTx; uTy = airTy; uTz = airTz;
+            }
             if (!atTarget) {
                 // Gathering at the rally point; do not re-order units already there.
                 if (dist2D(u.x, u.z, rally[0], rally[2]) < 260.0f) continue;
-            } else if (dist2D(u.x, u.z, tx, tz) < 140.0f) {
+            } else if (dist2D(u.x, u.z, uTx, uTz) < 140.0f) {
                 continue;
             }
-            float mx = tx, my = ty, mz = tz;
-            if (attacking && !defend) {
+            float mx = uTx, my = uTy, mz = uTz;
+            if (attacking && !defend && !unitAir) {
                 float dxp = 0.0f, dzp = 0.0f;
-                if (threatDetour(u.x, u.z, tx, tz, dxp, dzp)) {
+                if (threatDetour(u.x, u.z, uTx, uTz, dxp, dzp)) {
                     mx = dxp; mz = dzp;
-                    my = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, mx, mz) : ty;
+                    my = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, mx, mz) : uTy;
                 }
             }
             issueFight(u.id, mx, my, mz);
@@ -4141,7 +4206,7 @@ public:
             if (u.def == radarDef) nRadar++;
             if (u.def == converterDef || u.def == advConverterDef) nConverter++;
             if (u.def == jammerDef) nJammer++;
-            if (u.def == aaDef) nAA++;
+            if (u.def == aaDef || u.def == heavyAADef) nAA++;
             if (u.def == nanoDef || u.def == advNanoDef) nNano++;
             if (u.def == antinukeDef) nAntinuke++;
             if (u.def == nukeDef) nNuke++;
@@ -4149,7 +4214,7 @@ public:
             if (u.def == resurrectDef) nResurrect++;
             if (isConstructionUnit(u)) nConstructors++;
             if (!u.beingBuilt && u.isCombat) nCombat++;
-            if (isCombatDefense(u) && u.def != aaDef) nDefense++;
+            if (isCombatDefense(u) && u.def != aaDef && u.def != heavyAADef) nDefense++;
         }
 
         float mIncome = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, metalId) : 0.0f;

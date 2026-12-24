@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.22**  
+Version: **0.1.23**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.22/` — built AI files
-- `dist/korgai-v0.1.22.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.23/` — built AI files
+- `dist/korgai-v0.1.23.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.22.zip` somewhere.
+2. Extract `dist/korgai-v0.1.23.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.22\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.23\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.22` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.22\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.23` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.23\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.22**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.23**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.22-0.1.22>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.23-0.1.23>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -507,6 +507,19 @@ first factory.
     volley to overwhelm nearby visible anti-nukes (1–4 missiles, timeout fallback), rather than
     each silo firing independently at the nearest enemy.
   - High-income mock scenario now also verifies 3 advanced construction turrets are built.
+
+- v0.1.23 additional long-game findings implemented:
+  - **Secondary medium/heavy anti-air tower mix:** light AA towers first, then a heavier AA
+    tier (flak / medium AA / SAM range depending on faction) mixed in every third tower and more
+    often under enemy air presence.
+  - **Late-game T2 factory scaling:** a second T2 land lab at 150+ income and a third at 320+
+    income (matching long games with multiple T2 production lines), while early game remains one
+    T1 lab.
+  - **Jammer network scaling:** up to 4 jammers with income instead of 2.
+  - **Air strike targeting:** air groups now pick their own target instead of sharing the land
+    army's focus — favouring visible nukes/economy/extractors/constructors, avoiding clusters with
+    nearby enemy anti-air and enemy aircraft; land units keep the existing focus logic.
+  - High-income mock scenario now also verifies a heavy AA tower is built alongside base AA.
 
 ## Mock test
 
