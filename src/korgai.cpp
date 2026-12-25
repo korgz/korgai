@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.32";
+static constexpr const char* KORGAI_VERSION = "0.1.33";
 
 enum class UnitRole {
     Other,
@@ -175,6 +175,10 @@ public:
     float minWind = 0.0f, maxWind = 0.0f, avgWind = 0.0f;
     bool preferWind = false;
     int stagingSinceFrame = -1;
+    int cmdCheckFrame = -1;
+    float cmdLastX = 0.0f, cmdLastZ = 0.0f;
+    int cmdStuckTicks = 0;
+    int cmdLastRecallFrame = -100000;
     int statsBuildOrders = 0, statsFightOrders = 0;
     float enemyBase[3] = {0.0f, 0.0f, 0.0f};
     float rally[3] = {0.0f, 0.0f, 0.0f};
@@ -253,6 +257,7 @@ public:
     enum class WorkerRole { Support, Extractor, Power, Converter };
     std::unordered_map<int, WorkerRole> workerRoles;
     unsigned int workerRoleCounter = 0;
+    unsigned int advWorkerRoleCounter = 0;
     int raidCount = 0;
     int lastChatFrame = -10000;
     int lastEnergyFailFrame = -100000;
@@ -2333,8 +2338,112 @@ public:
         return findBuildSpotAround(home[0], home[2], defId, clearance, outX, outZ, startR, maxR);
     }
 
+    bool isCommanderUnit(int unitId) const {
+        for (const UnitInfo& u : ownUnits) {
+            if (u.id != unitId) continue;
+            if (!u.isMobileBuilder) return false;
+            std::string ln = lower(defName(u.def));
+            return contains(ln, "com") && !contains(ln, "effigy");
+        }
+        return false;
+    }
+
+    bool issueStop(int unitId) {
+        if (!cb->Engine_handleCommand || unitId < 0) return false;
+        SStopUnitCommand cmd{};
+        cmd.unitId = unitId;
+        cmd.groupId = -1;
+        cmd.options = 0;
+        cmd.timeOut = std::numeric_limits<int>::max();
+        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                        COMMAND_UNIT_STOP, &cmd) == 0;
+    }
+
+    bool issueMove(int unitId, float x, float y, float z) {
+        if (!cb->Engine_handleCommand || unitId < 0) return false;
+        SMoveUnitCommand cmd{};
+        cmd.unitId = unitId;
+        cmd.groupId = -1;
+        cmd.options = 0;
+        cmd.timeOut = std::numeric_limits<int>::max();
+        float pos[3] = {x, y, z};
+        cmd.toPos_posF3 = pos;
+        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                        COMMAND_UNIT_MOVE, &cmd) == 0;
+    }
+
+    void runCommanderSafety() {
+        const UnitInfo* com = nullptr;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.isMobileBuilder && !u.beingBuilt && !u.stunned &&
+                contains(lower(defName(u.def)), "com") &&
+                !contains(lower(defName(u.def)), "effigy")) {
+                com = &u;
+                break;
+            }
+        }
+        if (!com) return;
+        if (cmdCheckFrame < 0) {
+            cmdCheckFrame = frame;
+            cmdLastX = com->x; cmdLastZ = com->z;
+            cmdStuckTicks = 0;
+            return;
+        }
+        if (frame - cmdCheckFrame < 30) return;
+        cmdCheckFrame = frame;
+        float moved = dist2D(com->x, com->z, cmdLastX, cmdLastZ);
+        cmdLastX = com->x; cmdLastZ = com->z;
+        if (moved < 8.0f && com->commands > 0) cmdStuckTicks++;
+        else if (moved >= 8.0f) cmdStuckTicks = 0;
+
+        bool farFromBase = dist2D(com->x, com->z, home[0], home[2]) > 1200.0f;
+        bool stuckWalking = false;
+        if (cmdStuckTicks >= 8) {
+            // Only treat as stuck if the commander is not in build range of its
+            // pending task (constructing on the spot also means zero movement).
+            bool atBuildSite = false;
+            float buildRange = 140.0f;
+            auto dit = defs.find(com->def);
+            if (dit != defs.end() && dit->second.buildDistance > 1.0f)
+                buildRange = dit->second.buildDistance + 50.0f;
+            for (const Pending& p : pending) {
+                if (p.builderId != com->id) continue;
+                if (dist2D(com->x, com->z, p.x, p.z) <= buildRange) {
+                    atBuildSite = true; break;
+                }
+            }
+            if (!atBuildSite) stuckWalking = true;
+        }
+        if ((farFromBase || stuckWalking) && frame - cmdLastRecallFrame > 120) {
+            cmdLastRecallFrame = frame;
+            cmdStuckTicks = 0;
+            log(farFromBase ? "commander recalled: too far from base"
+                            : "commander recalled: stuck walking, returning to base");
+            // Blacklist the failed destination briefly and drop its pending task.
+            for (auto it = pending.begin(); it != pending.end(); ) {
+                if (it->builderId == com->id) {
+                    failedSites.push_back({it->x, it->z, frame + 7200});
+                    it = pending.erase(it);
+                } else ++it;
+            }
+            issueStop(com->id);
+            float hy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, home[0], home[2]) : home[1];
+            issueMove(com->id, home[0], hy, home[2]);
+        }
+    }
+
     bool issueBuild(int unitId, int defId, float x, float z, bool factoryOrder) {
         if (!cb->Engine_handleCommand || unitId < 0 || defId < 0) return false;
+        // Never send the commander to distant/hill sites; constructors handle
+        // far expansion. Keep the commander working on low ground near home.
+        if (!factoryOrder && isCommanderUnit(unitId)) {
+            if (dist2D(x, z, home[0], home[2]) > 750.0f) return false;
+            if (cb->Map_getElevationAt) {
+                float hy = cb->Map_getElevationAt(aiId, home[0], home[2]);
+                float ty = cb->Map_getElevationAt(aiId, x, z);
+                if (ty > hy + 70.0f) return false;
+            }
+        }
         SBuildUnitCommand cmd{};
         cmd.unitId = unitId;
         cmd.groupId = -1;
@@ -2579,8 +2688,33 @@ public:
                 waterMover = d.isAir || d.maxWaterDepth >= 100.0f || isWaterOnlyDef(u.def);
             }
             if (hoverCtorDef >= 0 && u.def == hoverCtorDef) waterMover = true;
-            if (waterMover) workerRoles[u.id] = WorkerRole::Extractor;
-            else workerRoles[u.id] = pattern[(workerRoleCounter++) % 16];
+            if (waterMover) {
+                workerRoles[u.id] = WorkerRole::Extractor;
+                continue;
+            }
+            // Advanced (T2) land constructors are the only ones able to build
+            // Moho extractors, fusion, LRPC/anti-nuke/nuke and gantries; keep
+            // them mostly on Support/Extractor duty instead of economy tasks.
+            bool advancedCtor = false;
+            if (dit != defs.end()) {
+                const DefInfo& d = dit->second;
+                auto has = [&](int id) {
+                    if (id < 0) return false;
+                    return std::find(d.buildOptions.begin(), d.buildOptions.end(), id) !=
+                           d.buildOptions.end();
+                };
+                advancedCtor = has(advMexDef) || has(lrpcDef) || has(nukeDef) ||
+                               has(gantDef) || has(fusionDef);
+            }
+            if (advancedCtor) {
+                static const WorkerRole advPattern[6] = {
+                    WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Support,
+                    WorkerRole::Extractor, WorkerRole::Support, WorkerRole::Converter
+                };
+                workerRoles[u.id] = advPattern[(advWorkerRoleCounter++) % 6];
+            } else {
+                workerRoles[u.id] = pattern[(workerRoleCounter++) % 16];
+            }
         }
     }
 
@@ -3024,7 +3158,7 @@ public:
                 cz += dz / len * reach;
             }
             bool found = findBuildSpotAround(cx, cz, lrpcDef, cl, x, z, 140.0f, 1100.0f);
-            if (!found) found = findBuildSpot(lrpcDef, cl, x, z, 220.0f, 1800.0f);
+            if (!found) found = findBuildSpot(lrpcDef, cl, x, z, 220.0f, 3200.0f);
             if (!found) return false;
             if (!issueBuild(builder.id, lrpcDef, x, z, false)) return false;
             pending.push_back({lrpcDef, x, z, frame, -1, 19, builder.id});
@@ -4835,6 +4969,7 @@ public:
         if (!enemies.empty()) lastEnemySeenFrame = frame;
         updateThreatGrid();
         cleanupPending();
+        runCommanderSafety();
 
         int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0;
         int nFactory = 0, nFactoryTotal = 0, nAdvFactory = 0, nGant = 0;

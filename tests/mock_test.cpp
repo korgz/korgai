@@ -90,6 +90,8 @@ struct World {
     int ordersNearHuman = 0;
     bool pondOnly = false;
     bool islandMode = false;
+    float hillX = 0.0f, hillZ = 0.0f, hillR = 0.0f, hillH = 0.0f;
+    int hillOrders = 0;
     float pondX = 1200.0f, pondZ = 700.0f, pondR = 150.0f;
     float maxFightDist = 0.0f;
     int rejectBuildDefOnce = -1;
@@ -113,6 +115,11 @@ struct World {
 World g;
 
 float worldElevation(float x, float z) {
+    if (g.hillR > 0.0f) {
+        float dx = x - g.hillX, dz = z - g.hillZ;
+        float d = std::sqrt(dx * dx + dz * dz);
+        if (d < g.hillR) return 50.0f + g.hillH * (1.0f - d / g.hillR);
+    }
     if (g.islandMode) {
         if (x > 700.0f && x < 1900.0f) return -50.0f;
         return 50.0f;
@@ -186,6 +193,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         if (c->buildPos_posF3) {
             const std::string& bn = g.defs[c->toBuildUnitDefId].name;
             float bx = c->buildPos_posF3[0], bz = c->buildPos_posF3[2];
+            if (g.hillR > 0.0f && worldElevation(bx, bz) > 60.0f) g.hillOrders++;
             if (bn == "armmex" && g.blockedMexX >= 0.0f) {
                 float dx = bx - g.blockedMexX, dz = bz - g.blockedMexZ;
                 if (dx * dx + dz * dz < 120.0f * 120.0f) g.mexOrdersAtBlockedSpot++;
@@ -935,7 +943,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.32/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.33/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1705,6 +1713,30 @@ int main() {
     std::printf("gates scenario: t2labs=%d gantry=%d fusion=%d nano=%d def=%d aa=%d bad=%d\n",
                 nT2Lab23, nGant23, nFusion23, nNano23, nDef23, nAA23, g.badCommands);
     ok = ok && ok23;
+
+    // Scenario 24: steep hill/cliff near the base must be rejected by the
+    // footprint height/slope check; no build orders may be issued on it.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.hillX = 500.0f; g.hillZ = 500.0f; g.hillR = 180.0f; g.hillH = 300.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(24, &cb) != 0) { std::printf("init24 failed\n"); return 1; }
+    SInitEvent initEvent24{24, &cb, false};
+    pevent(24, EVENT_INIT, &initEvent24);
+    runFrames(24, 3600);
+    pevent(24, EVENT_RELEASE, &rel);
+    prelease(24);
+    int nBuild24 = 0, nLab24 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 1 && kv.second.def != 10) nBuild24++;
+        if (kv.second.def == 3) nLab24++;
+    }
+    bool ok24 = g.badCommands == 0 && g.hillOrders == 0 && nBuild24 >= 3 && nLab24 >= 1;
+    std::printf("hill scenario: hillOrders=%d built=%d lab=%d bad=%d\n",
+                g.hillOrders, nBuild24, nLab24, g.badCommands);
+    ok = ok && ok24;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
