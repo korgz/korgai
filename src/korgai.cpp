@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.42";
+static constexpr const char* KORGAI_VERSION = "0.1.43";
 
 enum class UnitRole {
     Other,
@@ -263,6 +263,8 @@ public:
     int raidCount = 0;
     int lastChatFrame = -10000;
     int lastEnergyFailFrame = -100000;
+    int lastFailDiagFrame = -100000;
+    int lastFailReclaimScanFrame = -100000;
     bool openingComplete = false;
     int issuedLogs = 0;
     int nukeMassSinceFrame = -1;
@@ -1897,40 +1899,43 @@ public:
                         float pp[3] = {it->x, cb->Map_getElevationAt(aiId, it->x, it->z), it->z};
                         possibleNow = cb->Map_isPossibleToBuildAt(aiId, it->defId, pp, 0);
                     }
-                    std::string detail;
-                    detail.reserve(900);
-                    char buf[640];
-                    std::snprintf(buf, sizeof(buf),
-                                  "build task failed def=%s(%d) at (%.0f,%.0f) kind=%d age=%d builder=%s#%d(%d) pos=(%.0f,%.0f) dist=%.0f cmds=%d lastCmds=%d lastCmd=%d lastCmdPos=(%.0f,%.0f) lastSeen=%d st=%d bb=%d possibleNow=%d",
-                                  defName(it->defId).c_str(), it->defId, it->x, it->z, it->kind, age,
-                                  defName(b->def).c_str(), b->id, b->def, b->x, b->z, bd,
-                                  b->commands, it->lastCmds, it->lastCmdId, it->lastCmdX, it->lastCmdZ,
-                                  it->lastSeenFrame, int(b->stunned), int(b->beingBuilt), int(possibleNow));
-                    detail = buf;
                     float around[3] = {it->x,
                                        cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, it->x, it->z) : 0.0f,
                                        it->z};
-                    int nearIds[64];
-                    if (cb->getFriendlyUnitsIn) {
-                        int n = cb->getFriendlyUnitsIn(aiId, around, 260.0f, false, nearIds, 64);
-                        appendUnitList(detail, "nearFriend", nearIds, std::clamp(n, 0, 64), it->x, it->z);
+                    if (frame - lastFailDiagFrame >= 300) {
+                        lastFailDiagFrame = frame;
+                        std::string detail;
+                        detail.reserve(900);
+                        char buf[640];
+                        std::snprintf(buf, sizeof(buf),
+                                      "build task failed def=%s(%d) at (%.0f,%.0f) kind=%d age=%d builder=%s#%d(%d) pos=(%.0f,%.0f) dist=%.0f cmds=%d lastCmds=%d lastCmd=%d lastCmdPos=(%.0f,%.0f) lastSeen=%d st=%d bb=%d possibleNow=%d",
+                                      defName(it->defId).c_str(), it->defId, it->x, it->z, it->kind, age,
+                                      defName(b->def).c_str(), b->id, b->def, b->x, b->z, bd,
+                                      b->commands, it->lastCmds, it->lastCmdId, it->lastCmdX, it->lastCmdZ,
+                                      it->lastSeenFrame, int(b->stunned), int(b->beingBuilt), int(possibleNow));
+                        detail = buf;
+                        int nearIds[64];
+                        if (cb->getFriendlyUnitsIn) {
+                            int n = cb->getFriendlyUnitsIn(aiId, around, 260.0f, false, nearIds, 64);
+                            appendUnitList(detail, "nearFriend", nearIds, std::clamp(n, 0, 64), it->x, it->z);
+                        }
+                        if (cb->getNeutralUnitsIn) {
+                            int n = cb->getNeutralUnitsIn(aiId, around, 260.0f, false, nearIds, 64);
+                            appendUnitList(detail, "nearNeutral", nearIds, std::clamp(n, 0, 64), it->x, it->z);
+                        }
+                        if (cb->getEnemyUnitsIn) {
+                            int n = cb->getEnemyUnitsIn(aiId, around, 260.0f, false, nearIds, 64);
+                            appendUnitList(detail, "nearEnemy", nearIds, std::clamp(n, 0, 64), it->x, it->z);
+                        }
+                        if (cb->getFeaturesIn) {
+                            int fids[32];
+                            int nf = cb->getFeaturesIn(aiId, around, 260.0f, false, fids, 32);
+                            char fbuf[48];
+                            std::snprintf(fbuf, sizeof(fbuf), " features=%d", std::max(0, nf));
+                            detail += fbuf;
+                        }
+                        log(detail);
                     }
-                    if (cb->getNeutralUnitsIn) {
-                        int n = cb->getNeutralUnitsIn(aiId, around, 260.0f, false, nearIds, 64);
-                        appendUnitList(detail, "nearNeutral", nearIds, std::clamp(n, 0, 64), it->x, it->z);
-                    }
-                    if (cb->getEnemyUnitsIn) {
-                        int n = cb->getEnemyUnitsIn(aiId, around, 260.0f, false, nearIds, 64);
-                        appendUnitList(detail, "nearEnemy", nearIds, std::clamp(n, 0, 64), it->x, it->z);
-                    }
-                    if (cb->getFeaturesIn) {
-                        int fids[32];
-                        int nf = cb->getFeaturesIn(aiId, around, 260.0f, false, fids, 32);
-                        char fbuf[48];
-                        std::snprintf(fbuf, sizeof(fbuf), " features=%d", std::max(0, nf));
-                        detail += fbuf;
-                    }
-                    log(detail);
                     if (it->kind == 1) lastEnergyFailFrame = frame;
                     // If a hidden feature was the blocker, it is visible now
                     // that our builder stood at the site: reclaim it once.
@@ -1938,8 +1943,10 @@ public:
                     // nearby debris is not "blocking" and must not trigger
                     // repeated reclaim orders/log spam. Also rate-limit each
                     // feature so the same wreck is not retried every tick.
-                    if (it->kind != 12 && cb->getFeaturesIn && cb->Feature_getDef &&
+                    if (frame - lastFailReclaimScanFrame >= 120 &&
+                        it->kind != 12 && cb->getFeaturesIn && cb->Feature_getDef &&
                         cb->FeatureDef_isReclaimable) {
+                        lastFailReclaimScanFrame = frame;
                         int fids[16];
                         int nf = cb->getFeaturesIn(aiId, around, footprintRadius(it->defId), false, fids, 16);
                         nf = std::clamp(nf, 0, 16);
@@ -2450,7 +2457,7 @@ public:
                     for (const UnitInfo& u : ownUnits) {
                         if (!u.beingBuilt || u.isMobileBuilder) continue;
                         auto ud = defs.find(u.def);
-                        if (ud == defs.end()) continue;
+                        if (ud == defs.end() || ud->second.costMetal <= 110.0f) continue;
                         float prog = 0.0f;
                         if (cb->Unit_getBuildProgress)
                             prog = std::clamp(cb->Unit_getBuildProgress(aiId, u.id), 0.0f, 1.0f);
@@ -2459,7 +2466,8 @@ public:
                     for (const Pending& p : pending) {
                         if (p.kind == 30) continue; // assist task, structure already counted
                         auto pd = defs.find(p.defId);
-                        if (pd != defs.end()) committed += pd->second.costMetal;
+                        if (pd != defs.end() && pd->second.costMetal > 110.0f)
+                            committed += pd->second.costMetal;
                     }
                     // Spend at most ~55% of the current bank and ~8 seconds of
                     // income on new construction; the remainder keeps factory
@@ -2845,10 +2853,9 @@ public:
         // Factory targets scale with real metal income. One T1 land lab at
         // start; add production lines much earlier than before (the opponent
         // logs show 2-4 production buildings per faction by 10-14 min).
-        int desiredFactories = 1 + (effIncome >= 140.0f ? 1 : 0) +
-                               (effIncome >= 300.0f ? 1 : 0) +
-                               (effIncome >= 500.0f ? 1 : 0) +
-                               (effIncome >= 800.0f ? 1 : 0);
+        int desiredFactories = 1 + (effIncome >= 180.0f ? 1 : 0) +
+                               (effIncome >= 450.0f ? 1 : 0) +
+                               (effIncome >= 900.0f ? 1 : 0);
         // No T2 rush: the opponent logs stay on T1 for the first 6+ minutes,
         // opening with power, nano, converter, air plant, radar, 4+ defenses
         // and mobile army. Unlock T2 only once that meaningful start exists.
@@ -2889,12 +2896,13 @@ public:
             if (!covered) farUnguarded++;
         }
         int desiredDefense = (nFactory >= 1)
-                                 ? 3 + std::min(20, nMex / 2) +
-                                       std::min(8, int(std::max(0.0f, mIncome) / 30.0f)) +
-                                       std::min(10, int(std::max(0.0f, mIncome) / 100.0f)) +
-                                       (farUnguarded > 0 ? 1 + farUnguarded / 3 : 0) +
-                                       (inDanger ? 3 : 0)
+                                 ? 3 + std::min(8, nMex / 3) +
+                                       std::min(5, int(std::max(0.0f, mIncome) / 40.0f)) +
+                                       std::min(4, int(std::max(0.0f, mIncome) / 130.0f)) +
+                                       (farUnguarded > 0 ? 1 + farUnguarded / 4 : 0) +
+                                       (inDanger ? 2 : 0)
                                  : 0;
+        desiredDefense = std::min(desiredDefense, 18);
         int desiredAdvEnergy = 0;
         if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= 22.0f) {
             int a = 1;
@@ -2915,16 +2923,13 @@ public:
         }
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = (airFactoryDef >= 0 && nFactory >= 1 && effIncome >= airFactoryIncome)
-                                    ? std::min(4, 1 + (effIncome >= 130.0f ? 1 : 0) +
-                                                     (effIncome >= 300.0f ? 1 : 0) +
-                                                     (effIncome >= 550.0f ? 1 : 0))
+                                    ? std::min(3, 1 + (effIncome >= 130.0f ? 1 : 0) +
+                                                     (effIncome >= 300.0f ? 1 : 0))
                                     : 0;
         float advAirIncome = (enemyAir > 0 || enemyAirNear > 0) ? 30.0f : 45.0f;
         int desiredAdvAirFactory = (advAirFactoryDef >= 0 && nAirFactory >= 1 &&
                                     effIncome >= advAirIncome)
-                                       ? std::min(4, 1 + (effIncome >= 170.0f ? 1 : 0) +
-                                                        (effIncome >= 340.0f ? 1 : 0) +
-                                                        (effIncome >= 600.0f ? 1 : 0))
+                                       ? std::min(2, 1 + (effIncome >= 170.0f ? 1 : 0))
                                        : 0;
         // Fusion is a huge commitment (thousands of metal/energy); on windy
         // maps cheap turbines scale first. Match opponent first-fusion timing
@@ -2939,7 +2944,7 @@ public:
                                 (effIncome >= fusionStart * 4.2f ? 1 : 0) +
                                 (effIncome >= fusionStart * 5.5f ? 1 : 0) +
                                 std::min(7, int(std::max(0.0f, effIncome - fusionStart * 3.0f) / 80.0f));
-                desiredFusion = std::min(desiredFusion, 12);
+                desiredFusion = std::min(desiredFusion, 8);
             }
         }
         int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nProduction >= 1 &&
@@ -2988,7 +2993,8 @@ public:
             desiredAA = 2 + std::min(16, nMex / 4) +
                         std::min(12, int(std::max(0.0f, mIncome) / 35.0f));
             if (enemyAirNear > 0 || enemyAir > 0)
-                desiredAA += 2 + std::min(8, (enemyAir * 2 + enemyAirNear) / 3);
+                desiredAA += 2 + std::min(6, (enemyAir * 2 + enemyAirNear) / 3);
+            desiredAA = std::min(desiredAA, 14);
         }
         // Build-power towers: scale with real production buildings and income
         // but avoid the old overbuild of 10+ nanos while still on one lab.
@@ -3010,7 +3016,7 @@ public:
             if (nGant + nLRPC >= 1 && mIncome >= 120.0f) desiredNano += 1;
             if (pendNuke > 0) desiredNano += 1;
             if (nNuke > 0) desiredNano += 2;
-            desiredNano = std::min(desiredNano, 60);
+            desiredNano = std::min(desiredNano, 40);
         }
         int nAdvNano = 0, pendAdvNano = 0;
         if (advNanoDef >= 0) {
@@ -3019,14 +3025,14 @@ public:
                 if (p.kind == 6 && p.defId == advNanoDef) pendAdvNano++;
         }
         int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 70.0f)
-                                 ? std::min(16, 1 + int(std::max(0.0f, mIncome - 70.0f) / 55.0f))
+                                 ? std::min(12, 1 + int(std::max(0.0f, mIncome - 70.0f) / 55.0f))
                                  : 0;
         int radarTarget = (radarDef >= 0 && nProduction >= 1)
-                              ? std::min(28, 2 + (nFactory >= 2 ? 1 : 0) + nMex / 5 +
-                                                 std::min(14, int(std::max(0.0f, mIncome) / 30.0f)))
+                              ? std::min(12, 2 + (nFactory >= 2 ? 1 : 0) + nMex / 6 +
+                                                 std::min(8, int(std::max(0.0f, mIncome) / 35.0f)))
                               : 0;
         int desiredConverters = allowConverter
-                                    ? std::min(60, 3 + nProduction * 2 +
+                                    ? std::min(32, 3 + nProduction * 2 +
                                                        int(std::max(0.0f, eIncome) / 150.0f) +
                                                        int(std::max(0.0f, mIncome) / 20.0f))
                                     : 0;
@@ -3034,6 +3040,7 @@ public:
                                 ? 1 + (mIncome >= 35.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
                                       (mIncome >= 160.0f ? 1 : 0) + (mIncome >= 320.0f ? 1 : 0)
                                 : 0;
+        desiredJammer = std::min(desiredJammer, 4);
 
         auto tryMex = [&](const UnitInfo& builder) -> bool {
             if (mexDef < 0 || !canBuilderBuild(builder.def, mexDef)) return false;
@@ -4114,7 +4121,12 @@ public:
                     return false;
                 };
                 auto tryNanoWanted = [&]() -> bool {
-                    if ((nNano + pendNano) < desiredNano && tryNano(b)) { pendNano++; return true; }
+                    bool wantNormal = (nNano + pendNano) < desiredNano;
+                    bool wantAdv = advNanoDef >= 0 &&
+                                   (nAdvNano + pendAdvNano) < desiredAdvNano &&
+                                   (nAdvFactory >= 1 && mIncome >= 35.0f);
+                    bool canAdv = wantAdv && canBuilderBuild(b.def, advNanoDef);
+                    if ((wantNormal || canAdv) && tryNano(b)) { pendNano++; return true; }
                     return false;
                 };
                 auto tryBaseDefWanted = [&]() -> bool {
@@ -4413,10 +4425,40 @@ public:
 
         // Enemy composition counts for production response.
         int enemyHeavy = 0, enemyArtillery = 0;
+        bool enemyNearBase = false;
         for (const EnemyInfo& e : enemies) {
             if (e.role == UnitRole::Heavy) enemyHeavy++;
             if (e.role == UnitRole::Artillery) enemyArtillery++;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f) enemyNearBase = true;
         }
+        // Cap standing army metal value. Without this, many T1 factories
+        // continuously spam cheap T1 units (huge unit counts, CPU lag) and
+        // consume metal that should fund T2 labs/constructors/economy.
+        float armyValue = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || !u.isCombat || u.isMobileBuilder) continue;
+            auto dit = defs.find(u.def);
+            if (dit != defs.end()) armyValue += std::max(0.0f, dit->second.costMetal);
+        }
+        // Include already queued/in-production combat units so many factories
+        // do not all overshoot the cap in the same tick.
+        if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
+            for (const UnitInfo& f : ownUnits) {
+                if (!f.isFactory || f.beingBuilt) continue;
+                int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, f.id));
+                for (int ci = 0; ci < ncmd; ++ci) {
+                    int cid = cb->Unit_CurrentCommand_getId(aiId, f.id, ci);
+                    if (cid >= 0) continue;
+                    auto ud = defs.find(-cid);
+                    if (ud == defs.end()) continue;
+                    const DefInfo& d = ud->second;
+                    if (!d.isBuilder && d.canAttack && d.speed > 0.0f)
+                        armyValue += std::max(0.0f, d.costMetal);
+                }
+            }
+        }
+        float armyValueTarget = std::max(900.0f, mIncome * 18.0f);
+        if (enemyNearBase) armyValueTarget *= 1.8f;
 
         // Constructor swarm scaling, modelled on the observed opponent
         // economy: continuous cheap builder production from every factory is
@@ -4450,14 +4492,14 @@ public:
         // Target curve: early 2-4 workers, ~16 at 5 min, ~27 at 7 min,
         // ~52 at 12 min, ~72 at 17 min at opponent-level income.
         int totalBuilderTarget = std::clamp(
-            2 + int(std::max(0.0f, mIncome) / 7.0f) + int(frame / 1200), 2, 80);
+            2 + int(std::max(0.0f, mIncome) / 8.0f) + int(frame / 1800), 2, 48);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
-        int t1CtorTarget = 24;
-        int t2CtorTarget = 20;
-        int airCtorTarget = 32;
-        int advAirCtorTarget = 16;
+        int t1CtorTarget = 20;
+        int t2CtorTarget = 12;
+        int airCtorTarget = 18;
+        int advAirCtorTarget = 10;
         std::unordered_map<int, int> ctorHave;
         auto haveBuilder = [&](int defId) -> int {
             auto it = ctorHave.find(defId);
@@ -4478,7 +4520,7 @@ public:
             rezHave += countFactoriesProducingDef(resurrectDef);
         }
         int rezTarget = std::clamp(
-            1 + int(std::max(0.0f, mIncome) / 90.0f), 1, 5);
+            1 + int(std::max(0.0f, mIncome) / 120.0f), 1, 4);
         bool rezPlanned = false;
 
         for (const UnitInfo& u : ownUnits) {
@@ -4498,11 +4540,11 @@ public:
 
             int toBuild = -1;
             if (facCtor >= 0 && u.commands < maxQueue) {
-                int target = 24;
+                int target = t1CtorTarget;
                 if (u.def == advFactoryDef) target = t2CtorTarget;
-                else if (u.def == navalFactoryDef) target = 4;
-                else if (u.def == hoverFactoryDef) target = 4;
-                else if (u.def == gantDef) target = 2;
+                else if (u.def == navalFactoryDef) target = 2;
+                else if (u.def == hoverFactoryDef) target = 2;
+                else if (u.def == gantDef) target = 1;
                 else if (u.def == airFactoryDef) target = airCtorTarget;
                 else if (u.def == advAirFactoryDef) target = advAirCtorTarget;
                 else target = t1CtorTarget;
@@ -4529,7 +4571,10 @@ public:
                     }
                 }
             }
-            if (toBuild < 0 && !facCombat.empty()) {
+            float facArmyCap = armyValueTarget;
+            if (u.def == advFactoryDef || u.def == gantDef || u.def == advAirFactoryDef)
+                facArmyCap *= 2.5f;
+            if (toBuild < 0 && armyValue < facArmyCap && !facCombat.empty()) {
                 auto cheapestWithRole = [&](UnitRole want) -> int {
                     int best = -1;
                     for (int id : facCombat) {
@@ -4621,7 +4666,10 @@ public:
                 }
             }
             if (toBuild >= 0 && issueBuild(u.id, toBuild, 0, 0, true)) {
-                // command accepted
+                auto bd = defs.find(toBuild);
+                if (bd != defs.end() && !bd->second.isBuilder &&
+                    bd->second.canAttack && bd->second.speed > 0.0f)
+                    armyValue += std::max(0.0f, bd->second.costMetal);
             }
         }
     }

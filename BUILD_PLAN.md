@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.42
+Version: 0.1.43
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.42.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.43.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.42.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.42.zip
+   /home/oskars/opencode/korgai-v0.1.43.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -282,4 +282,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.42.zip`
   project always allowed), energy-pressure deferral for >200-energy buildings when stored
   energy <8% and not net-positive; active-site helpers bypass budget; 30th budget-cushion
   mock scenario.
+- v0.1.43: T2 starvation fix (budget committed ignores cheap <=110m structures), builder cap
+  48, tighter structure/defense/radar/AA/nano/converter/factory caps, army metal-value cap
+  (advanced factories/gantry x2.5), rate-limited failure logs/scans for lower CPU; 30 mock
+  scenarios pass including T2/T3 air scenario (t3=36) and budget cushion.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
