@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.24
+Version: 0.1.25
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.24.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.25.zip`
 
 ## Current build (already in the zip)
 
@@ -68,7 +68,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.24.zip`
 
 ### Phase 3 — Air branch
 - [x] Detect T1/T2 air plants from air combat units in their build options
-- [x] Build T1 air plant at 20+ metal/s and T2 advanced air plant at 40+ metal/s
+- [x] Build T1 air plant at 16+ metal/s (10+ when enemy air is visible, prioritized before
+      optional T2 tech) and T2 advanced air plant at 40+ metal/s
 - [x] Produce fighters/AA, gunships/raiders, bombers and air scouts by role mix
 - [x] Detect enemy air and shift production to fighters/dedicated AA
 - [x] Air units share the army squad/attack gate (grouped strike, no lone trickle)
@@ -117,7 +118,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.24.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.24.zip
+   /home/oskars/opencode/korgai-v0.1.25.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -199,4 +200,10 @@ Package: `/home/oskars/opencode/korgai-v0.1.24.zip`
 - v0.1.24 from long-game findings: advanced radar tier selection/building at 2+ radars and 50+
   income, plus pending-aware light/heavy tower and radar selection to prevent one-tick bulk
   ordering of only the cheaper tier.
+- v0.1.25 from Supreme Isthmus 2v2 logs: energy deficit now drives emergency power scaling and
+  earlier first converter; support task categories rotate fairly so radar, converters, Moho
+  upgrades, strategic buildings, AA and nano towers cannot starve each other; T2 lab prefers a
+  nano-tower build-range site; hover plant/constructor and naval/hover island expansion across
+  water; Cortex/Arm/Legion aircraft roles added (fixes Cortex air plants spamming scouts) and
+  earlier air plant when enemy aircraft appear.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
