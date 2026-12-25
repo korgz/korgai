@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.26**  
+Version: **0.1.27**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.26/` — built AI files
-- `dist/korgai-v0.1.26.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.27/` — built AI files
+- `dist/korgai-v0.1.27.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.26.zip` somewhere.
+2. Extract `dist/korgai-v0.1.27.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.26\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.27\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.26` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.26\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.27` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.27\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.26**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.27**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.26-0.1.26>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.27-0.1.27>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -565,9 +565,23 @@ first factory.
   - Mock suite now 20 scenarios with a dedicated scaling regression (30 mex, 3 T1/3 T2 labs,
     wind/converters, 400+ mobile combat units) and per-factory mock production timing.
 
+- v0.1.27 bug fix + hardcoded meaningful opening from the new 2v2 logs:
+  - **Critical power bug fixed:** the Arm AI matched `*win` inside the cost-1 `armpw_wings`
+    attachment and selected it as its wind generator, so it built zero real power plants all game.
+    Energy buildings are now detected from actual wind/negative-upkeep/energy-make definitions
+    (exact name suffix + health guard only as fallback).
+  - **Hardcoded early start:** T1 lab first; 2 solar panels bootstrap (energy-free) then 4 cheap
+    generators; first nano; constructors claim early mexes; 1 AA + 1 defense; first converter;
+    early air plant; 3rd/4th defense tower; radar; second nano; emergency power still jumps queue.
+  - **No T2 rush:** T2 lab is locked until 6 minutes, 35+ income and the basics exist (air plant,
+    radar, first converter, 4 defensive towers, 8+ mobile combat units). Extra T1 labs moved to
+    140/300/500/800 income; first constructor target is 1 so the first combat unit arrives early.
+  - Mock suite now 21 scenarios, adding an Arm wind-detection regression (`armpw_wings` decoy) and
+    an opening regression (basics by 3 min, zero T2 labs before the 6-minute gate).
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-one fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
