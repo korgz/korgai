@@ -89,6 +89,7 @@ struct World {
     float humanAvoidX = -1.0f, humanAvoidZ = -1.0f;
     int ordersNearHuman = 0;
     bool pondOnly = false;
+    bool islandMode = false;
     float pondX = 1200.0f, pondZ = 700.0f, pondR = 150.0f;
     float maxFightDist = 0.0f;
     int rejectBuildDefOnce = -1;
@@ -112,6 +113,10 @@ struct World {
 World g;
 
 float worldElevation(float x, float z) {
+    if (g.islandMode) {
+        if (x > 700.0f && x < 1900.0f) return -50.0f;
+        return 50.0f;
+    }
     if (g.hasWater) {
         if (g.pondOnly) {
             float dx = x - g.pondX, dz = z - g.pondZ;
@@ -854,6 +859,13 @@ void setupDefs() {
     g.defs[63].health = 800.0f;
     g.defs[1].builds.push_back(63);
     g.defs[5].builds.push_back(63);
+    // Hover plant + hover constructor for island expansion across water.
+    g.defs[64] = {"armhp", 670, 0, 0, true, false, 0, 0, 0, 0, 0, 0, {65}};
+    g.defs[64].health = 800.0f;
+    g.defs[65] = {"armch", 190, 0, 60.0f, true, false, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 16, 19, 23}};
+    g.defs[65].health = 450.0f; g.defs[65].buildDistance = 150.0f;
+    g.defs[1].builds.push_back(64);
+    g.defs[5].builds.push_back(64);
     g.defs[1].builds.push_back(58);
     g.defs[1].builds.push_back(59);
     g.defs[5].builds.push_back(58);
@@ -907,7 +919,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.24/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.25/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1029,14 +1041,17 @@ int main() {
     };
     bool baseReassigned = guardIsFactory(40);
     bool droneReassigned = guardIsFactory(41);
-    float t2LabDist = -1.0f;
+    float t2LabDist = -1.0f, t2NanoDist = -1.0f;
     for (auto& a : g.units) if (a.second.def == 13) {
-        float best = 1e9f;
-        for (auto& b : g.units) if (b.second.def == 3) {
+        float best = 1e9f, bestNano = 1e9f;
+        for (auto& b : g.units) {
             float dx = a.second.x - b.second.x, dz = a.second.z - b.second.z;
-            best = std::min(best, std::sqrt(dx * dx + dz * dz));
+            float d = std::sqrt(dx * dx + dz * dz);
+            if (b.second.def == 3) best = std::min(best, d);
+            if (b.second.def == 16 || b.second.def == 61) bestNano = std::min(bestNano, d);
         }
         t2LabDist = best;
+        t2NanoDist = bestNano;
     }
     // Factory exit apron: no other building should sit within ~190 elmos of
     // a manufacturing building (turret right in front of T2 lab used to block exits).
@@ -1069,10 +1084,10 @@ int main() {
         }
         maxNanoCluster = std::max(maxNanoCluster, c);
     }
-    std::printf("air scenario: build=%d fight=%d reclaim=%d guard=%d repair=%d resurrect=%d stockpile=%d launch=%d bad=%d nanoCluster=%d factoryClear=%.0f t2NearLab=%.0f heavyAA=%d advRadar=%d\n",
+    std::printf("air scenario: build=%d fight=%d reclaim=%d guard=%d repair=%d resurrect=%d stockpile=%d launch=%d bad=%d nanoCluster=%d factoryClear=%.0f t2NearLab=%.0f t2NearNano=%.0f heavyAA=%d advRadar=%d\n",
                 g.buildOrders, g.fightOrders, g.reclaimOrders, g.guardOrders, g.repairOrders,
                 g.resurrectOrders, g.stockpileOrders, g.launchOrders, g.badCommands, maxNanoCluster,
-                minFactoryOther, t2LabDist, nHeavyAA, nAdvRadar);
+                minFactoryOther, t2LabDist, t2NanoDist, nHeavyAA, nAdvRadar);
     std::printf("air units: aaStatic=%d aaUnit=%d nano=%d advNano=%d advFactory=%d mix=%d gantry=%d t3=%d advEnergy=%d airFactory=%d airUnit=%d advMex=%d fusion=%d conv=%d jam=%d def=%d anti=%d nuke=%d lrpc=%d rez=%d t1Ctor=%d t2Ctor=%d exploiter=%d baseGuard=%d droneGuard=%d\n",
                 nAAStatic, nAAUnit, nNano, nAdvNano, nAdvFac, nMix, nGantry, nT3, nAdvEnergy, nAirFactory,
                 nAirUnit, nAdvMex, nFusion, nConverter, nJammer, nDefense, nAntinuke, nNuke,
@@ -1086,7 +1101,8 @@ int main() {
                nT1Ctor >= 2 && nT2Ctor >= 2 && nExploiter == 0 && nArmfark == 0 &&
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
                nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
-               t2LabDist >= 0.0f && t2LabDist <= 820.0f;
+               t2LabDist >= 0.0f && t2LabDist <= 820.0f &&
+               t2NanoDist >= 0.0f && t2NanoDist <= 390.0f;
     ok = ok && ok2;
 
     // Scenario 3: scouting when no enemy is visible (one combat unit must move out).
@@ -1446,6 +1462,79 @@ int main() {
     std::printf("nanoframe-pending scenario: labOrders=%d labs=%d bad=%d\n",
                 g.labOrders, nLab17, g.badCommands);
     ok = ok && ok17;
+
+    // Scenario 18: island metal spot across water must be taken by a hover
+    // constructor while land-only builders skip it and build hover plant.
+    g = World{};
+    setupDefs();
+    g.mapW = 3000.0f; g.mapH = 2000.0f;
+    g.islandMode = true;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.spots = {260.0f, 50.0f, 240.0f, 420.0f, 50.0f, 360.0f,
+               520.0f, 50.0f, 520.0f, 2500.0f, 50.0f, 1000.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(18, &cb) != 0) { std::printf("init18 failed\n"); return 1; }
+    SInitEvent initEvent18{18, &cb, false};
+    pevent(18, EVENT_INIT, &initEvent18);
+    runFrames(18, 5200);
+    pevent(18, EVENT_RELEASE, &rel);
+    prelease(18);
+    int nHoverFac18 = 0, nHoverCtor18 = 0, nIslandMex18 = 0, nLandSideMex18 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 64) nHoverFac18++;
+        if (kv.second.def == 65) nHoverCtor18++;
+        if (kv.second.def == 2 || kv.second.def == 29) {
+            if (kv.second.x > 2000.0f) nIslandMex18++;
+            else nLandSideMex18++;
+        }
+    }
+    bool ok18 = g.badCommands == 0 && nHoverFac18 >= 1 && nHoverCtor18 >= 1 &&
+                nIslandMex18 >= 1 && nLandSideMex18 >= 2;
+    std::printf("island-expand scenario: hoverFac=%d hoverCtor=%d islandMex=%d landMex=%d bad=%d\n",
+                nHoverFac18, nHoverCtor18, nIslandMex18, nLandSideMex18, g.badCommands);
+    ok = ok && ok18;
+
+    // Scenario 19: Cortex air plant against enemy aircraft must produce the
+    // Cortex fighter (corveng) rather than light scouts (corfink). Regression
+    // for missing Cortex aircraft role mappings in the production mix.
+    g = World{};
+    setupDefs();
+    addCortexDefs();
+    g.defs[70] = {"corap", 200, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {71, 72, 73}};
+    g.defs[70].health = 800.0f;
+    g.defs[71] = {"corveng", 73, 0, 20.0f, false, true, 0, 0, 0, 0, 680, 0, {}};
+    g.defs[71].health = 156.0f; g.defs[71].air = true;
+    g.defs[72] = {"corfink", 51, 0, 20.0f, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[72].health = 100.0f; g.defs[72].air = true;
+    g.defs[73] = {"corshad", 150, 0, 20.0f, false, true, 0, 0, 0, 0, 1280, 0, {}};
+    g.defs[73].health = 680.0f; g.defs[73].air = true;
+    g.defs[48].builds.push_back(70);
+    g.defs[49].builds.push_back(70);
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 48, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    Unit enemyAir;
+    enemyAir.id = 5100; enemyAir.def = 20; enemyAir.x = 520.0f; enemyAir.y = 50.0f;
+    enemyAir.z = 430.0f; enemyAir.maxHealth = 260.0f; enemyAir.health = 260.0f;
+    g.enemyUnits[5100] = enemyAir;
+    if (pinit(19, &cb) != 0) { std::printf("init19 failed\n"); return 1; }
+    SInitEvent initEvent19{19, &cb, false};
+    pevent(19, EVENT_INIT, &initEvent19);
+    runFrames(19, 4500);
+    pevent(19, EVENT_RELEASE, &rel);
+    prelease(19);
+    int nCorAirFac19 = 0, nCorVeng19 = 0, nCorFink19 = 0, nCorShad19 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 70) nCorAirFac19++;
+        if (kv.second.def == 71) nCorVeng19++;
+        if (kv.second.def == 72) nCorFink19++;
+        if (kv.second.def == 73) nCorShad19++;
+    }
+    bool ok19 = g.badCommands == 0 && nCorAirFac19 >= 1 && nCorVeng19 >= 1 &&
+                nCorFink19 == 0;
+    std::printf("cortex-air scenario: airFactory=%d corveng=%d corfink=%d corshad=%d bad=%d\n",
+                nCorAirFac19, nCorVeng19, nCorFink19, nCorShad19, g.badCommands);
+    ok = ok && ok19;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

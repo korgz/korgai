@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.24";
+static constexpr const char* KORGAI_VERSION = "0.1.25";
 
 enum class UnitRole {
     Other,
@@ -217,6 +217,8 @@ public:
     int lrpcDef = -1;
     int resurrectDef = -1;
     int navalFactoryDef = -1;
+    int hoverFactoryDef = -1;
+    int hoverCtorDef = -1;
     std::vector<int> combatDefs; // sorted cheap -> expensive
 
     std::vector<UnitInfo> ownUnits;
@@ -332,7 +334,8 @@ public:
     bool isManufacturingDef(int defId) const {
         if (defId < 0) return false;
         return defId == factoryDef || defId == advFactoryDef || defId == gantDef ||
-               defId == airFactoryDef || defId == advAirFactoryDef || defId == navalFactoryDef;
+               defId == airFactoryDef || defId == advAirFactoryDef || defId == navalFactoryDef ||
+               defId == hoverFactoryDef;
     }
 
     bool isLargeBuildingDef(int defId) const {
@@ -489,8 +492,10 @@ public:
             {"armthund", UnitRole::Bomber}, {"armpnix", UnitRole::Bomber},
             {"armliche", UnitRole::Bomber}, {"armkam", UnitRole::Raider},
             {"armbrawl", UnitRole::Raider}, {"armblade", UnitRole::Heavy},
-            {"armstil", UnitRole::Assault}, {"armseap", UnitRole::AntiAir},
-            {"armseahawk", UnitRole::Scout},
+            {"armstil", UnitRole::Assault}, {"armseap", UnitRole::Bomber},
+            {"armsehak", UnitRole::Scout}, {"armsaber", UnitRole::Assault},
+            {"armsb", UnitRole::Bomber}, {"armsfig", UnitRole::AntiAir},
+            {"armsfig2", UnitRole::AntiAir}, {"armlance", UnitRole::Bomber},
             {"armvader", UnitRole::Raider},
             {"armfav", UnitRole::Raider}, {"armflash", UnitRole::Raider},
             {"armpincer", UnitRole::Raider}, {"armstump", UnitRole::Skirmish},
@@ -520,6 +525,31 @@ public:
             {"corgol", UnitRole::Heavy}, {"cormart", UnitRole::Artillery},
             {"corsent", UnitRole::AntiAir}, {"corvroc", UnitRole::Artillery},
             {"corban", UnitRole::Assault}, {"cortrem", UnitRole::Artillery},
+            // Cortex aircraft: fighters are AA, bombers/attackers handle
+            // ground targets. Without these, Cortex fighters fell back to
+            // generic Raider role and the air factory spammed light scouts.
+            {"corfink", UnitRole::Scout}, {"corveng", UnitRole::AntiAir},
+            {"corshad", UnitRole::Bomber}, {"corbw", UnitRole::Raider},
+            {"corvamp", UnitRole::AntiAir}, {"corape", UnitRole::Bomber},
+            {"corhurc", UnitRole::Bomber}, {"cortitan", UnitRole::Bomber},
+            {"corcrwh", UnitRole::AntiAir}, {"corawac", UnitRole::Scout},
+            {"corseah", UnitRole::Scout}, {"corcut", UnitRole::Assault},
+            {"corsb", UnitRole::Bomber}, {"corsfig", UnitRole::AntiAir},
+            {"corsfig2", UnitRole::AntiAir}, {"corhunt", UnitRole::Scout},
+            {"corseap", UnitRole::Bomber},
+            // Legion aircraft.
+            {"legfig", UnitRole::AntiAir}, {"legkam", UnitRole::Raider},
+            {"legcib", UnitRole::Bomber}, {"legmos", UnitRole::Raider},
+            {"leglts", UnitRole::Scout}, {"legstronghold", UnitRole::Assault},
+            {"legmineb", UnitRole::Bomber}, {"legatorpbomber", UnitRole::Bomber},
+            {"legafigdef", UnitRole::AntiAir}, {"legvenator", UnitRole::AntiAir},
+            {"legphoenix", UnitRole::Bomber}, {"legfort", UnitRole::Heavy},
+            {"legwhisper", UnitRole::Scout}, {"legionnaire", UnitRole::AntiAir},
+            {"legspfighter", UnitRole::AntiAir}, {"legspbomber", UnitRole::Bomber},
+            {"legspcarrier", UnitRole::AntiAir},
+            {"legspsurfacegunship", UnitRole::Assault},
+            {"legsptorpgunship", UnitRole::Bomber},
+            {"legspradarsonarplane", UnitRole::Scout},
             // Cortex static AA
             {"corrl", UnitRole::AntiAir}, {"cormadsam", UnitRole::AntiAir},
             {"corflak", UnitRole::AntiAir}, {"corerad", UnitRole::AntiAir},
@@ -744,7 +774,7 @@ public:
         converterDef = advConverterDef = jammerDef = -1;
         constructorDef = defenseDef = heavyDefenseDef = radarDef = advRadarDef = -1;
         aaDef = heavyAADef = nanoDef = advNanoDef = -1;
-        antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = -1;
+        antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = hoverFactoryDef = hoverCtorDef = -1;
         combatDefs.clear();
 
         // Metal extractor: property first, name fallback.
@@ -1181,6 +1211,34 @@ public:
             if (!isWaterOnlyDef(d.id)) continue;
             if (navalFactoryDef < 0 || d.costMetal < defs[navalFactoryDef].costMetal)
                 navalFactoryDef = d.id;
+        }
+
+        // Hover plant + hover constructor (armhp/armch, corhp/corch, leghp/legch):
+        // lets builders reach island metal spots across water.
+        for (auto& kv : defs) {
+            const DefInfo& d = kv.second;
+            if (!sameFaction(d)) continue;
+            if (!d.isBuilder || d.speed > 1.0f || d.buildOptions.empty() || d.costMetal <= 0.0f) continue;
+            if (isWaterOnlyDef(d.id)) continue;
+            std::string ln = lower(d.name);
+            if (ln.size() < 2 || ln.compare(ln.size() - 2, 2, "hp") != 0) continue;
+            if (contains(ln, "fhp")) continue;
+            if (hoverFactoryDef < 0 || d.costMetal < defs[hoverFactoryDef].costMetal)
+                hoverFactoryDef = d.id;
+        }
+        if (hoverFactoryDef >= 0) {
+            for (int opt : defs[hoverFactoryDef].buildOptions) {
+                auto oit = defs.find(opt);
+                if (oit == defs.end()) continue;
+                const DefInfo& d = oit->second;
+                if (!sameFaction(d) || !d.isBuilder || d.speed <= 1.0f) continue;
+                bool hasCore = false;
+                for (int bo : d.buildOptions) if (bo == mexDef || bo == energyDef || bo == factoryDef) { hasCore = true; break; }
+                std::string ln = lower(d.name);
+                bool nameOk = ln.size() >= 2 && ln.compare(ln.size() - 2, 2, "ch") == 0;
+                if (!hasCore && !nameOk) continue;
+                if (hoverCtorDef < 0 || d.costMetal < defs[hoverCtorDef].costMetal) hoverCtorDef = d.id;
+            }
         }
 
         // Metal converters / makers: static buildings that produce metal from
@@ -1849,7 +1907,19 @@ public:
         return false;
     }
 
-    int findUnclaimedSpot(float fromX, float fromZ, bool isCommander, int& outIdx) {
+    bool pathCrossesWater(float x1, float z1, float x2, float z2) const {
+        if (!cb->Map_getElevationAt) return false;
+        for (int i = 1; i <= 23; ++i) {
+            float t = float(i) / 24.0f;
+            float x = x1 + (x2 - x1) * t;
+            float z = z1 + (z2 - z1) * t;
+            if (cb->Map_getElevationAt(aiId, x, z) < 1.0f) return true;
+        }
+        return false;
+    }
+
+    int findUnclaimedSpot(float fromX, float fromZ, bool isCommander, int& outIdx,
+                          bool landOnly = false, bool preferIsland = false) {
         outIdx = -1;
         if (mexDef < 0) return -1;
         float bestScore = 1e30f;
@@ -1876,6 +1946,11 @@ public:
             }
             if (recentFail) continue;
             if (!canBuildAt(mexDef, sx, sz)) continue;
+            bool crossesWater = false;
+            if (landOnly || preferIsland) {
+                crossesWater = pathCrossesWater(fromX, fromZ, sx, sz);
+                if (landOnly && crossesWater) continue;
+            }
             float threat = threatAt(sx, sz);
             // Commander stays out of heavily remembered enemy concentrations;
             // constructors keep expanding (soft threat penalty, not a hard block)
@@ -1884,6 +1959,7 @@ public:
             if (threat > 2600.0f) continue;
             float fromD = dist2D(fromX, fromZ, sx, sz);
             float score = fromD + std::min(4000.0f, threat * 1.5f);
+            if (preferIsland && crossesWater) score -= 8000.0f;
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -2412,6 +2488,7 @@ public:
         float eStorage = cb->Economy_getStorage ? cb->Economy_getStorage(aiId, energyId) : 0.0f;
         bool inDanger = underAttack();
         bool energyLow = (eIncome < eUsage + 0.5f) || (eStorage > 0.0f && eCur < eStorage * 0.25f);
+        bool powerDeficit = energyLow && (eIncome < eUsage * 1.12f + 4.0f);
         int enemyAir = countEnemyAir();
         int enemyAirNear = countEnemyAirNear(home[0], home[2], 3200.0f);
         int enemyNukes = 0;
@@ -2435,10 +2512,10 @@ public:
         // Scale energy much faster early: wind turbines are very cheap when
         // map wind is high, while solar needs more buildings for the same power.
         int desiredEnergy = preferWind
-                                ? 2 + nFactory + std::min(6, int(std::max(0.0f, mIncome) / 10.0f)) +
-                                      (inDanger ? 2 : 0)
-                                : 3 + nFactory + std::min(8, int(std::max(0.0f, mIncome) / 10.0f)) +
-                                      nConverter / 3 + (inDanger ? 2 : 0);
+                                ? 4 + nFactory * 2 + std::min(10, int(std::max(0.0f, mIncome) / 8.0f)) +
+                                      (inDanger ? 2 : 0) + nConverter / 2
+                                : 3 + nFactory * 2 + std::min(10, int(std::max(0.0f, mIncome) / 8.0f)) +
+                                      nConverter / 2 + (inDanger ? 2 : 0);
         int farUnguarded = 0;
         for (const UnitInfo& u : ownUnits) {
             if (!u.isExtractor) continue;
@@ -2466,7 +2543,8 @@ public:
         int desiredGant = (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 && effIncome >= 40.0f)
                               ? 1 + std::min(7, int(std::max(0.0f, effIncome - 120.0f) / 100.0f))
                               : 0;
-        int desiredAirFactory = (airFactoryDef >= 0 && nFactory >= 1 && effIncome >= 20.0f)
+        float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 16.0f;
+        int desiredAirFactory = (airFactoryDef >= 0 && nFactory >= 1 && effIncome >= airFactoryIncome)
                                     ? std::min(4, 1 + int(std::max(0.0f, effIncome - 80.0f) / 120.0f))
                                     : 0;
         int desiredAdvAirFactory = (advAirFactoryDef >= 0 && nAirFactory >= 1 && effIncome >= 40.0f)
@@ -2482,8 +2560,16 @@ public:
         int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nFactory >= 1 && effIncome >= 15.0f)
                                       ? std::min(3, 1 + int(std::max(0.0f, effIncome - 100.0f) / 150.0f))
                                       : 0;
+        int desiredHoverFactory = (hoverFactoryDef >= 0 && hoverCtorDef >= 0 && hasWaterNear &&
+                                   nFactory >= 1 && effIncome >= 18.0f) ? 1 : 0;
+        int nHoverFactory = 0;
+        if (hoverFactoryDef >= 0)
+            for (const UnitInfo& u : ownUnits) if (u.def == hoverFactoryDef) nHoverFactory++;
         bool energySurplus = !energyLow && eIncome > eUsage + 1.5f &&
                              (eStorage <= 0.0f || eCur > eStorage * 0.25f);
+        bool allowConverter = energySurplus ||
+                              (nConverter < 1 && nFactory >= 1 && mIncome >= 10.0f &&
+                               eCur > eStorage * 0.45f && eIncome * 1.35f > eUsage);
         int desiredAntinuke = (antinukeDef >= 0 && nAdvFactory >= 1 && effIncome >= 35.0f)
                                   ? 1 + std::min(4, enemyNukes / 2 + (enemyNukes > 0 ? 1 : 0))
                                   : 0;
@@ -2533,7 +2619,7 @@ public:
                               ? (1 + (nFactory >= 2 ? 1 : 0) + (nMex >= 10 ? 1 : 0) +
                                  std::min(8, int(std::max(0.0f, mIncome) / 70.0f)))
                               : 0;
-        int desiredConverters = energySurplus
+        int desiredConverters = allowConverter
                                     ? std::min(40, 2 + nFactory * 2 +
                                                        int(std::max(0.0f, eIncome - eUsage) / 12.0f) +
                                                        int(std::max(0.0f, mIncome) / 25.0f))
@@ -2546,8 +2632,10 @@ public:
         auto tryMex = [&](const UnitInfo& builder) -> bool {
             if (mexDef < 0 || !canBuilderBuild(builder.def, mexDef)) return false;
             bool isCom = defs[builder.def].name.find("com") != std::string::npos;
+            bool isHover = (hoverCtorDef >= 0 && builder.def == hoverCtorDef);
+            bool landOnly = !isWaterOnlyDef(builder.def) && !isHover;
             int spot = -1;
-            findUnclaimedSpot(builder.x, builder.z, isCom, spot);
+            findUnclaimedSpot(builder.x, builder.z, isCom, spot, landOnly, isHover);
             if (spot < 0) return false;
             float x = spotX(spot), z = spotZ(spot);
             snapBuildPos(mexDef, x, z);
@@ -2734,7 +2822,33 @@ public:
                     if (d < bestLabD) { bestLabD = d; baseLab = &u; }
                 }
             }
-            if (baseLab) {
+            // First try to place the T2 lab within nano-tower build range so
+            // existing base build-power towers assist its construction.
+            float nanoX = 0.0f, nanoZ = 0.0f;
+            bool haveNanoAnchor = false;
+            float bestNanoD = 1e30f;
+            float rx = baseLab ? baseLab->x : home[0];
+            float rz = baseLab ? baseLab->z : home[2];
+            for (const UnitInfo& u : ownUnits) {
+                if ((u.def == nanoDef || u.def == advNanoDef) && !u.beingBuilt) {
+                    float d = dist2D(u.x, u.z, rx, rz);
+                    if (d < bestNanoD) { bestNanoD = d; nanoX = u.x; nanoZ = u.z; haveNanoAnchor = true; }
+                }
+            }
+            for (const Pending& p : pending) {
+                if (p.kind != 6) continue;
+                float d = dist2D(p.x, p.z, rx, rz);
+                if (d < bestNanoD) { bestNanoD = d; nanoX = p.x; nanoZ = p.z; haveNanoAnchor = true; }
+            }
+            if (haveNanoAnchor) {
+                for (float clearance : {260.0f, 230.0f, 210.0f}) {
+                    if (findBuildSpotAround(nanoX, nanoZ, advFactoryDef, clearance,
+                                            x, z, clearance, 390.0f)) {
+                        found = true; break;
+                    }
+                }
+            }
+            if (!found && baseLab) {
                 for (float clearance : {320.0f, 280.0f, 245.0f}) {
                     if (findBuildSpotAround(baseLab->x, baseLab->z, advFactoryDef, clearance,
                                             x, z, clearance, 700.0f)) {
@@ -2809,6 +2923,20 @@ public:
             if (!found) return false;
             if (!issueBuild(builder.id, navalFactoryDef, x, z, false)) return false;
             pending.push_back({navalFactoryDef, x, z, frame, -1, 16, builder.id});
+            return true;
+        };
+
+        auto tryHoverFactory = [&](const UnitInfo& builder) -> bool {
+            if (hoverFactoryDef < 0 || !hasWaterNear || !canBuilderBuild(builder.def, hoverFactoryDef))
+                return false;
+            float x = 0, z = 0;
+            bool found = false;
+            for (float clearance : {250.0f, 220.0f, 190.0f}) {
+                if (findBuildSpot(hoverFactoryDef, clearance, x, z)) { found = true; break; }
+            }
+            if (!found) return false;
+            if (!issueBuild(builder.id, hoverFactoryDef, x, z, false)) return false;
+            pending.push_back({hoverFactoryDef, x, z, frame, -1, 20, builder.id});
             return true;
         };
 
@@ -3170,7 +3298,7 @@ public:
             int earlyPowerTarget = preferWind ? 4 : 6;
             int powerCeiling = std::max(desiredEnergy + 2, earlyPowerTarget + 2);
             bool needEarlyPower = ((nEnergy + pendEnergy) < earlyPowerTarget) ||
-                                  (energyLow && (energyEff + pendEnergy) < powerCeiling);
+                                  (energyLow && (powerDeficit || (energyEff + pendEnergy) < powerCeiling));
             if (!assigned && needEarlyPower) {
                 assigned = tryEnergy(b);
                 if (assigned) pendEnergy++;
@@ -3190,6 +3318,14 @@ public:
                 (nDefense + pendDef) < std::min(desiredDefense, 1)) {
                 assigned = tryDefense(b);
                 if (assigned) pendDef++;
+            }
+            // Enemy aircraft early: get a fighter plant up before optional T2
+            // tech so bombers cannot farm the base uncontested.
+            if (!assigned && airFactoryDef >= 0 && nFactory >= 1 &&
+                (enemyAir > 0 || enemyAirNear > 0) &&
+                (nAirFactory + pendAirFactory) < std::min(desiredAirFactory, 1)) {
+                assigned = tryAirFactory(b);
+                if (assigned) pendAirFactory++;
             }
             // Tech to a T2 lab early, right beside the T1 lab and its nano
             // support, before expanding to a full metal-spot target.
@@ -3215,6 +3351,9 @@ public:
                 assigned = tryNavalFactory(b);
                 if (assigned) pendNavalFactory++;
             }
+            if (!assigned && (nHoverFactory + pendingCount(20)) < desiredHoverFactory) {
+                assigned = tryHoverFactory(b);
+            }
             // Continue expanding metal extractors with builders, but alternate
             // expansion with support tasks so neither can starve the other.
             auto doSupport = [&]() -> bool {
@@ -3237,14 +3376,12 @@ public:
                 };
                 auto tryEco = [&]() -> bool {
                     // True power deficit: cheap zero-energy-cost solar/wind
-                    // generators first (adv solar/fusion have large energy costs).
-                    if (energyLow) {
-                        if ((energyEff + pendEnergy) < powerCeiling && tryEnergy(b)) {
-                            pendEnergy++; return true;
-                        }
+                    // generators first (advanced power has large energy costs).
+                    if (energyLow && (powerDeficit || (energyEff + pendEnergy) < powerCeiling)) {
+                        if (tryEnergy(b)) { pendEnergy++; return true; }
                     }
                     // Power-to-metal converters in numbers, then advanced power.
-                    if ((nEnergy + nAdvEnergy + nFusion) > 0 && energySurplus &&
+                    if ((nEnergy + nAdvEnergy + nFusion) > 0 && allowConverter &&
                         (nConverter + pendConverter) < desiredConverters) {
                         if (tryConverter(b)) { pendConverter++; return true; }
                     }
@@ -3254,31 +3391,42 @@ public:
                     if ((energyEff + pendEnergy) < desiredEnergy) {
                         if (tryEnergy(b)) { pendEnergy++; return true; }
                     }
-                    if ((nNano + pendNano) < desiredNano) {
-                        if (tryNano(b)) { pendNano++; return true; }
-                    }
                     return false;
                 };
-                // Rotate priorities explicitly: previously tryEco kept
-                // succeeding (energy target always below desired) and starved
-                // strategic buildings/mex upgrades. Now every fourth support
-                // assignment leads with strategic or Moho upgrades.
-                int phase = supportRotation++ % 4;
-                if (phase <= 1) {
-                    if (tryEco()) return true;
-                    if (tryStrategic()) return true;
-                    if (tryMexUpgrade(b)) return true;
-                } else if (phase == 2) {
-                    if (tryStrategic()) return true;
-                    if (tryEco()) return true;
-                    if (tryMexUpgrade(b)) return true;
-                } else {
-                    if (tryMexUpgrade(b)) return true;
-                    if (tryEco()) return true;
-                    if (tryStrategic()) return true;
-                }
-                if ((nJammer + pendJammer) < desiredJammer) {
-                    if (tryJammer(b)) { pendJammer++; return true; }
+                auto tryNanoWanted = [&]() -> bool {
+                    if ((nNano + pendNano) < desiredNano && tryNano(b)) { pendNano++; return true; }
+                    return false;
+                };
+                auto tryBaseDefWanted = [&]() -> bool {
+                    if ((nAA + pendAA) < desiredAA && tryAA(b)) { pendAA++; return true; }
+                    if ((nDefense + pendDef) < desiredDefense && tryDefense(b)) { pendDef++; return true; }
+                    return false;
+                };
+                auto trySenseWanted = [&]() -> bool {
+                    if ((nRadar + pendRadar) < radarTarget && tryRadar(b)) { pendRadar++; return true; }
+                    if ((nJammer + pendJammer) < desiredJammer && tryJammer(b)) { pendJammer++; return true; }
+                    return false;
+                };
+                // Rotate fairly across all support categories. Previously a
+                // fixed chain let one permanently-unmet target (e.g. nanos,
+                // AA or energy) consume every builder and starve radar,
+                // converters, strategic buildings and Moho upgrades.
+                int startPhase = supportRotation++ % 6;
+                for (int k = 0; k < 6; ++k) {
+                    int phase = (startPhase + k) % 6;
+                    if (phase == 0) {
+                        if (tryEco()) return true;
+                    } else if (phase == 1) {
+                        if (tryNanoWanted()) return true;
+                    } else if (phase == 2) {
+                        if (tryBaseDefWanted()) return true;
+                    } else if (phase == 3) {
+                        if (tryStrategic()) return true;
+                    } else if (phase == 4) {
+                        if (tryMexUpgrade(b)) return true;
+                    } else {
+                        if (trySenseWanted()) return true;
+                    }
                 }
                 return false;
             };
@@ -3297,30 +3445,6 @@ public:
                 assigned = tryAdvAirFactory(b);
                 if (assigned) pendAdvAirFactory++;
             }
-            // Base support/defence scale-up is guaranteed here (not buried
-            // behind economy inside doSupport): more build towers near the
-            // base/T2, laser towers and AA, plus radar.
-            if (!assigned && (nNano + pendNano) < desiredNano) {
-                assigned = tryNano(b);
-                if (assigned) pendNano++;
-            }
-            if (!assigned && (nAA + pendAA) < desiredAA) {
-                assigned = tryAA(b);
-                if (assigned) pendAA++;
-            }
-            if (!assigned && (nDefense + pendDef) < desiredDefense) {
-                assigned = tryDefense(b);
-                if (assigned) pendDef++;
-            }
-            if (!assigned && (nRadar + pendRadar) < radarTarget) {
-                assigned = tryRadar(b);
-                if (assigned) pendRadar++;
-            }
-            if (!assigned && (nJammer + pendJammer) < desiredJammer) {
-                assigned = tryJammer(b);
-                if (assigned) pendJammer++;
-            }
-
             // Only one task may be assigned to a builder per decision tick.
             // Previously these calls ran unconditionally and overwrote the
             // opening energy/factory task with a mex/converter order (so the
@@ -3593,6 +3717,7 @@ public:
                 int target = 2;
                 if (u.def == advFactoryDef) target = t2CtorTarget;
                 else if (u.def == navalFactoryDef) target = 1;
+                else if (u.def == hoverFactoryDef) target = 2;
                 else if (u.def == gantDef) target = 1;
                 else if (u.def == airFactoryDef || u.def == advAirFactoryDef) target = 1;
                 else target = t1CtorTarget;
