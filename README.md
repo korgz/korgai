@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.42**  
+Version: **0.1.43**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.42/` — built AI files
-- `dist/korgai-v0.1.42.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.43/` — built AI files
+- `dist/korgai-v0.1.43.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.42.zip` somewhere.
+2. Extract `dist/korgai-v0.1.43.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.42\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.43\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.42` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.42\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.43` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.43\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.42**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.43**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.42-0.1.42>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.43-0.1.43>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -794,6 +794,23 @@ first factory.
   - Added 30th mock scenario: low bank/income with many idle constructors may
     start multiple expensive buildings sequentially, but never more than one
     expensive building at a time (`maxConcurrent=1`).
+
+- v0.1.43 T2-progression / lag fix from the v0.1.42 4-AI server log:
+  - Budget committed-cost no longer counts cheap exempt structures/pending
+    tasks (<=110 metal). Previously an endless stream of cheap T1 buildings
+    kept `committed > 0`, so expensive T2 labs/converters were starved and AI
+    stayed on T1 forever; now T2 labs/converters/strategic projects can start.
+  - Constructor swarm cap reduced 80 -> 48 with tighter type caps
+    (T1 land 20, T2 land 12, air 18, adv air 10, naval/hover 2, gantry 1);
+    log had teams with 36-100 builders and 150-223 power buildings.
+  - Structure target caps reduced to keep server CPU sane: converters 60->32,
+    nano 60->40, adv nano 16->12, radar 28->12, AA 30->14, static defense
+    ~45->18, T1 factories 5->4, air factories 4->3, adv air 4->2.
+  - Added army metal-value cap (`max(900, mIncome*18)`, x1.8 near enemy):
+    T1/T2 factories stop spamming cheap units when cap reached; advanced
+    factories/gantry get x2.5 cap so T2/T3 units still get produced.
+  - Failure diagnostic logging and failed-site feature scans rate-limited
+    (10 s / 4 s) to cut late-game server/log overhead.
 
 ## Mock test
 
