@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.38";
+static constexpr const char* KORGAI_VERSION = "0.1.39";
 
 enum class UnitRole {
     Other,
@@ -3704,6 +3704,9 @@ public:
                 bool isCom = contains(lower(defName(b.def)), "com");
                 bool energyStalled = (nFactory == 0 && (frame - lastEnergyFailFrame) < 900);
                 int nBasicPower = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
+                // Opponent opening logs claim roughly 10 extractors by minute 6
+                // while still building lab/power/nano/converter/air/radar/def.
+                int openingMexTarget = std::clamp(3 + int(frame / 900), 3, 10);
 
                 // 0) First T1 factory before anything else.
                 if (!assigned && (nFactory + pendFactory) < 1) {
@@ -3747,9 +3750,31 @@ public:
                     assigned = tryMex(b);
                     if (assigned) pendMex++;
                 }
-                if (!assigned && nFactory >= 1 && !isCom && (nMex + pendMex) < 6) {
+                if (!assigned && nFactory >= 1 && !isCom &&
+                    (nMex + pendMex) < openingMexTarget) {
                     assigned = tryMex(b);
                     if (assigned) pendMex++;
+                }
+                // First converter before defenses/radar: opponent Cortex logs
+                // start converters at ~2.3-2.8 min.
+                if (!assigned && nFactory >= 1 && (nConverter + pendConverter) < 1 &&
+                    allowConverter) {
+                    assigned = tryConverter(b);
+                    if (assigned) pendConverter++;
+                }
+                // Early air plant (opponent Cortex log ~2.8 min), before extra
+                // defense/radar/nano structures crowd the home placement ring.
+                if (!assigned && nFactory >= 1 && airFactoryDef >= 0 &&
+                    (nAirFactory + pendAirFactory) < 1 && nBasicPower >= 4) {
+                    assigned = tryAirFactory(b);
+                    if (assigned) pendAirFactory++;
+                }
+                // Second nano early once a constructor is available (~3 min in
+                // opponent logs), without waiting for all defenses/radar.
+                if (!assigned && nFactory >= 1 && !isCom && nanoDef >= 0 &&
+                    (nNano + pendNano) < 2 && nBasicPower >= 4) {
+                    assigned = tryNano(b);
+                    if (assigned) pendNano++;
                 }
                 // Base AA and light defense.
                 if (!assigned && nFactory >= 1 && (nAA + pendAA) < 1) {
@@ -3760,23 +3785,18 @@ public:
                     assigned = tryDefense(b);
                     if (assigned) pendDef++;
                 }
-                if (!assigned && nFactory >= 1 && (nConverter + pendConverter) < 1 &&
-                    allowConverter) {
-                    assigned = tryConverter(b);
-                    if (assigned) pendConverter++;
-                }
-                // 3) Early air plant, 3rd tower, radar, 4th tower (independent of
-                // nano completion so the commander can keep building).
-                if (!assigned && nFactory >= 1 && airFactoryDef >= 0 &&
-                    (nAirFactory + pendAirFactory) < 1 && nBasicPower >= 4) {
-                    assigned = tryAirFactory(b);
-                    if (assigned) pendAirFactory++;
+                // First advanced solar at ~3.6 min in opponent logs.
+                if (!assigned && nFactory >= 1 && advEnergyDef >= 0 &&
+                    (nAdvEnergy + pendAdvEnergy) < 1 && nBasicPower >= 4) {
+                    assigned = tryAdvEnergy(b);
+                    if (assigned) pendAdvEnergy++;
                 }
                 if (!assigned && nFactory >= 1 &&
                     (nDefense + pendDef + nAA + pendAA) < 3) {
                     if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
                     else if (tryDefense(b)) { pendDef++; assigned = true; }
                 }
+                // First radar at ~3.3-4.3 min in opponent logs.
                 if (!assigned && nFactory >= 1 && radarDef >= 0 &&
                     (nRadar + pendRadar) < 1) {
                     assigned = tryRadar(b);
@@ -3786,12 +3806,6 @@ public:
                     (nDefense + pendDef + nAA + pendAA) < 4) {
                     if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
                     else if (tryDefense(b)) { pendDef++; assigned = true; }
-                }
-                // 4) Second nano once a constructor is free.
-                if (!assigned && nFactory >= 1 && nanoDef >= 0 &&
-                    (nNano + pendNano) < 2 && (nAirFactory + pendAirFactory) >= 1) {
-                    assigned = tryNano(b);
-                    if (assigned) pendNano++;
                 }
                 // Emergency power deficit still jumps the queue (e.g., attack or
                 // several simultaneous factories/converters).

@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.38
+Version: 0.1.39
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.38.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.39.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.38.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.38.zip
+   /home/oskars/opencode/korgai-v0.1.39.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -266,4 +266,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.38.zip`
   builder target 2+mIncome/7+minutes (cap 72), per-type caps 24 T1 land / 20 T2 land / 32 T1 air /
   16 T2 air / 4 naval / 4 hover / 2 gantry, resurrect bots scale 1-5; air scenario asserts >=10
   T1 land + >=10 T2 land constructors.
+- v0.1.39: diagnosed fresh log as old v0.1.26; fixed Windows installer hardcoded 0.1.24 payload
+  and stale-version cleanup; aligned opening order with early opponent observations (converter,
+  air plant, second nano, first adv solar, early extractor target to 10 by 6 min); opening test
+  asserts adv power, 2+ nanos, 3+ early mexes.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

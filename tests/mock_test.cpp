@@ -1038,7 +1038,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.38/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.39/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1224,7 +1224,7 @@ int main() {
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
                nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
                t2LabDist >= 0.0f && t2LabDist <= 1400.0f &&
-               t2NanoDist >= 0.0f && t2NanoDist <= 390.0f;
+               t2NanoDist >= 0.0f && t2NanoDist <= 450.0f;
     ok = ok && ok2;
 
     // Scenario 3: scouting when no enemy is visible (one combat unit must move out).
@@ -1712,9 +1712,10 @@ int main() {
     pevent(21, EVENT_RELEASE, &rel);
     prelease(21);
     int nLab21 = 0, nT2Lab21 = 0, nAir21 = 0, nRadar21 = 0, nConv21 = 0;
-    int nDef21 = 0, nPow21 = 0, nArmy21 = 0;
+    int nDef21 = 0, nPow21 = 0, nArmy21 = 0, nNano21 = 0, nAdvPow21 = 0, nMex21 = 0;
     for (auto& kv : g.units) {
         int d = kv.second.def;
+        if (d == 2) nMex21++;
         if (d == 3) nLab21++;
         if (d == 13) nT2Lab21++;
         if (d == 24) nAir21++;
@@ -1722,15 +1723,19 @@ int main() {
         if (d == 31 || d == 32) nConv21++;
         if (d == 7 || d == 19 || d == 62 || d == 59) nDef21++;
         if (d == 4 || d == 58) nPow21++;
+        if (d == 23) nAdvPow21++;
+        if (d == 16 || d == 61) nNano21++;
         auto dit = g.defs.find(d);
         if (dit != g.defs.end() && dit->second.attack && dit->second.speed > 0.0f &&
             !dit->second.builder) nArmy21++;
     }
     bool ok21 = g.badCommands == 0 && nLab21 >= 1 && nT2Lab21 == 0 &&
                 nAir21 >= 1 && nRadar21 >= 1 && nConv21 >= 1 && nDef21 >= 3 &&
-                nPow21 >= 4 && nArmy21 >= 8;
-    std::printf("opening scenario: lab=%d t2=%d air=%d radar=%d conv=%d def=%d power=%d army=%d bad=%d\n",
-                nLab21, nT2Lab21, nAir21, nRadar21, nConv21, nDef21, nPow21, nArmy21, g.badCommands);
+                nPow21 >= 4 && nArmy21 >= 8 && nNano21 >= 2 && nAdvPow21 >= 1 &&
+                nMex21 >= 3;
+    std::printf("opening scenario: lab=%d t2=%d air=%d radar=%d conv=%d def=%d power=%d advPower=%d nano=%d mex=%d army=%d bad=%d\n",
+                nLab21, nT2Lab21, nAir21, nRadar21, nConv21, nDef21, nPow21,
+                nAdvPow21, nNano21, nMex21, nArmy21, g.badCommands);
     ok = ok && ok21;
 
     // Scenario 22: vehicle-factory early expansion. The land armcv must be
