@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.39**  
+Version: **0.1.40**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.39/` — built AI files
-- `dist/korgai-v0.1.39.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.40/` — built AI files
+- `dist/korgai-v0.1.40.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.39.zip` somewhere.
+2. Extract `dist/korgai-v0.1.40.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.39\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.40\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.39` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.39\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.40` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.40\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.39**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.40**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.39-0.1.39>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.40-0.1.40>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -750,9 +750,28 @@ first factory.
   - Opening mock scenario now also asserts 2+ nano towers, 1+ advanced power,
     and 3+ early extractors.
 
+- v0.1.40 early-economy recovery from the v0.1.39 real log:
+  - Detected allied/other hidden extractor nanoframes from `getNeutralUnits`, so
+    two KorgAI allies no longer race and fail on the same metal spot.
+  - Failed extractor sites now retry after 30 s instead of 10 min (Moho upgrade
+    20 s, other build failures 40 s), restoring expansion tempo after raids or
+    temporary blocks.
+  - Factories fill both queue slots with constructors while the total builder
+    target is unmet (instead of alternating constructor/combat); builder target
+    time ramp raised (`frame/1200`, cap 80) to catch opponent 14-16 workers by
+    minute 6 and 30+ by minute 9.
+  - Second factory (air plant) delayed until meaningful resources exist:
+    4 power, 4 extractors, first converter, first nano, 2 static defenses and
+    effective metal income >= 24, matching opponent ~2.8-3.8 min timing instead
+    of overbuilding it at ~1.6 min with only 2 extractors.
+  - Early power top-up priority moved before optional production; second nano
+    and first advanced solar follow the air plant as in opponent build order.
+  - Added 29th mock scenario: allied hidden neutral extractor nanoframe on a
+    metal spot must prevent duplicate extractor orders.
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-eight fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-nine fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

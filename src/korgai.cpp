@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.39";
+static constexpr const char* KORGAI_VERSION = "0.1.40";
 
 enum class UnitRole {
     Other,
@@ -1540,6 +1540,30 @@ public:
             if (u.health <= 0.0f || u.health > u.maxHealth) u.health = u.maxHealth;
             ownUnits.push_back(u);
         }
+        // BAR hides under-construction nanoframes (and any extractor still in
+        // its first 5%) from getFriendlyUnits as neutral units. Two allied AIs
+        // otherwise both race to the same metal spot and their build orders
+        // fail/disappear. Record neutral extractor nanoframes from every team
+        // so isSpotClaimed skips those spots.
+        if (cb->getNeutralUnits && cb->Unit_getDef && cb->Unit_getPos) {
+            int nn = cb->getNeutralUnits(aiId, unitBuffer, UNIT_BUFFER);
+            nn = std::clamp(nn, 0, UNIT_BUFFER);
+            for (int i = 0; i < nn; ++i) {
+                int uid = unitBuffer[i];
+                int udef = cb->Unit_getDef(aiId, uid);
+                auto nit = defs.find(udef);
+                if (nit == defs.end()) continue;
+                const DefInfo& nd = nit->second;
+                std::string nln = lower(nd.name);
+                if (!(nd.extractsMetal > 0.0f || contains(nln, "mex") || contains(nln, "moho")))
+                    continue;
+                float npos[3] = {0.0f, 0.0f, 0.0f};
+                cb->Unit_getPos(aiId, uid, npos);
+                float bx = npos[0], bz = npos[2];
+                if (extractorBasePos(udef, npos[0], npos[2], bx, bz)) {}
+                allyExtractors.push_back({bx, bz});
+            }
+        }
     }
 
     void collectEnemies() {
@@ -1937,7 +1961,7 @@ public:
                             }
                         }
                     }
-                    int failFrames = (it->kind == 12) ? 1200 : (it->kind == 0 ? 18000 : 3600);
+                    int failFrames = (it->kind == 0) ? 900 : (it->kind == 12 ? 600 : 1200);
                     failedSites.push_back({it->x, it->z, frame + failFrames});
                     done = true;
                 }
@@ -3694,18 +3718,18 @@ public:
             }
 
             if (!openingDone) {
-                // Hardcoded early build sequence modelled on the opponent logs:
-                //   0) T1 land factory immediately
-                //   1) 2 solar bootstrap (no energy cost) then 4 cheap generators
-                //   2) nano tower, 1 AA + 1 defense, first converter
-                //   3) air plant, radar, third/fourth defensive tower
-                //   4) constructors claim nearby metal spots; T2 stays locked
-                //      until six minutes plus those basics and an army exist.
+                // Early build route aligned to fresh opponent 0-6 min timings:
+                //   0.3 min land lab -> ~1 min four basic generators -> nano
+                //   ~2.3-2.8 min converter + two defenses -> ~2.8-3.8 min air
+                //   plant once mex >= 4 and income supports it -> second nano
+                //   + adv solar -> radar/4 defenses -> T2 gate at 6 min.
                 bool isCom = contains(lower(defName(b.def)), "com");
                 bool energyStalled = (nFactory == 0 && (frame - lastEnergyFailFrame) < 900);
                 int nBasicPower = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
-                // Opponent opening logs claim roughly 10 extractors by minute 6
-                // while still building lab/power/nano/converter/air/radar/def.
+                int nDefsNow = nDefense + pendDef + nAA + pendAA;
+                // Opponent logs claim roughly 1-2 extractors per minute early
+                // and ~10-14 by minute 6; keep construction slots flowing to
+                // metal spots while still reserving builders for key basics.
                 int openingMexTarget = std::clamp(3 + int(frame / 900), 3, 10);
 
                 // 0) First T1 factory before anything else.
@@ -3745,8 +3769,15 @@ public:
                     assigned = tryNano(b);
                     if (assigned) pendNano++;
                 }
-                // Early mexes: commander/constructors grab nearby spots immediately.
-                if (!assigned && nFactory >= 1 && (nMex + pendMex) < 2 && nBasicPower >= 2) {
+                // First converter early (~2.3-2.8 min in opponent logs).
+                if (!assigned && nFactory >= 1 && (nConverter + pendConverter) < 1 &&
+                    allowConverter) {
+                    assigned = tryConverter(b);
+                    if (assigned) pendConverter++;
+                }
+                // Early extractors: commander helps to 3; constructors expand
+                // continuously toward the time-scaled target.
+                if (!assigned && nFactory >= 1 && (nMex + pendMex) < 3 && nBasicPower >= 2) {
                     assigned = tryMex(b);
                     if (assigned) pendMex++;
                 }
@@ -3755,61 +3786,68 @@ public:
                     assigned = tryMex(b);
                     if (assigned) pendMex++;
                 }
-                // First converter before defenses/radar: opponent Cortex logs
-                // start converters at ~2.3-2.8 min.
-                if (!assigned && nFactory >= 1 && (nConverter + pendConverter) < 1 &&
-                    allowConverter) {
-                    assigned = tryConverter(b);
-                    if (assigned) pendConverter++;
-                }
-                // Early air plant (opponent Cortex log ~2.8 min), before extra
-                // defense/radar/nano structures crowd the home placement ring.
-                if (!assigned && nFactory >= 1 && airFactoryDef >= 0 &&
-                    (nAirFactory + pendAirFactory) < 1 && nBasicPower >= 4) {
-                    assigned = tryAirFactory(b);
-                    if (assigned) pendAirFactory++;
-                }
-                // Second nano early once a constructor is available (~3 min in
-                // opponent logs), without waiting for all defenses/radar.
-                if (!assigned && nFactory >= 1 && !isCom && nanoDef >= 0 &&
-                    (nNano + pendNano) < 2 && nBasicPower >= 4) {
-                    assigned = tryNano(b);
-                    if (assigned) pendNano++;
-                }
-                // Base AA and light defense.
-                if (!assigned && nFactory >= 1 && (nAA + pendAA) < 1) {
-                    assigned = tryAA(b);
-                    if (assigned) pendAA++;
-                }
+                // First two static defenses / AA before committing to the air
+                // plant (opponent logs have 2 LLTs down before ~2.8-3.8 min).
                 if (!assigned && nFactory >= 1 && (nDefense + pendDef) < 1) {
                     assigned = tryDefense(b);
                     if (assigned) pendDef++;
                 }
-                // First advanced solar at ~3.6 min in opponent logs.
+                if (!assigned && nFactory >= 1 && nDefsNow < 2) {
+                    if ((nAA + pendAA) < 1 && tryAA(b)) { pendAA++; assigned = true; }
+                    else if (tryDefense(b)) { pendDef++; assigned = true; }
+                }
+                // Power top-up before optional production when energy is short.
+                bool needEarlyPower = (energyLow &&
+                    (powerDeficit || (nEnergy + 2 * nAdvEnergy + 4 * nFusion + pendEnergy) <
+                                      std::max(desiredEnergy + 2, 8)));
+                if (!assigned && nFactory >= 1 && needEarlyPower) {
+                    assigned = tryEnergy(b);
+                    if (assigned) pendEnergy++;
+                }
+                // Second production building (air plant) only once resources
+                // support it: mex >= 4, 4 power, nano, converter, 2 defenses,
+                // and real income (~24 effective metal/s). Opponent timing:
+                // 2.76-3.83 min; this avoids the old 1.6 min overbuild stall.
+                bool secondFactoryReady = nBasicPower >= 4 &&
+                    (nMex + pendMex) >= 4 &&
+                    (nNano + pendNano) >= 1 &&
+                    (nConverter + pendConverter) >= 1 &&
+                    nDefsNow >= 2 && mIncome >= 24.0f;
+                if (!assigned && nFactory >= 1 && secondFactoryReady &&
+                    airFactoryDef >= 0 && (nAirFactory + pendAirFactory) < 1) {
+                    assigned = tryAirFactory(b);
+                    if (assigned) pendAirFactory++;
+                }
+                // Second nano tower after the air plant is underway.
+                if (!assigned && nFactory >= 1 && !isCom && nanoDef >= 0 &&
+                    (nNano + pendNano) < 2 && (nAirFactory + pendAirFactory) >= 1) {
+                    assigned = tryNano(b);
+                    if (assigned) pendNano++;
+                }
+                // First advanced solar (~3.6-4.1 min in opponent logs).
                 if (!assigned && nFactory >= 1 && advEnergyDef >= 0 &&
-                    (nAdvEnergy + pendAdvEnergy) < 1 && nBasicPower >= 4) {
+                    (nAdvEnergy + pendAdvEnergy) < 1 &&
+                    (nAirFactory + pendAirFactory) >= 1 && nBasicPower >= 4 &&
+                    mIncome >= 24.0f) {
                     assigned = tryAdvEnergy(b);
                     if (assigned) pendAdvEnergy++;
                 }
-                if (!assigned && nFactory >= 1 &&
-                    (nDefense + pendDef + nAA + pendAA) < 3) {
+                // 3) Third/fourth defensive structures and first radar.
+                if (!assigned && nFactory >= 1 && nDefsNow < 3) {
                     if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
                     else if (tryDefense(b)) { pendDef++; assigned = true; }
                 }
-                // First radar at ~3.3-4.3 min in opponent logs.
                 if (!assigned && nFactory >= 1 && radarDef >= 0 &&
                     (nRadar + pendRadar) < 1) {
                     assigned = tryRadar(b);
                     if (assigned) pendRadar++;
                 }
-                if (!assigned && nFactory >= 1 &&
-                    (nDefense + pendDef + nAA + pendAA) < 4) {
+                if (!assigned && nFactory >= 1 && nDefsNow < 4) {
                     if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
                     else if (tryDefense(b)) { pendDef++; assigned = true; }
                 }
-                // Emergency power deficit still jumps the queue (e.g., attack or
-                // several simultaneous factories/converters).
-                bool needEarlyPower = (energyLow && (powerDeficit || (energyEff + pendEnergy) < powerCeiling));
+                // Emergency power deficit jumps the queue if all of the above
+                // are already assigned/busy.
                 if (!assigned && needEarlyPower) {
                     assigned = tryEnergy(b);
                     if (assigned) pendEnergy++;
@@ -4307,7 +4345,7 @@ public:
         // Target curve: early 2-4 workers, ~16 at 5 min, ~27 at 7 min,
         // ~52 at 12 min, ~72 at 17 min at opponent-level income.
         int totalBuilderTarget = std::clamp(
-            2 + int(std::max(0.0f, mIncome) / 7.0f) + int(frame / 1800), 2, 72);
+            2 + int(std::max(0.0f, mIncome) / 7.0f) + int(frame / 1200), 2, 80);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
@@ -4354,7 +4392,7 @@ public:
             getFactoryPlan(u.def, facCtor, facCombat);
 
             int toBuild = -1;
-            if (facCtor >= 0 && u.commands < maxQueue && !isProducingDef(u.id, facCtor)) {
+            if (facCtor >= 0 && u.commands < maxQueue) {
                 int target = 24;
                 if (u.def == advFactoryDef) target = t2CtorTarget;
                 else if (u.def == navalFactoryDef) target = 4;
@@ -4364,6 +4402,10 @@ public:
                 else if (u.def == advAirFactoryDef) target = advAirCtorTarget;
                 else target = t1CtorTarget;
                 int have = haveBuilder(facCtor);
+                // While the global builder target is unmet, fill both queue
+                // slots with constructors (even if one is already active)
+                // instead of alternating with combat. This matches the
+                // opponent worker ramp and prevents early expansion stalls.
                 if (projectedBuilders < totalBuilderTarget && have < target) {
                     toBuild = facCtor;
                     ctorHave[facCtor] = have + 1;
