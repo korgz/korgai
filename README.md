@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.29**  
+Version: **0.1.30**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.29/` — built AI files
-- `dist/korgai-v0.1.29.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.30/` — built AI files
+- `dist/korgai-v0.1.30.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.29.zip` somewhere.
+2. Extract `dist/korgai-v0.1.30.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.29\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.30\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.29` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.29\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.30` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.30\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.29**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.30**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.29-0.1.29>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.30-0.1.30>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -599,9 +599,29 @@ first factory.
   - Stale `difficulty=easy/normal/hard` option values are ignored; mock tests verify both default
     and ignored-stale-option cases.
 
+- v0.1.30 dedicated worker roles + extractor scaling fix from the latest 2v2 log:
+  - **Worker roles all game:** after the opening basics each constructor keeps a persistent role
+    from a fixed pattern (Extractor/Power/Converter/Support; ~44% extractors). Water/air/hover/naval
+    constructors are always Extractors. Extractor workers continuously claim unclaimed metal spots
+    ASAP (then Moho upgrades), Power workers keep generators coming against the scaling energy
+    target, Converter workers build makers continuously (or power when energy is short), and
+    Support/commander cover defence/radar/air/factories/strategic.
+  - **No cross-map island treks:** island preference changed from a flat -8000 bonus to a 0.60x
+    distance multiplier, so nearby land spots are taken first and constructors stop walking 7000+
+    elmos to far islands while home spots are open.
+  - **Vehicle constructor fix:** vehicle plants now choose the fast land armcv/corcv over the slow,
+    expensive amphibious armbeaver/cormuskrat (amphibious is still used if it is the only option).
+    T1 constructor target scales faster (2-9) and T1 factory queue depth 2 alternates
+    constructor/combat instead of burying constructors behind four combat orders.
+  - **Opening deadlock fix:** the first constructor builds the nano tower, while the commander can
+    build air plant/radar/defenses/converter without waiting for nano; previously the commander
+    could not build nano and all post-converter support stalled.
+  - Mock suite now 22 scenarios, adding a worker-role/vehicle-factory test (20 mex claimed, land
+    armcv chosen, zero amphibious decoy builds, plus power/converter/nano/air/radar/defenses).
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-one fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-two fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

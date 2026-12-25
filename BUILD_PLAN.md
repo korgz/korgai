@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.29
+Version: 0.1.30
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.29.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.30.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.29.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.29.zip
+   /home/oskars/opencode/korgai-v0.1.30.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -228,4 +228,10 @@ Package: `/home/oskars/opencode/korgai-v0.1.29.zip`
   option parsing; old difficulty values ignored; logs `difficulty=superior` (`diff=2` in periodic
   status), same 1.30x decision scaling and 0.85x attack threshold; tests assert Superior default
   and stale-option ignore.
+- v0.1.30: persistent dedicated worker roles (Extractor/Power/Converter/Support; water/air/hover/
+  naval builders always Extractors), extractors claim nearest unclaimed spots continuously then
+  Moho upgrades, power worker keeps turbines/solar/adv power flowing, converter worker keeps
+  makers running, island preference softened to 0.60x so no cross-map treks, vehicle plants pick
+  land armcv/corcv over amphibious armbeaver/cormuskrat, T1 constructor target 2-9 with queue 2,
+  opening nano/air/radar deadlock fixed; 22nd mock scenario validates 20-mex worker-role scaling.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

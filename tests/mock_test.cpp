@@ -904,6 +904,13 @@ void addVehicleDefs() {
     g.defs[55].health = 2000.0f;
     g.defs[56] = {"armacv", 450, 0, 25.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 21, 29, 30, 38, 55}};
     g.defs[57] = {"armbull", 300, 0, 20.0f, false, true, 0, 0, 0, 0, 250, 0, {}};
+    // Slower, costlier amphibious constructor decoy: the vehicle plant also
+    // offers it with a larger build list, but the fast land armcv must be the
+    // constructor chosen for early build/expansion work.
+    g.defs[67] = {"armbeaver", 150, 3100, 42.0f, true, false, 0, 0, 0, 0, 0, 0,
+                  {2, 3, 4, 7, 12, 16, 19, 23, 29, 30, 36, 37, 38, 40, 51, 55, 56}};
+    g.defs[67].health = 1030.0f; g.defs[67].maxWater = 255.0f; g.defs[67].buildDistance = 112.0f;
+    g.defs[51].builds.push_back(67);
     // The Arm commander and T1 constructor can both build vehicle plants.
     g.defs[1].builds.push_back(51);
     g.defs[1].builds.push_back(55);
@@ -925,7 +932,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.29/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.30/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1619,6 +1626,48 @@ int main() {
     std::printf("opening scenario: lab=%d t2=%d air=%d radar=%d conv=%d def=%d power=%d army=%d bad=%d\n",
                 nLab21, nT2Lab21, nAir21, nRadar21, nConv21, nDef21, nPow21, nArmy21, g.badCommands);
     ok = ok && ok21;
+
+    // Scenario 22: vehicle-factory early expansion. The land armcv must be
+    // chosen over the amphibious armbeaver decoy; dedicated extractor workers
+    // plus the role split must claim many spots on a 20-spot map quickly.
+    g = World{};
+    setupDefs();
+    addVehicleDefs();
+    g.options["factorytype"] = "vehicles";
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 70.0f; g.energyIncome = 400.0f;
+    g.spots.clear();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 5; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 900.0f, 50.0f, 500.0f + r * 850.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(22, &cb) != 0) { std::printf("init22 failed\n"); return 1; }
+    SInitEvent initEvent22{22, &cb, false};
+    pevent(22, EVENT_INIT, &initEvent22);
+    runFrames(22, 7200);
+    pevent(22, EVENT_RELEASE, &rel);
+    prelease(22);
+    int nMex22 = 0, nVp22 = 0, nCv22 = 0, nBeaver22 = 0, nPower22 = 0;
+    int nConv22 = 0, nNano22 = 0, nAir22 = 0, nRadar22 = 0, nDef22 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d == 2 || d == 29) nMex22++;
+        if (d == 51) nVp22++;
+        if (d == 52) nCv22++;
+        if (d == 67) nBeaver22++;
+        if (d == 4 || d == 58) nPower22++;
+        if (d == 31 || d == 32) nConv22++;
+        if (d == 16 || d == 61) nNano22++;
+        if (d == 24) nAir22++;
+        if (d == 12 || d == 63) nRadar22++;
+        if (d == 7 || d == 19 || d == 62 || d == 59) nDef22++;
+    }
+    bool ok22 = g.badCommands == 0 && nVp22 >= 1 && nCv22 >= 2 && nBeaver22 == 0 &&
+                nMex22 >= 12 && nPower22 >= 4 && nConv22 >= 2 && nNano22 >= 1 &&
+                nAir22 >= 1 && nRadar22 >= 1 && nDef22 >= 3;
+    std::printf("worker-role scenario: mex=%d vp=%d armcv=%d beaver=%d power=%d conv=%d nano=%d air=%d radar=%d def=%d bad=%d\n",
+                nMex22, nVp22, nCv22, nBeaver22, nPower22, nConv22, nNano22, nAir22, nRadar22, nDef22, g.badCommands);
+    ok = ok && ok22;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
