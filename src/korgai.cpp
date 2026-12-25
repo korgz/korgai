@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.36";
+static constexpr const char* KORGAI_VERSION = "0.1.37";
 
 enum class UnitRole {
     Other,
@@ -180,10 +180,6 @@ public:
     float minWind = 0.0f, maxWind = 0.0f, avgWind = 0.0f;
     bool preferWind = false;
     int stagingSinceFrame = -1;
-    int cmdCheckFrame = -1;
-    float cmdLastX = 0.0f, cmdLastZ = 0.0f;
-    int cmdStuckTicks = 0;
-    int cmdLastRecallFrame = -100000;
     int statsBuildOrders = 0, statsFightOrders = 0;
     float enemyBase[3] = {0.0f, 0.0f, 0.0f};
     float rally[3] = {0.0f, 0.0f, 0.0f};
@@ -2398,17 +2394,6 @@ public:
         return false;
     }
 
-    bool issueStop(int unitId) {
-        if (!cb->Engine_handleCommand || unitId < 0) return false;
-        SStopUnitCommand cmd{};
-        cmd.unitId = unitId;
-        cmd.groupId = -1;
-        cmd.options = 0;
-        cmd.timeOut = std::numeric_limits<int>::max();
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_STOP, &cmd) == 0;
-    }
-
     bool issueMove(int unitId, float x, float y, float z) {
         if (!cb->Engine_handleCommand || unitId < 0) return false;
         SMoveUnitCommand cmd{};
@@ -2420,88 +2405,6 @@ public:
         cmd.toPos_posF3 = pos;
         return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
                                         COMMAND_UNIT_MOVE, &cmd) == 0;
-    }
-
-    void runCommanderSafety() {
-        const UnitInfo* com = nullptr;
-        for (const UnitInfo& u : ownUnits) {
-            if (u.isMobileBuilder && !u.beingBuilt && !u.stunned &&
-                contains(lower(defName(u.def)), "com") &&
-                !contains(lower(defName(u.def)), "effigy")) {
-                com = &u;
-                break;
-            }
-        }
-        if (!com) return;
-        if (cmdCheckFrame < 0) {
-            cmdCheckFrame = frame;
-            cmdLastX = com->x; cmdLastZ = com->z;
-            cmdStuckTicks = 0;
-            return;
-        }
-        if (frame - cmdCheckFrame < 30) return;
-        cmdCheckFrame = frame;
-        float moved = dist2D(com->x, com->z, cmdLastX, cmdLastZ);
-        cmdLastX = com->x; cmdLastZ = com->z;
-        if (moved < 8.0f && com->commands > 0) cmdStuckTicks++;
-        else if (moved >= 8.0f) cmdStuckTicks = 0;
-
-        bool farFromBase = dist2D(com->x, com->z, home[0], home[2]) > 1200.0f;
-        float buildRange = 140.0f;
-        if (auto dit = defs.find(com->def); dit != defs.end() && dit->second.buildDistance > 1.0f)
-            buildRange = dit->second.buildDistance + 20.0f;
-        bool atWorkSite = false;
-        // A building/repairing commander does not move, so never classify it as
-        // stuck while it is in build range of an unfinished/damaged structure,
-        // a pending task, or its current negative-id build command target.
-        for (const UnitInfo& o : ownUnits) {
-            if (o.id == com->id) continue;
-            bool unfinished = o.beingBuilt ||
-                (o.maxHealth > 0.0f && o.health < o.maxHealth * 0.97f);
-            if (!unfinished) continue;
-            if (dist2D(com->x, com->z, o.x, o.z) <= buildRange) {
-                atWorkSite = true; break;
-            }
-        }
-        if (!atWorkSite) {
-            for (const Pending& p : pending) {
-                if (p.builderId == com->id && dist2D(com->x, com->z, p.x, p.z) <= buildRange) {
-                    atWorkSite = true; break;
-                }
-            }
-        }
-        int firstCmd = 0;
-        if (com->commands > 0 && cb->Unit_CurrentCommand_getId) {
-            firstCmd = cb->Unit_CurrentCommand_getId(aiId, com->id, 0);
-            if (!atWorkSite && firstCmd < 0 && cb->Unit_CurrentCommand_getParams) {
-                float params[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-                int np = cb->Unit_CurrentCommand_getParams(aiId, com->id, 0, params, 8);
-                if (np >= 3 && dist2D(com->x, com->z, params[0], params[2]) <= buildRange)
-                    atWorkSite = true;
-            }
-        }
-        // Positive command ids (guard/repair/move/etc.) are not walking-to-build
-        // tasks; don't interrupt them with the stuck-walking recall.
-        bool buildWalking = (com->commands > 0 && firstCmd < 0 && !atWorkSite);
-        if (atWorkSite || com->commands <= 0 || firstCmd >= 0) cmdStuckTicks = 0;
-        bool stuckWalking = buildWalking && cmdStuckTicks >= 8;
-        if (((farFromBase && !atWorkSite) || stuckWalking) &&
-            frame - cmdLastRecallFrame > 120) {
-            cmdLastRecallFrame = frame;
-            cmdStuckTicks = 0;
-            log(farFromBase ? "commander recalled: too far from base"
-                            : "commander recalled: stuck walking, returning to base");
-            // Blacklist the failed destination briefly and drop its pending task.
-            for (auto it = pending.begin(); it != pending.end(); ) {
-                if (it->builderId == com->id) {
-                    failedSites.push_back({it->x, it->z, frame + 7200});
-                    it = pending.erase(it);
-                } else ++it;
-            }
-            issueStop(com->id);
-            float hy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, home[0], home[2]) : home[1];
-            issueMove(com->id, home[0], hy, home[2]);
-        }
     }
 
     bool issueBuild(int unitId, int defId, float x, float z, bool factoryOrder) {
@@ -5079,7 +4982,6 @@ public:
         if (!enemies.empty()) lastEnemySeenFrame = frame;
         updateThreatGrid();
         cleanupPending();
-        runCommanderSafety();
 
         int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0;
         int nFactory = 0, nFactoryTotal = 0, nAdvFactory = 0, nGant = 0;

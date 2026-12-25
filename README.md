@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.36**  
+Version: **0.1.37**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.36/` — built AI files
-- `dist/korgai-v0.1.36.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.37/` — built AI files
+- `dist/korgai-v0.1.37.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.36.zip` somewhere.
+2. Extract `dist/korgai-v0.1.37.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.36\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.37\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.36` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.36\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.37` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.37\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.36**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.37**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.36-0.1.36>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.37-0.1.37>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -712,9 +712,20 @@ first factory.
     resuming the same nanoframe; verifies 1 completed gantry, no duplicate structure, no
     build-task failure, and clean commands.
 
+- v0.1.37 removed the commander stuck-walking/far-from-base recall implementation:
+  - The v0.1.36 game log showed the Armada commander recalled at 10 s while walking to
+    its first `armvp` lab (distance 239 elmos, moving only ~5 elmos/s under acceleration).
+    The recall cancelled the lab order, blacklisted the site and sent the commander to
+    build `armsolar` while the bot lab nanoframe was still unfinished.
+  - Removed `runCommanderSafety`, its motion/recall state, `issueStop` and the recall
+    blacklisting path entirely. The commander is no longer interrupted or sent home;
+    low-ground build placement checks remain.
+  - Added 28th mock scenario: 30-second commander lab build with no movement (old 8 s
+    recall would trigger); verifies the single lab finishes with zero recall events.
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-seven fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-eight fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

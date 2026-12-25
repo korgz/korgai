@@ -1038,7 +1038,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.36/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.37/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1969,6 +1969,32 @@ int main() {
                 gantryOrders27, nGantryBuilt27, nGantry27, int(failedGantry27),
                 g.badCommands);
     ok = ok && ok27;
+
+    // Scenario 28: commander walking slowly toward a distant bot-lab site
+    // (simulated as no position change while the long build order is active).
+    // The removed v0.1.33-v0.1.36 stuck-walking recall used to interrupt the
+    // lab mid-build and send the commander to build power instead. It must
+    // finish the lab without any recall or duplicate/erased lab order.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 100.0f;
+    g.buildFrames = 900; // 30-second lab build, longer than old 8 s recall timer
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(28, &cb) != 0) { std::printf("init28 failed\n"); return 1; }
+    SInitEvent initEvent28{28, &cb, false};
+    pevent(28, EVENT_INIT, &initEvent28);
+    runFrames(28, 1200);
+    pevent(28, EVENT_RELEASE, &rel);
+    prelease(28);
+    int nLab28 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 3) nLab28++;
+    int labOrders28 = g.buildOrdersByDef[3];
+    bool recalled28 = g.logText.find("commander recalled") != std::string::npos;
+    bool ok28 = g.badCommands == 0 && nLab28 >= 1 && labOrders28 == 1 && !recalled28;
+    std::printf("commander-slowwalk scenario: lab=%d labOrders=%d recalled=%d bad=%d\n",
+                nLab28, labOrders28, int(recalled28), g.badCommands);
+    ok = ok && ok28;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

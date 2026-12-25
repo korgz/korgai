@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.36
+Version: 0.1.37
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.36.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.37.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.36.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.36.zip
+   /home/oskars/opencode/korgai-v0.1.37.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -259,4 +259,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.36.zip`
   now scale with cost (2/4/10/20 min), footprint-aware nanoframe detection, active site tracking and
   builder resume/assist up to 3 workers for expensive unfinished structures.
   27th mock scenario covers long offset gantry build with builder loss and resume.
+- v0.1.37: removed commander stuck-walking/far-from-base recall entirely after v0.1.36 log showed
+  it interrupting the first bot lab build; 28th mock scenario verifies long commander lab build has
+  zero recalls and one lab order.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
