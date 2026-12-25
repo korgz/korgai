@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.30**  
+Version: **0.1.31**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.30/` — built AI files
-- `dist/korgai-v0.1.30.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.31/` — built AI files
+- `dist/korgai-v0.1.31.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.30.zip` somewhere.
+2. Extract `dist/korgai-v0.1.31.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.30\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.31\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.30` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.30\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.31` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.31\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.30**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.31**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.30-0.1.30>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.31-0.1.31>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -619,9 +619,33 @@ first factory.
   - Mock suite now 22 scenarios, adding a worker-role/vehicle-factory test (20 mex claimed, land
     armcv chosen, zero amphibious decoy builds, plus power/converter/nano/air/radar/defenses).
 
+- v0.1.31 economy/base/air-defense overhaul from the 18-minute 2v2 log (income stalled at ~150
+  vs opponent 280+, one nano tower all game, zero adv-solar/fusion, only 2 AA towers, enemy waves
+  of bombers and late nukes):
+  - **Base crowding/placement fixed:** dense third placement pass, wider fallback radii for
+    nano/AA/defense/radar/converter, all-building nano anchors + base fallback, larger generator
+    spacing (no wedged constructors), and slope/footprint height checks so builders stop trying
+    cliffs/hills. Commander is restricted to base support near home and supports no longer chase
+    expansion.
+  - **Energy plan rebuilt:** wind count capped (~32), Power-role workers now build compact advanced
+    solar and fusion reactors early (fusion from ~75 effective income, adv-solar scaling to 30),
+    converters/energy roles separated, and Support workers skip economy tasks.
+  - **Moho/extractors:** T2 builders prioritize Moho upgrades; T2 extractor workers alternate new
+    spots and Moho upgrades; failed mex sites blacklisted 10 min; far suicide spots limited to 6 km;
+    air/hover/naval constructors stay on extractor duty and water-map air factories make 2
+    constructors. Resource overflow is shared with a poorer allied AI.
+  - **Strict late-tech gates:** second T2 lab requires fusion>=1 + nano>=4 + 130 income (3rd/4th
+    more); T3 gantry requires fusion>=2 + nano>=6 + 150 income; LRPC requires fusion>=1 + nano>=6;
+    nuke requires fusion>=2 + nano>=8; anti-nuke is built before fusion/LRPC/nuke.
+  - **Air defense scaling:** AA target grows with extractors, income and enemy air; heavy AA mix;
+    air factories spend 2/3 output on fighters when enemy air is seen (1/3 peacetime), ground
+    factories up to 2/3 mobile AA under heavy air; nano target scales to 48.
+  - Mock suite now 23 scenarios, adding a fusion-blocked gates test (1 T2 lab, 0 gantry, 0 fusion,
+    but 17 nanos, 22 defenses and 11 AA towers built).
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-two fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-three fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

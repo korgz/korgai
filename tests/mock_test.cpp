@@ -162,6 +162,9 @@ bool isCortexMexModel(const std::string& n) {
 }
 
 int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
+    if (topic == COMMAND_SEND_RESOURCES) {
+        return 0;
+    }
     if (topic == COMMAND_SEND_TEXT_MESSAGE) {
         auto* c = static_cast<SSendTextMessageCommand*>(data);
         std::printf("  [chat] %s\n", c->text ? c->text : "");
@@ -897,7 +900,7 @@ void addCortexDefs() {
 void addVehicleDefs() {
     g.defs[51] = {"armvp", 590, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {52, 53, 54}};
     g.defs[51].health = 900.0f;
-    g.defs[52] = {"armcv", 120, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 19, 51, 55}};
+    g.defs[52] = {"armcv", 120, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 16, 19, 23, 31, 51, 55}};
     g.defs[53] = {"armflash", 120, 0, 30.0f, false, true, 0, 0, 0, 0, 180, 0, {}};
     g.defs[54] = {"armstump", 150, 0, 20.0f, false, true, 0, 0, 0, 0, 250, 0, {}};
     g.defs[55] = {"armavp", 2000, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {56, 57}};
@@ -932,7 +935,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.30/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.31/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1668,6 +1671,40 @@ int main() {
     std::printf("worker-role scenario: mex=%d vp=%d armcv=%d beaver=%d power=%d conv=%d nano=%d air=%d radar=%d def=%d bad=%d\n",
                 nMex22, nVp22, nCv22, nBeaver22, nPower22, nConv22, nNano22, nAir22, nRadar22, nDef22, g.badCommands);
     ok = ok && ok22;
+
+    // Scenario 23: without a working fusion reactor the AI may build its
+    // first T2 lab but must not scale a second T2 lab or start T3 gantry.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 600.0f;
+    g.rejectBuildDefAlways = 30; // fusion placement always rejected
+    g.spots.clear();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 5; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 900.0f, 50.0f, 500.0f + r * 850.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(23, &cb) != 0) { std::printf("init23 failed\n"); return 1; }
+    SInitEvent initEvent23{23, &cb, false};
+    pevent(23, EVENT_INIT, &initEvent23);
+    runFrames(23, 13200);
+    pevent(23, EVENT_RELEASE, &rel);
+    prelease(23);
+    int nT2Lab23 = 0, nGant23 = 0, nFusion23 = 0, nNano23 = 0, nDef23 = 0, nAA23 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d == 13) nT2Lab23++;
+        if (d == 21) nGant23++;
+        if (d == 30) nFusion23++;
+        if (d == 16 || d == 61) nNano23++;
+        if (d == 7 || d == 59) nDef23++;
+        if (d == 19 || d == 62) nAA23++;
+    }
+    bool ok23 = g.badCommands == 0 && nFusion23 == 0 && nT2Lab23 <= 1 &&
+                nGant23 == 0 && nNano23 >= 4 && (nDef23 + nAA23) >= 4;
+    std::printf("gates scenario: t2labs=%d gantry=%d fusion=%d nano=%d def=%d aa=%d bad=%d\n",
+                nT2Lab23, nGant23, nFusion23, nNano23, nDef23, nAA23, g.badCommands);
+    ok = ok && ok23;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
