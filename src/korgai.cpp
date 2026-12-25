@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.31";
+static constexpr const char* KORGAI_VERSION = "0.1.32";
 
 enum class UnitRole {
     Other,
@@ -2230,6 +2230,9 @@ public:
             float useClear = (pass == 0) ? clearance
                                          : (pass == 1 ? std::min(clearance, minClear)
                                                       : std::max(24.0f, std::min(clearance, minClear) * 0.75f));
+            // Manufacturing exits must keep their apron even on the dense pass.
+            if (mfgDef)
+                useClear = std::max(useClear, manufacturingKeepout(defId));
             float radStep = (pass == 2) ? std::max(24.0f, radiusStep * 0.45f) : radiusStep;
             float arcStepUse = (pass == 2) ? std::max(36.0f, arcStep * 0.45f) : arcStep;
             float passMaxR = (pass == 2) ? std::min(maxR, 1100.0f) : maxR;
@@ -2546,8 +2549,8 @@ public:
         static const WorkerRole pattern[16] = {
             WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter, WorkerRole::Support,
             WorkerRole::Extractor, WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter,
-            WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Extractor, WorkerRole::Power,
-            WorkerRole::Converter, WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Support
+            WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter,
+            WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Support, WorkerRole::Support
         };
         std::vector<const UnitInfo*> fresh;
         for (const UnitInfo& u : ownUnits) {
@@ -2676,9 +2679,9 @@ public:
             desiredAdvFactories = 1;
             // Extra T2 labs are expensive; follow the opponent logs: only add
             // them once fusion power and a working nano-tower base exist.
-            if (nFusion >= 1 && nNano >= 4 && effIncome >= 130.0f) desiredAdvFactories = 2;
-            if (nFusion >= 2 && nNano >= 8 && effIncome >= 240.0f) desiredAdvFactories = 3;
-            if (nFusion >= 4 && nNano >= 14 && effIncome >= 420.0f) desiredAdvFactories = 4;
+            if (nFusion >= 1 && nNano >= 6 && effIncome >= 130.0f) desiredAdvFactories = 2;
+            if (nFusion >= 2 && nNano >= 12 && effIncome >= 240.0f) desiredAdvFactories = 3;
+            if (nFusion >= 4 && nNano >= 20 && effIncome >= 420.0f) desiredAdvFactories = 4;
         }
         // Scale energy with the real load: cheap wind turbines are strongest
         // on high-wind maps, while converters need many turbines' worth of
@@ -2709,22 +2712,22 @@ public:
                                        (inDanger ? 3 : 0)
                                  : 0;
         int desiredAdvEnergy = 0;
-        if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= 28.0f) {
+        if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= 22.0f) {
             int a = 1;
-            for (float th : {28.0f, 45.0f, 65.0f, 90.0f, 120.0f, 155.0f, 195.0f,
-                             245.0f, 300.0f, 370.0f, 450.0f, 550.0f, 700.0f}) {
+            for (float th : {22.0f, 38.0f, 55.0f, 75.0f, 100.0f, 130.0f, 165.0f,
+                             205.0f, 255.0f, 315.0f, 385.0f, 470.0f, 580.0f, 700.0f}) {
                 if (effIncome >= th) a++;
             }
-            a += std::min(16, int(std::max(0.0f, effIncome) / 55.0f));
-            desiredAdvEnergy = std::min(30, a);
+            a += std::min(18, int(std::max(0.0f, effIncome) / 48.0f));
+            desiredAdvEnergy = std::min(34, a);
         }
         int desiredGant = 0;
         if (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 &&
-            nFusion >= 2 && nNano >= 6 && effIncome >= 150.0f &&
+            nFusion >= 2 && nNano >= 10 && effIncome >= 170.0f &&
             effIncome >= defs[gantDef].costMetal / 60.0f) {
             desiredGant = 1;
-            if (nFusion >= 3 && nNano >= 10 && effIncome >= 270.0f) desiredGant = 2;
-            if (nFusion >= 5 && nNano >= 16 && effIncome >= 430.0f) desiredGant = 3;
+            if (nFusion >= 3 && nNano >= 16 && effIncome >= 300.0f) desiredGant = 2;
+            if (nFusion >= 5 && nNano >= 24 && effIncome >= 480.0f) desiredGant = 3;
         }
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = (airFactoryDef >= 0 && nFactory >= 1 && effIncome >= airFactoryIncome)
@@ -2744,15 +2747,15 @@ public:
         // (roughly 10-15 min and 150-300 metal/s), not minute 3.
         int desiredFusion = 0;
         if (fusionDef >= 0 && nAdvFactory >= 1) {
-            float fusionStart = preferWind ? 75.0f : 65.0f;
+            float fusionStart = preferWind ? 85.0f : 70.0f;
             if (effIncome >= fusionStart) {
                 desiredFusion = 1 + (effIncome >= fusionStart * 1.6f ? 1 : 0) +
                                 (effIncome >= fusionStart * 2.3f ? 1 : 0) +
                                 (effIncome >= fusionStart * 3.1f ? 1 : 0) +
                                 (effIncome >= fusionStart * 4.2f ? 1 : 0) +
                                 (effIncome >= fusionStart * 5.5f ? 1 : 0) +
-                                std::min(6, int(std::max(0.0f, effIncome - fusionStart * 3.0f) / 90.0f));
-                desiredFusion = std::min(desiredFusion, 10);
+                                std::min(7, int(std::max(0.0f, effIncome - fusionStart * 3.0f) / 80.0f));
+                desiredFusion = std::min(desiredFusion, 12);
             }
         }
         int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nProduction >= 1 &&
@@ -2807,20 +2810,23 @@ public:
         // but avoid the old overbuild of 10+ nanos while still on one lab.
         int desiredNano = 0;
         if (nanoDef >= 0 && nFactory >= 1 && mIncome >= 5.0f) {
-            desiredNano = 2 + std::min(6, nProduction) +
-                          (mIncome >= 20.0f ? 1 : 0) + (mIncome >= 35.0f ? 1 : 0) +
-                          (mIncome >= 55.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
-                          (mIncome >= 110.0f ? 1 : 0) + (mIncome >= 150.0f ? 1 : 0) +
-                          (mIncome >= 200.0f ? 1 : 0) + (mIncome >= 270.0f ? 1 : 0) +
-                          (mIncome >= 350.0f ? 1 : 0) + (mIncome >= 450.0f ? 1 : 0) +
-                          (mIncome >= 600.0f ? 1 : 0) +
-                          std::min(16, int(std::max(0.0f, mIncome) / 50.0f));
+            // Opponent logs run 20-45 construction turrets by 10-14 min.
+            desiredNano = 4 + std::min(10, nProduction * 2) +
+                          (mIncome >= 18.0f ? 1 : 0) + (mIncome >= 30.0f ? 1 : 0) +
+                          (mIncome >= 45.0f ? 1 : 0) + (mIncome >= 65.0f ? 1 : 0) +
+                          (mIncome >= 90.0f ? 1 : 0) + (mIncome >= 120.0f ? 1 : 0) +
+                          (mIncome >= 155.0f ? 1 : 0) + (mIncome >= 195.0f ? 1 : 0) +
+                          (mIncome >= 245.0f ? 1 : 0) + (mIncome >= 305.0f ? 1 : 0) +
+                          (mIncome >= 380.0f ? 1 : 0) + (mIncome >= 470.0f ? 1 : 0) +
+                          (mIncome >= 580.0f ? 1 : 0) +
+                          std::min(20, int(std::max(0.0f, mIncome) / 22.0f));
             if (nAdvFactory >= 1 && mIncome >= 25.0f) desiredNano += 1;
             if (nFusion >= 1) desiredNano += 2;
+            if (nFusion >= 3) desiredNano += 2;
             if (nGant + nLRPC >= 1 && mIncome >= 120.0f) desiredNano += 1;
             if (pendNuke > 0) desiredNano += 1;
             if (nNuke > 0) desiredNano += 2;
-            desiredNano = std::min(desiredNano, 48);
+            desiredNano = std::min(desiredNano, 60);
         }
         int nAdvNano = 0, pendAdvNano = 0;
         if (advNanoDef >= 0) {
@@ -2832,8 +2838,8 @@ public:
                                  ? std::min(16, 1 + int(std::max(0.0f, mIncome - 70.0f) / 55.0f))
                                  : 0;
         int radarTarget = (radarDef >= 0 && nProduction >= 1)
-                              ? std::min(24, 1 + (nFactory >= 2 ? 1 : 0) + nMex / 8 +
-                                                 std::min(12, int(std::max(0.0f, mIncome) / 40.0f)))
+                              ? std::min(28, 2 + (nFactory >= 2 ? 1 : 0) + nMex / 5 +
+                                                 std::min(14, int(std::max(0.0f, mIncome) / 30.0f)))
                               : 0;
         int desiredConverters = allowConverter
                                     ? std::min(60, 3 + nProduction * 2 +
@@ -3669,7 +3675,7 @@ public:
                     }
                 } else if (role == WorkerRole::Power) {
                     int totalPowerNow = nEnergy + pendEnergy;
-                    int capBasic = std::min(36, desiredEnergy + 8);
+                    int capBasic = std::min(44, desiredEnergy + 14);
                     int advHave = nAdvEnergy + pendAdvEnergy;
                     int fusHave = nFusion + pendFusion;
                     if (totalPowerNow < 2 && solarDef >= 0) {
@@ -3677,35 +3683,38 @@ public:
                         if (!assigned && windDef >= 0 && windDef != solarDef)
                             assigned = tryEnergy(b, windDef);
                         if (assigned) pendEnergy++;
-                    } else if (totalPowerNow < capBasic &&
-                               (energyLow || powerDeficit || totalPowerNow < 6)) {
+                    } else if (totalPowerNow < 6) {
                         assigned = tryEnergy(b);
                         if (!assigned && solarDef >= 0 && solarDef != energyDef)
                             assigned = tryEnergy(b, solarDef);
                         if (assigned) pendEnergy++;
                     }
-                    // Compact advanced solar / fusion replace endless wind
-                    // sprawl as income grows; large fusion reactors are needed
-                    // before extra T2/T3 investment.
-                    if (!assigned && !energyLow && advHave < desiredAdvEnergy) {
-                        assigned = tryAdvEnergy(b);
-                        if (assigned) pendAdvEnergy++;
-                    }
-                    if (!assigned && !energyLow && advHave >= 1 && fusHave < desiredFusion) {
+                    // Sequence mirrors the opponent logs: a few cheap basics ->
+                    // compact advanced solar -> fusion reactors early -> more
+                    // advanced/basic power as demand grows. Do not refuse
+                    // advanced power just because current use is high.
+                    if (!assigned && fusHave < desiredFusion && advHave >= 2) {
                         assigned = tryFusion(b);
                         if (assigned) pendFusion++;
-                    }
-                    if (!assigned && totalPowerNow < desiredEnergy) {
-                        assigned = tryEnergy(b);
-                        if (assigned) pendEnergy++;
                     }
                     if (!assigned && advHave < desiredAdvEnergy) {
                         assigned = tryAdvEnergy(b);
                         if (assigned) pendAdvEnergy++;
                     }
-                    if (!assigned && advHave >= 1 && fusHave < desiredFusion) {
+                    if (!assigned && fusHave < desiredFusion && advHave >= 1) {
                         assigned = tryFusion(b);
                         if (assigned) pendFusion++;
+                    }
+                    if (!assigned && totalPowerNow < desiredEnergy) {
+                        assigned = tryEnergy(b);
+                        if (!assigned && solarDef >= 0 && solarDef != energyDef)
+                            assigned = tryEnergy(b, solarDef);
+                        if (assigned) pendEnergy++;
+                    }
+                    if (!assigned && totalPowerNow < capBasic &&
+                        (energyLow || powerDeficit || totalPowerNow < desiredEnergy + 4)) {
+                        assigned = tryEnergy(b);
+                        if (assigned) pendEnergy++;
                     }
                 } else if (role == WorkerRole::Converter) {
                     if ((nConverter + pendConverter) < desiredConverters && allowConverter) {
@@ -3826,7 +3835,7 @@ public:
                 // fixed chain let one permanently-unmet target (e.g. nanos,
                 // AA or energy) consume every builder and starve radar,
                 // converters, strategic buildings and Moho upgrades.
-                static const int supportSlots[8] = {0, 1, 2, 4, 3, 5, 0, 4};
+                static const int supportSlots[8] = {0, 1, 2, 1, 4, 3, 5, 4};
                 int startSlot = supportRotation++ % 8;
                 for (int k = 0; k < 8; ++k) {
                     int phase = supportSlots[(startSlot + k) % 8];
