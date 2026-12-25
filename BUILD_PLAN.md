@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.40
+Version: 0.1.42
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.40.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.42.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.40.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.40.zip
+   /home/oskars/opencode/korgai-v0.1.42.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -274,4 +274,12 @@ Package: `/home/oskars/opencode/korgai-v0.1.40.zip`
   detection, 30 s failed-mex retry instead of 10 min, constructor-filled factory queues +
   faster builder target ramp, second factory gated on 4 power/4 mexes/converter/nano/2 defs/
   income>=24, power top-up before optional work; 29th neutral-ally-mex mock scenario.
+- v0.1.41: nano towers now placed around base core centroid and scored by build-range coverage
+  of factories, power, converters, extractors and strategic buildings; role mix moved to
+  6 extractor / 4 power / 4 converter / 2 support; air scenario asserts factory + economy
+  nano coverage.
+- v0.1.42: construction resource cushion (55% bank + 10s income committed-cost cap, first
+  project always allowed), energy-pressure deferral for >200-energy buildings when stored
+  energy <8% and not net-positive; active-site helpers bypass budget; 30th budget-cushion
+  mock scenario.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

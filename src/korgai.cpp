@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.40";
+static constexpr const char* KORGAI_VERSION = "0.1.42";
 
 enum class UnitRole {
     Other,
@@ -263,6 +263,7 @@ public:
     int raidCount = 0;
     int lastChatFrame = -10000;
     int lastEnergyFailFrame = -100000;
+    bool openingComplete = false;
     int issuedLogs = 0;
     int nukeMassSinceFrame = -1;
 
@@ -2431,8 +2432,55 @@ public:
                                         COMMAND_UNIT_MOVE, &cmd) == 0;
     }
 
-    bool issueBuild(int unitId, int defId, float x, float z, bool factoryOrder) {
+    bool issueBuild(int unitId, int defId, float x, float z, bool factoryOrder,
+                    bool ignoreBudget = false) {
         if (!cb->Engine_handleCommand || unitId < 0 || defId < 0) return false;
+        // After the opening, keep a working resource cushion for factories
+        // and ongoing construction. Do not let idle builders start many
+        // expensive projects at once and drain the bank dry.
+        if (!factoryOrder && !ignoreBudget && openingComplete &&
+            cb->Economy_getCurrent && cb->Economy_getStorage && cb->Economy_getIncome) {
+            auto dit = defs.find(defId);
+            if (dit != defs.end()) {
+                const DefInfo& dd = dit->second;
+                if (dd.costMetal > 110.0f && metalId >= 0) {
+                    float mCur = cb->Economy_getCurrent(aiId, metalId);
+                    float mInc = cb->Economy_getIncome(aiId, metalId);
+                    float committed = 0.0f;
+                    for (const UnitInfo& u : ownUnits) {
+                        if (!u.beingBuilt || u.isMobileBuilder) continue;
+                        auto ud = defs.find(u.def);
+                        if (ud == defs.end()) continue;
+                        float prog = 0.0f;
+                        if (cb->Unit_getBuildProgress)
+                            prog = std::clamp(cb->Unit_getBuildProgress(aiId, u.id), 0.0f, 1.0f);
+                        committed += ud->second.costMetal * (1.0f - prog);
+                    }
+                    for (const Pending& p : pending) {
+                        if (p.kind == 30) continue; // assist task, structure already counted
+                        auto pd = defs.find(p.defId);
+                        if (pd != defs.end()) committed += pd->second.costMetal;
+                    }
+                    // Spend at most ~55% of the current bank and ~8 seconds of
+                    // income on new construction; the remainder keeps factory
+                    // queues and already-started projects moving.
+                    float budget = std::max(60.0f, mCur * 0.55f + std::max(0.0f, mInc) * 10.0f);
+                    // Always allow the first started project even when its
+                    // full cost exceeds a short income horizon; otherwise hold
+                    // additional projects until active commitments drain.
+                    if (committed > 1.0f && committed + dd.costMetal > budget) return false;
+                }
+                if (dd.costEnergy > 200.0f && energyId >= 0 &&
+                    cb->Economy_getUsage) {
+                    float eCur = cb->Economy_getCurrent(aiId, energyId);
+                    float eStore = cb->Economy_getStorage(aiId, energyId);
+                    float eInc = cb->Economy_getIncome(aiId, energyId);
+                    float eUse = cb->Economy_getUsage(aiId, energyId);
+                    float eFloor = std::max(100.0f, eStore * 0.08f);
+                    if (eCur < eFloor && eInc <= eUse + 5.0f) return false;
+                }
+            }
+        }
         // Never send the commander to distant/hill sites; constructors handle
         // far expansion. Keep the commander working on low ground near home.
         if (!factoryOrder && isCommanderUnit(unitId)) {
@@ -2654,11 +2702,14 @@ public:
     }
 
     void ensureWorkerRoles() {
+        // More workers on resource buildings (extractors/power/converters)
+        // and fewer permanently parked on support tasks; every role still
+        // falls back to support/defence/tech when its primary work is done.
         static const WorkerRole pattern[16] = {
-            WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter, WorkerRole::Support,
-            WorkerRole::Extractor, WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter,
-            WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter,
-            WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Support, WorkerRole::Support
+            WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter, WorkerRole::Extractor,
+            WorkerRole::Power, WorkerRole::Converter, WorkerRole::Support, WorkerRole::Extractor,
+            WorkerRole::Power, WorkerRole::Converter, WorkerRole::Extractor, WorkerRole::Support,
+            WorkerRole::Power, WorkerRole::Converter, WorkerRole::Extractor, WorkerRole::Extractor
         };
         std::vector<const UnitInfo*> fresh;
         for (const UnitInfo& u : ownUnits) {
@@ -3465,92 +3516,145 @@ public:
                 pending.push_back({towerDef, x, z, frame, -1, 6, builder.id});
                 return true;
             };
-            // Prefer growing an existing cluster: place a new tower near an
-            // existing (or pending) tower that still has fewer than four
-            // neighbours within 280 elmos. This keeps four towers close enough
-            // to assist the same build site.
-            struct Anchor { float x; float z; int neighbours; int priority; };
-            std::vector<Anchor> nanoAnchors;
-            auto countNanitesNear = [&](float x, float z) {
-                int c = 0;
-                for (const UnitInfo& u : ownUnits) {
-                    if ((u.def == nanoDef || u.def == advNanoDef) && !u.beingBuilt && dist2D(u.x, u.z, x, z) < 280.0f) c++;
-                }
-                for (const Pending& p : pending) {
-                    if (p.kind == 6 && dist2D(p.x, p.z, x, z) < 280.0f) c++;
-                }
-                return c;
-            };
+            float coverR = 390.0f;
+            if (auto tdit = defs.find(towerDef); tdit != defs.end() && tdit->second.buildDistance > 1.0f)
+                coverR = std::min(420.0f, tdit->second.buildDistance * 0.95f);
+
+            // Build-power towers should sit in the middle of the base so their
+            // build range covers both the factory and the resource/economy
+            // buildings. Compute the weighted centroid of factories, power,
+            // converters and nearby extractors, then score candidate spots by
+            // how much key infrastructure they cover. Existing nano clusters
+            // still pull up to four towers per cluster for mutual assistance.
+            float coreX = home[0], coreZ = home[2], coreW = 0.0f;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt || u.isMobileBuilder) continue;
+                if (u.def == nanoDef || u.def == advNanoDef) continue;
+                bool fac = u.isFactory;
+                bool econ = u.isEnergy || u.isExtractor ||
+                            (converterDef >= 0 && u.def == converterDef) ||
+                            (advConverterDef >= 0 && u.def == advConverterDef) ||
+                            (advEnergyDef >= 0 && u.def == advEnergyDef) ||
+                            (fusionDef >= 0 && u.def == fusionDef);
+                if (!fac && !econ) continue;
+                if (dist2D(u.x, u.z, home[0], home[2]) > 1800.0f) continue;
+                float w = fac ? 4.0f : 1.5f;
+                coreX += u.x * w; coreZ += u.z * w; coreW += w;
+            }
+            if (coreW > 0.0f) { coreX /= coreW; coreZ /= coreW; }
+
+            struct Anchor { float x; float z; int priority; };
+            std::vector<Anchor> anchors;
+            anchors.push_back({coreX, coreZ, 0});
+            // Existing unfinished/complete towers as cluster anchors.
             for (const UnitInfo& u : ownUnits) {
                 if ((u.def != nanoDef && u.def != advNanoDef) || u.beingBuilt) continue;
-                nanoAnchors.push_back({u.x, u.z, countNanitesNear(u.x, u.z), 0});
+                int nb = 0;
+                for (const UnitInfo& v : ownUnits)
+                    if ((v.def == nanoDef || v.def == advNanoDef) && !v.beingBuilt &&
+                        v.id != u.id && dist2D(v.x, v.z, u.x, u.z) < 280.0f) nb++;
+                for (const Pending& q : pending)
+                    if (q.kind == 6 && dist2D(q.x, q.z, u.x, u.z) < 280.0f) nb++;
+                if (nb < 4) anchors.push_back({u.x, u.z, 1});
             }
-            for (const Pending& p : pending) {
-                if (p.kind != 6) continue;
-                nanoAnchors.push_back({p.x, p.z, countNanitesNear(p.x, p.z), 0});
+            for (const Pending& q : pending) {
+                if (q.kind != 6) continue;
+                int nb = 0;
+                for (const Pending& r : pending)
+                    if (r.kind == 6 && dist2D(r.x, r.z, q.x, q.z) < 280.0f) nb++;
+                if (nb < 4) anchors.push_back({q.x, q.z, 1});
             }
-            std::sort(nanoAnchors.begin(), nanoAnchors.end(), [&](const Anchor& a, const Anchor& b) {
-                if ((a.neighbours < 4) != (b.neighbours < 4)) return a.neighbours < 4;
-                if (a.neighbours != b.neighbours) return a.neighbours > b.neighbours;
-                return dist2D(a.x, a.z, home[0], home[2]) <
-                       dist2D(b.x, b.z, home[0], home[2]);
-            });
-            for (const Anchor& a : nanoAnchors) {
-                if (a.neighbours >= 4) continue;
-                float x = 0, z = 0;
-                for (float startR : {100.0f, 170.0f, 240.0f}) {
-                    if (findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z, startR, 300.0f)) {
-                        if (addNano(x, z)) return true;
-                    }
-                }
-            }
-            // Otherwise start a cluster next to a high-value strategic building
-            // under construction/existing, then the nearest factory. Stay
-            // within the nano tower's build range so it can assist immediately.
-            std::vector<Anchor> anchors;
-            auto addAnchor = [&](const UnitInfo& u, int priority) {
-                anchors.push_back({u.x, u.z, 0, priority});
-            };
+            // Key buildings: factories first, then power/converters/energy.
             for (const UnitInfo& u : ownUnits) {
-                if (u.def == nukeDef && nukeDef >= 0) addAnchor(u, 0);
-                else if (u.def == antinukeDef && antinukeDef >= 0) addAnchor(u, 0);
-                else if (u.def == gantDef && gantDef >= 0) addAnchor(u, 1);
-                else if (u.def == lrpcDef && lrpcDef >= 0) addAnchor(u, 1);
-                else if (u.def == advFactoryDef && advFactoryDef >= 0) addAnchor(u, 1);
-                else if (u.def == fusionDef && fusionDef >= 0) addAnchor(u, 2);
-                else if (u.isFactory) addAnchor(u, 2);
-                else if (u.def == advEnergyDef && advEnergyDef >= 0) addAnchor(u, 3);
-                else if (!u.isMobileBuilder && !u.isExtractor && u.def != nanoDef &&
-                         u.def != advNanoDef)
-                    addAnchor(u, 4);
+                if (u.beingBuilt || u.isMobileBuilder) continue;
+                if (u.def == nanoDef || u.def == advNanoDef) continue;
+                int pr = 4;
+                if ((nukeDef >= 0 && u.def == nukeDef) ||
+                    (antinukeDef >= 0 && u.def == antinukeDef) ||
+                    (gantDef >= 0 && u.def == gantDef) ||
+                    (lrpcDef >= 0 && u.def == lrpcDef)) pr = 2;
+                else if (u.isFactory) pr = 2;
+                else if ((fusionDef >= 0 && u.def == fusionDef) ||
+                         (advEnergyDef >= 0 && u.def == advEnergyDef) ||
+                         (converterDef >= 0 && u.def == converterDef) ||
+                         (advConverterDef >= 0 && u.def == advConverterDef) ||
+                         u.isEnergy) pr = 3;
+                else if (u.isExtractor) pr = 4;
+                anchors.push_back({u.x, u.z, pr});
             }
-            for (const Pending& p : pending) {
-                if (p.kind == 18 || p.kind == 17) anchors.push_back({p.x, p.z, 0, 0}); // nuke / anti-nuke
-                else if (p.kind == 5) anchors.push_back({p.x, p.z, 0, 1}); // T2 factory
-                else if (p.kind == 8) anchors.push_back({p.x, p.z, 0, 1}); // gantry
-                else if (p.kind == 19) anchors.push_back({p.x, p.z, 0, 1}); // LRPC
-                else if (p.kind == 13) anchors.push_back({p.x, p.z, 0, 1}); // fusion
-                else if (p.kind == 2) anchors.push_back({p.x, p.z, 0, 2}); // T1 factory
+            for (const Pending& q : pending) {
+                int pr = 4;
+                if (q.kind == 17 || q.kind == 18 || q.kind == 8 || q.kind == 19) pr = 2;
+                else if (q.kind == 2 || q.kind == 5) pr = 2;
+                else if (q.kind == 1 || q.kind == 13 || q.kind == 14) pr = 3;
+                else if (q.kind != 6 && q.kind != 3 && q.kind != 7) continue;
+                anchors.push_back({q.x, q.z, pr});
             }
             std::sort(anchors.begin(), anchors.end(), [&](const Anchor& a, const Anchor& b) {
                 if (a.priority != b.priority) return a.priority < b.priority;
-                return dist2D(a.x, a.z, home[0], home[2]) <
-                       dist2D(b.x, b.z, home[0], home[2]);
+                return dist2D(a.x, a.z, coreX, coreZ) < dist2D(b.x, b.z, coreX, coreZ);
             });
+
+            auto scoreSpot = [&](float x, float z) -> float {
+                float score = 0.0f;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt || u.isMobileBuilder || u.def == nanoDef || u.def == advNanoDef) continue;
+                    float d = dist2D(x, z, u.x, u.z);
+                    if (d > coverR) continue;
+                    if (u.isFactory) score += 12.0f;
+                    else if (u.isExtractor) score += 1.5f;
+                    else if ((converterDef >= 0 && u.def == converterDef) ||
+                             (advConverterDef >= 0 && u.def == advConverterDef) ||
+                             (advEnergyDef >= 0 && u.def == advEnergyDef) ||
+                             (fusionDef >= 0 && u.def == fusionDef) ||
+                             (nukeDef >= 0 && u.def == nukeDef) ||
+                             (antinukeDef >= 0 && u.def == antinukeDef) ||
+                             (gantDef >= 0 && u.def == gantDef) ||
+                             (lrpcDef >= 0 && u.def == lrpcDef)) score += 4.0f;
+                    else if (u.isEnergy) score += 2.0f;
+                }
+                for (const Pending& q : pending) {
+                    if (q.kind == 6) continue;
+                    if (dist2D(x, z, q.x, q.z) > coverR) continue;
+                    if (q.kind == 2 || q.kind == 5 || q.kind == 8 || q.kind == 13 ||
+                        q.kind == 17 || q.kind == 18 || q.kind == 19) score += 6.0f;
+                    else if (q.kind == 1 || q.kind == 14 || q.kind == 0) score += 2.0f;
+                }
+                int nb = 0;
+                for (const UnitInfo& u : ownUnits)
+                    if ((u.def == nanoDef || u.def == advNanoDef) && !u.beingBuilt &&
+                        dist2D(x, z, u.x, u.z) < 280.0f) nb++;
+                for (const Pending& q : pending)
+                    if (q.kind == 6 && dist2D(x, z, q.x, q.z) < 280.0f) nb++;
+                if (nb >= 1 && nb < 4) score += 5.0f;
+                else if (nb >= 4) score -= 7.0f;
+                score -= dist2D(x, z, coreX, coreZ) * 0.004f;
+                return score;
+            };
+
+            float bestX = 0.0f, bestZ = 0.0f, bestScore = -1e30f;
+            bool found = false;
+            int considered = 0;
             for (const Anchor& a : anchors) {
-                float x = 0, z = 0;
-                for (float startR : {110.0f, 180.0f, 260.0f}) {
-                    if (findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z, startR, 390.0f)) {
-                        if (addNano(x, z)) return true;
+                if (considered++ >= 28) break;
+                for (float startR : {100.0f, 170.0f, 240.0f}) {
+                    float x = 0.0f, z = 0.0f;
+                    if (!findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z,
+                                             startR, 390.0f))
+                        continue;
+                    float sc = scoreSpot(x, z);
+                    if (!found || sc > bestScore) {
+                        found = true; bestScore = sc; bestX = x; bestZ = z;
                     }
                 }
             }
+            if (found) return addNano(bestX, bestZ);
             // Last resort: spread extra build-power towers around the base.
             {
                 float x = 0, z = 0;
                 if (findBuildSpotAround(home[0], home[2], towerDef, towerClear, x, z,
                                         180.0f, 1700.0f)) {
-                    if (addNano(x, z)) return true;
+                    return addNano(x, z);
                 }
             }
             return false;
@@ -3655,6 +3759,7 @@ public:
                              (nDefense + pendDef + nAA + pendAA) >= 4) &&
                             nMex >= 6) ||
                            frame >= 4 * 60 * 30;
+        openingComplete = openingDone;
         ensureWorkerRoles();
 
         auto tryHelpUnfinished = [&](const UnitInfo& builder) -> bool {
@@ -3692,7 +3797,7 @@ public:
                 int maxWorkers = dit->second.costMetal >= 3000.0f ? 3
                                : (dit->second.costMetal >= 1000.0f ? 2 : 1);
                 if (workers >= maxWorkers) continue;
-                if (!issueBuild(builder.id, site.defId, site.x, site.z, false)) continue;
+                if (!issueBuild(builder.id, site.defId, site.x, site.z, false, true)) continue;
                 pending.push_back({site.defId, site.x, site.z, frame, -1, 30, builder.id});
                 return true;
             }
