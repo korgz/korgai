@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.33
+Version: 0.1.34
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.33.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.34.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.33.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.33.zip
+   /home/oskars/opencode/korgai-v0.1.34.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -248,4 +248,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.33.zip`
   (stop, blacklist site, move home); slope/footprint rejection; 24th mock hill scenario; advanced
   T2 land constructors preferentially Support/Extractor so strategic buildings/Moho run; LRPC
   placement fallback widened.
+- v0.1.34: fixed commander stuck-recall false positives while building; active build commands,
+  nearby unfinished/damaged structures and positive commands are never interrupted; 25th mock
+  scenario tests long commander construction completes with zero recalls.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
