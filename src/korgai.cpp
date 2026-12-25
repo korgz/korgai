@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.37";
+static constexpr const char* KORGAI_VERSION = "0.1.38";
 
 enum class UnitRole {
     Other,
@@ -4261,25 +4261,46 @@ public:
             if (e.role == UnitRole::Artillery) enemyArtillery++;
         }
 
-        // Desired constructor counts scale with income/factories. Previously
-        // the status counter included free assist drones/respawn turrets and
-        // inflated this number, so factories never produced extra T2
-        // constructors even in huge-income games.
-        int t1CtorTarget = std::clamp(2 + (mIncome >= 12.0f ? 1 : 0) +
-                                           (mIncome >= 20.0f ? 1 : 0) +
-                                           (mIncome >= 30.0f ? 1 : 0) +
-                                           (mIncome >= 45.0f ? 1 : 0) +
-                                           (mIncome >= 65.0f ? 1 : 0) +
-                                           (mIncome >= 95.0f ? 1 : 0) +
-                                           (mIncome >= 140.0f ? 1 : 0) +
-                                           (mIncome >= 200.0f ? 1 : 0) +
-                                           (mIncome >= 280.0f ? 1 : 0), 2, 12);
-        int t2CtorTarget = std::clamp(1 + (mIncome >= 25.0f ? 1 : 0) +
-                                           (mIncome >= 55.0f ? 1 : 0) +
-                                           (mIncome >= 100.0f ? 1 : 0) +
-                                           (mIncome >= 170.0f ? 1 : 0) +
-                                           (mIncome >= 260.0f ? 1 : 0) +
-                                           (mIncome >= 380.0f ? 1 : 0), 1, 7);
+        // Constructor swarm scaling, modelled on the observed opponent
+        // economy: continuous cheap builder production from every factory is
+        // the primary multiplier for expansion, nanite build power, power,
+        // reclaim and late-game projects. The old per-type caps (12 T1 land /
+        // 7 T2 land / 1 air / 1 resurrect) plateaued around ~20 workers while
+        // the opponent fielded 60-66 live constructors by minute 17.
+        int totalBuilders = 0;
+        for (const UnitInfo& x : ownUnits) {
+            if (x.beingBuilt) continue;
+            if (isConstructionUnit(x)) {
+                totalBuilders++;
+                continue;
+            }
+            if (x.isMobileBuilder) {
+                std::string ln = lower(defName(x.def));
+                if (contains(ln, "com") && !contains(ln, "effigy")) totalBuilders++;
+            }
+        }
+        // Count constructors already queued/in production in factories.
+        if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
+            for (const UnitInfo& f : ownUnits) {
+                if (!f.isFactory || f.beingBuilt) continue;
+                int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, f.id));
+                for (int ci = 0; ci < ncmd; ++ci) {
+                    int cid = cb->Unit_CurrentCommand_getId(aiId, f.id, ci);
+                    if (cid < 0 && isRealConstructorDef(-cid)) totalBuilders++;
+                }
+            }
+        }
+        // Target curve: early 2-4 workers, ~16 at 5 min, ~27 at 7 min,
+        // ~52 at 12 min, ~72 at 17 min at opponent-level income.
+        int totalBuilderTarget = std::clamp(
+            2 + int(std::max(0.0f, mIncome) / 7.0f) + int(frame / 1800), 2, 72);
+        int projectedBuilders = totalBuilders;
+        // Per-type caps only prevent every factory from making the same
+        // constructor; the global target above is the real limit.
+        int t1CtorTarget = 24;
+        int t2CtorTarget = 20;
+        int airCtorTarget = 32;
+        int advAirCtorTarget = 16;
         std::unordered_map<int, int> ctorHave;
         auto haveBuilder = [&](int defId) -> int {
             auto it = ctorHave.find(defId);
@@ -4299,6 +4320,8 @@ public:
             for (const UnitInfo& x : ownUnits) if (x.def == resurrectDef) rezHave++;
             rezHave += countFactoriesProducingDef(resurrectDef);
         }
+        int rezTarget = std::clamp(
+            1 + int(std::max(0.0f, mIncome) / 90.0f), 1, 5);
         bool rezPlanned = false;
 
         for (const UnitInfo& u : ownUnits) {
@@ -4318,27 +4341,29 @@ public:
 
             int toBuild = -1;
             if (facCtor >= 0 && u.commands < maxQueue && !isProducingDef(u.id, facCtor)) {
-                int target = 2;
+                int target = 24;
                 if (u.def == advFactoryDef) target = t2CtorTarget;
-                else if (u.def == navalFactoryDef) target = 1;
-                else if (u.def == hoverFactoryDef) target = 2;
-                else if (u.def == gantDef) target = 1;
-                else if (u.def == airFactoryDef || u.def == advAirFactoryDef)
-                    target = hasWaterNear ? 2 : 1;
+                else if (u.def == navalFactoryDef) target = 4;
+                else if (u.def == hoverFactoryDef) target = 4;
+                else if (u.def == gantDef) target = 2;
+                else if (u.def == airFactoryDef) target = airCtorTarget;
+                else if (u.def == advAirFactoryDef) target = advAirCtorTarget;
                 else target = t1CtorTarget;
-                if (haveBuilder(facCtor) < target) {
+                int have = haveBuilder(facCtor);
+                if (projectedBuilders < totalBuilderTarget && have < target) {
                     toBuild = facCtor;
-                    ctorHave[facCtor] = haveBuilder(facCtor) + 1;
+                    ctorHave[facCtor] = have + 1;
+                    projectedBuilders++;
                 }
             }
-            if (toBuild < 0 && !rezPlanned && resurrectDef >= 0 && rezHave < 1 &&
+            if (toBuild < 0 && !rezPlanned && resurrectDef >= 0 && rezHave < rezTarget &&
                 u.commands < maxQueue && !isProducingDef(u.id, resurrectDef) &&
                 defs.find(u.def) != defs.end()) {
                 for (int opt : defs.at(u.def).buildOptions) {
                     if (opt == resurrectDef) {
                         toBuild = resurrectDef;
                         rezPlanned = true;
-                        rezHave = 1;
+                        rezHave++;
                         break;
                     }
                 }

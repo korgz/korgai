@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.37**  
+Version: **0.1.38**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.37/` — built AI files
-- `dist/korgai-v0.1.37.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.38/` — built AI files
+- `dist/korgai-v0.1.38.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.37.zip` somewhere.
+2. Extract `dist/korgai-v0.1.38.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.37\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.38\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.37` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.37\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.38` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.38\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.37**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.38**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.37-0.1.37>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.38-0.1.38>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -722,6 +722,18 @@ first factory.
     low-ground build placement checks remain.
   - Added 28th mock scenario: 30-second commander lab build with no movement (old 8 s
     recall would trigger); verifies the single lab finishes with zero recall events.
+
+- v0.1.38 constructor-swarm scaling (old opponent-log analysis):
+  - Old opponent logs fielded 60-66 live constructors by minute 17, with 43-81 total
+    constructor production decisions across land/air factories; KorgAI previously plateaued
+    around ~20 workers due to low per-type caps (12 T1 land / 7 T2 land / 1-2 air / 1 rez).
+  - Constructor targets now follow a global builder target curve:
+    `2 + mIncome/7 + game_minutes`, capped at 72 builders, plus per-type caps
+    (24 T1 land, 20 T2 land, 32 T1 air, 16 T2 air, 4 naval, 4 hover, 2 gantry)
+    so every factory keeps producing cheap builders while below target.
+  - Resurrect/reclaim bot target now scales from 1 to 5 with income.
+  - Air mock scenario now asserts at least 10 T1 land and 10 T2 land constructors
+    under high income (was only >=2), verifying the swarm scaling.
 
 ## Mock test
 
