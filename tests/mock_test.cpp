@@ -161,7 +161,9 @@ Unit* findAnyUnit(int id) {
     auto ait = g.allyUnits.find(id);
     if (ait != g.allyUnits.end()) return &ait->second;
     auto eit = g.enemyUnits.find(id);
-    return eit == g.enemyUnits.end() ? nullptr : &eit->second;
+    if (eit != g.enemyUnits.end()) return &eit->second;
+    auto nit = g.neutralUnits.find(id);
+    return nit == g.neutralUnits.end() ? nullptr : &nit->second;
 }
 
 int fakeUnitGetTeam(int, int id) {
@@ -643,6 +645,15 @@ int fakeGetEnemyUnits(int, int* out, int max) {
     for (auto& kv : g.enemyUnits) if (i < max) out[i++] = kv.first;
     return i;
 }
+int fakeGetNeutralUnits(int, int* out, int max) {
+    int n = 0;
+    for (auto& kv : g.neutralUnits) {
+        if (out && n < max) out[n] = kv.first;
+        n++;
+        if (n >= max && out) break;
+    }
+    return n;
+}
 int fakeGetNeutralUnitsIn(int, float* pos, float radius, bool, int* out, int max) {
     int n = 0, i = 0;
     for (auto& kv : g.neutralUnits) {
@@ -834,6 +845,7 @@ void fillCallback(SSkirmishAICallback& cb) {
     cb.UnitDef_isAbleToResurrect = fakeDefResurrect;
     cb.getEnemyUnitsInRadarAndLos = fakeGetEnemyUnits;
     cb.getFriendlyUnits = fakeGetFriendlyUnits;
+    cb.getNeutralUnits = fakeGetNeutralUnits;
     cb.getNeutralUnitsIn = fakeGetNeutralUnitsIn;
     cb.Unit_getTeam = fakeUnitGetTeam;
     cb.Unit_getDef = fakeUnitGetDef;
@@ -1003,7 +1015,7 @@ void addCortexDefs() {
 void addVehicleDefs() {
     g.defs[51] = {"armvp", 590, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {52, 53, 54}};
     g.defs[51].health = 900.0f;
-    g.defs[52] = {"armcv", 120, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 16, 19, 23, 31, 51, 55}};
+    g.defs[52] = {"armcv", 120, 0, 15.0f, true, true, 0, 0, 0, 0, 0, 0, {2, 3, 4, 7, 12, 16, 19, 23, 24, 31, 51, 55}};
     g.defs[53] = {"armflash", 120, 0, 30.0f, false, true, 0, 0, 0, 0, 180, 0, {}};
     g.defs[54] = {"armstump", 150, 0, 20.0f, false, true, 0, 0, 0, 0, 250, 0, {}};
     g.defs[55] = {"armavp", 2000, 0, 0, true, true, 0, 0, 0, 0, 0, 0, {56, 57}};
@@ -1038,7 +1050,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.39/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.40/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2000,6 +2012,32 @@ int main() {
     std::printf("commander-slowwalk scenario: lab=%d labOrders=%d recalled=%d bad=%d\n",
                 nLab28, labOrders28, int(recalled28), g.badCommands);
     ok = ok && ok28;
+
+    // Scenario 29: an allied AI's hidden under-construction extractor
+    // nanoframe (neutral, first 5%) occupies a metal spot. KorgAI must not
+    // race/order a second extractor on that same spot.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.metalIncome = 35.0f; g.energyIncome = 120.0f;
+    g.spots = {260.0f, 50.0f, 240.0f, 520.0f, 50.0f, 520.0f,
+               900.0f, 50.0f, 600.0f, 1400.0f, 50.0f, 1000.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    // Allied under-construction extractor nanoframe (team 3) on first spot.
+    g.neutralUnits[500] = {500, 29, 260.0f, 50.0f, 240.0f, true, -1, 300.0f, 300.0f, 3};
+    g.blockedMexX = 260.0f; g.blockedMexZ = 240.0f;
+    if (pinit(29, &cb) != 0) { std::printf("init29 failed\n"); return 1; }
+    SInitEvent initEvent29{29, &cb, false};
+    pevent(29, EVENT_INIT, &initEvent29);
+    runFrames(29, 3600);
+    pevent(29, EVENT_RELEASE, &rel);
+    prelease(29);
+    int nMex29 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 2 || kv.second.def == 29) nMex29++;
+    bool ok29 = g.badCommands == 0 && g.mexOrdersAtBlockedSpot == 0 && nMex29 >= 2;
+    std::printf("neutral-ally-mex scenario: mex=%d blockedOrders=%d bad=%d\n",
+                nMex29, g.mexOrdersAtBlockedSpot, g.badCommands);
+    ok = ok && ok29;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

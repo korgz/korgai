@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.39
+Version: 0.1.40
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.39.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.40.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.39.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.39.zip
+   /home/oskars/opencode/korgai-v0.1.40.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -270,4 +270,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.39.zip`
   and stale-version cleanup; aligned opening order with early opponent observations (converter,
   air plant, second nano, first adv solar, early extractor target to 10 by 6 min); opening test
   asserts adv power, 2+ nanos, 3+ early mexes.
+- v0.1.40: fixed v0.1.39 log early-economy regression: neutral allied extractor nanoframe
+  detection, 30 s failed-mex retry instead of 10 min, constructor-filled factory queues +
+  faster builder target ramp, second factory gated on 4 power/4 mexes/converter/nano/2 defs/
+  income>=24, power top-up before optional work; 29th neutral-ally-mex mock scenario.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
