@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.34";
+static constexpr const char* KORGAI_VERSION = "0.1.35";
 
 enum class UnitRole {
     Other,
@@ -2241,7 +2241,9 @@ public:
             float radStep = (pass == 2) ? std::max(24.0f, radiusStep * 0.45f) : radiusStep;
             float arcStepUse = (pass == 2) ? std::max(36.0f, arcStep * 0.45f) : arcStep;
             float passMaxR = (pass == 2) ? std::min(maxR, 1100.0f) : maxR;
-            for (float r = r0; r <= passMaxR; r += radStep) {
+            int steps = std::max(1, int((passMaxR - r0) / radStep) + 1);
+            for (int si = 0; si < steps; ++si) {
+                float r = r0 + float(si) * radStep;
                 int slots = std::max(8, std::min(72, int((2.0f * PI * r) / std::max(16.0f, arcStepUse))));
                 for (int k = 0; k < slots; ++k) {
                     float ang = (2.0f * PI * float(k)) / float(slots) + 0.37f;
@@ -2399,7 +2401,7 @@ public:
         bool farFromBase = dist2D(com->x, com->z, home[0], home[2]) > 1200.0f;
         float buildRange = 140.0f;
         if (auto dit = defs.find(com->def); dit != defs.end() && dit->second.buildDistance > 1.0f)
-            buildRange = dit->second.buildDistance + 50.0f;
+            buildRange = dit->second.buildDistance + 20.0f;
         bool atWorkSite = false;
         // A building/repairing commander does not move, so never classify it as
         // stuck while it is in build range of an unfinished/damaged structure,
@@ -2435,7 +2437,7 @@ public:
         bool buildWalking = (com->commands > 0 && firstCmd < 0 && !atWorkSite);
         if (atWorkSite || com->commands <= 0 || firstCmd >= 0) cmdStuckTicks = 0;
         bool stuckWalking = buildWalking && cmdStuckTicks >= 8;
-        if ((farFromBase && !atWorkSite || stuckWalking) &&
+        if (((farFromBase && !atWorkSite) || stuckWalking) &&
             frame - cmdLastRecallFrame > 120) {
             cmdLastRecallFrame = frame;
             cmdStuckTicks = 0;
@@ -3883,11 +3885,6 @@ public:
                     }
                 }
             }
-            // T2 construction bots prioritize upgrading T1 mexes to Moho.
-            if (!assigned && openingDone && advMexDef >= 0 && nAdvFactory >= 1 &&
-                canBuilderBuild(b.def, advMexDef)) {
-                if (tryMexUpgrade(b)) assigned = true;
-            }
             // T2 is gated inside desiredAdvFactories (6 min + basics + army).
             if (!assigned && (nAdvFactory + pendAdvFactory) < desiredAdvFactories) {
                 assigned = tryAdvFactory(b);
@@ -4258,6 +4255,7 @@ public:
     }
 
     void runFactories(int nFactory, int nConstructors, float mIncome) {
+        (void)nFactory;
         (void)nConstructors;
         int enemyAir = countEnemyAir();
         int enemyAirNear = countEnemyAirNear(home[0], home[2], 3200.0f);
@@ -4314,11 +4312,10 @@ public:
             // Keep larger factories busier: T2/T3 factories queue several units
             // instead of stopping at two, so expensive production never leaves
             // a big factory idle between ticks or after one unit finishes.
-            int maxQueue = 4;
-            if (u.def == factoryDef) maxQueue = 2; // alternate constructor/combat, no burial
-            else if (u.def == advFactoryDef || u.def == gantDef) maxQueue = 6;
-            else if (u.def == airFactoryDef || u.def == advAirFactoryDef ||
-                     u.def == navalFactoryDef || u.def == hoverFactoryDef) maxQueue = 5;
+            // Queue depth 2 keeps one unit active and one queued (continuous
+            // production) without burying constructor orders behind a long
+            // combat backlog on T2/air/naval factories.
+            int maxQueue = 2;
             if (u.commands >= maxQueue) continue;
 
             int facCtor = -1;
@@ -4636,7 +4633,7 @@ public:
                     if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
                     if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) { hitsOuterMex = true; break; }
                 }
-                if (hitsOuterMex) { threat = &e; threatD = dist2D(e.x, e.z, home[0], home[2]); defend = true; break; }
+                if (hitsOuterMex) { threat = &e; defend = true; break; }
             }
         }
 
