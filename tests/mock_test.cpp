@@ -92,6 +92,9 @@ struct World {
     bool islandMode = false;
     bool spawnOwnFrames = false;
     int buildFrames = 90;
+    int teamCount = 1;
+    float allyTeamMetalCurrent = 900.0f, allyTeamEnergyCurrent = 900.0f;
+    int shareOrders = 0;
     float hillX = 0.0f, hillZ = 0.0f, hillR = 0.0f, hillH = 0.0f;
     int hillOrders = 0;
     float pondX = 1200.0f, pondZ = 700.0f, pondR = 150.0f;
@@ -172,6 +175,7 @@ bool isCortexMexModel(const std::string& n) {
 
 int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
     if (topic == COMMAND_SEND_RESOURCES) {
+        g.shareOrders++;
         return 0;
     }
     if (topic == COMMAND_SEND_TEXT_MESSAGE) {
@@ -745,12 +749,24 @@ float fakeEcoIncome(int, int res) { return res == 0 ? g.metalIncome : g.energyIn
 float fakeEcoUsage(int, int res) { return res == 0 ? 0.0f : 10.0f; }
 float fakeEcoStorage(int, int res) { return res == 0 ? 1000.0f : 1000.0f; }
 
+int fakeGame_getTeams(int) { return g.teamCount; }
+int fakeGame_getTeamAllyTeam(int, int) { return 0; }
+float fakeGame_getTeamResourceCurrent(int, int teamId, int res) {
+    if (teamId == g.myTeam) return res == 0 ? 800.0f : 900.0f;
+    return res == 0 ? g.allyTeamMetalCurrent : g.allyTeamEnergyCurrent;
+}
+float fakeGame_getTeamResourceStorage(int, int, int) { return 1000.0f; }
+
 void fillCallback(SSkirmishAICallback& cb) {
     std::memset(&cb, 0, sizeof(cb));
     cb.Engine_handleCommand = fakeEngineHandleCommand;
     cb.SkirmishAI_getTeamId = fakeSkirmishAI_getTeamId;
     cb.Log_log = fakeLog;
     cb.Game_getMyTeam = fakeGame_getMyTeam;
+    cb.Game_getTeams = fakeGame_getTeams;
+    cb.Game_getTeamAllyTeam = fakeGame_getTeamAllyTeam;
+    cb.Game_getTeamResourceCurrent = fakeGame_getTeamResourceCurrent;
+    cb.Game_getTeamResourceStorage = fakeGame_getTeamResourceStorage;
     cb.getResourceByName = fakeGetResourceByName;
     cb.Economy_getCurrent = fakeEcoCurrent;
     cb.Economy_getIncome = fakeEcoIncome;
@@ -984,7 +1000,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.34/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.35/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1807,6 +1823,25 @@ int main() {
                 nLab25, nEnergy25,
                 int(g.logText.find("commander recalled") != std::string::npos), g.badCommands);
     ok = ok && ok25;
+
+    // Scenario 26: overflow resource sharing sends excess metal/energy to a
+    // much poorer allied team once every 30 seconds.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 100.0f;
+    g.teamCount = 2; g.myTeam = 1;
+    g.allyTeamMetalCurrent = 100.0f; g.allyTeamEnergyCurrent = 100.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(26, &cb) != 0) { std::printf("init26 failed\n"); return 1; }
+    SInitEvent initEvent26{26, &cb, false};
+    pevent(26, EVENT_INIT, &initEvent26);
+    runFrames(26, 1800);
+    pevent(26, EVENT_RELEASE, &rel);
+    prelease(26);
+    bool ok26 = g.badCommands == 0 && g.shareOrders >= 1;
+    std::printf("resource-share scenario: shares=%d bad=%d\n", g.shareOrders, g.badCommands);
+    ok = ok && ok26;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

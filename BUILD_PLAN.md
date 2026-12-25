@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.34
+Version: 0.1.35
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.34.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.35.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.34.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.34.zip
+   /home/oskars/opencode/korgai-v0.1.35.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -251,4 +251,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.34.zip`
 - v0.1.34: fixed commander stuck-recall false positives while building; active build commands,
   nearby unfinished/damaged structures and positive commands are never interrupted; 25th mock
   scenario tests long commander construction completes with zero recalls.
+- v0.1.35: code review fixes: all factory queues depth 2 (no constructor burial behind 4-5 combat
+  orders on T2/air/naval), removed global T2 upgrade preemption so T2 Support reaches strategic
+  fusion/anti-nuke/gantry, tighter commander working margin, eliminated float loop counter/dead
+  store/warnings; 26th resource-sharing mock scenario; warnings/clang-tidy/ASan clean.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
