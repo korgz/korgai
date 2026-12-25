@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.44
+Version: 0.1.45
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.44.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.45.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.44.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.44.zip
+   /home/oskars/opencode/korgai-v0.1.45.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -289,4 +289,9 @@ Package: `/home/oskars/opencode/korgai-v0.1.44.zip`
 - v0.1.44: Legion converter discovery fix ("econv" name match; real 4-KorgAI log had conv=-1
   for all three Legion teams); 31st mock scenario `econv-name`; per-tick avg/max CPU
   diagnostic (`KorgAI: perf tick ...`) for the next game log.
+- v0.1.45: terrain-safe factory aprons (flat open land, no hill/water within exit keepout),
+  open-land rally selection + spread unit gathering + terrain-validated threat detour + 12 s
+  stationary combat-unit recovery waypoints; 7-minute T2 plan (4:30 gate, priority over role
+  work, ordered/complete logs); silent yield on allied extractor races; 33rd terrain-factory
+  and 34th stuck-recovery mock scenarios (34 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
