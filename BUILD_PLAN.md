@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.35
+Version: 0.1.36
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.35.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.36.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.35.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.35.zip
+   /home/oskars/opencode/korgai-v0.1.36.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -255,4 +255,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.35.zip`
   orders on T2/air/naval), removed global T2 upgrade preemption so T2 Support reaches strategic
   fusion/anti-nuke/gantry, tighter commander working margin, eliminated float loop counter/dead
   store/warnings; 26th resource-sharing mock scenario; warnings/clang-tidy/ASan clean.
+- v0.1.36: fixed long-build timeout at 2 min/8 min dropping gantry/fusion/nuke/LRPC tasks; timeouts
+  now scale with cost (2/4/10/20 min), footprint-aware nanoframe detection, active site tracking and
+  builder resume/assist up to 3 workers for expensive unfinished structures.
+  27th mock scenario covers long offset gantry build with builder loss and resume.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
