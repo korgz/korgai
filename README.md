@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.27**  
+Version: **0.1.28**  
 Short name: **KorgAI**
 
 ## What it does
@@ -53,9 +53,9 @@ Short name: **KorgAI**
     automatically resurrect wreckage near the base, then fall back to reclaim/repair
   - **Naval branch:** on maps with water, finds a valid deep-water shipyard site and builds a
     shipyard plus ships; naval constructor count is capped
-  - **Lobby options:** `AIOptions.lua` exposes `difficulty` (easy/normal/hard), `aggression`
-    (defensive/normal/aggressive) and `factorytype` (auto/bots/vehicles), read through
-    `SkirmishAI_OptionValues_getValueByKey()` with safe defaults for old clients
+  - **Lobby options:** `AIOptions.lua` exposes `difficulty` (easy/normal/hard, **hard is default**),
+    `aggression` (defensive/normal/aggressive) and `factorytype` (auto/bots/vehicles), read through
+    `SkirmishAI_OptionValues_getValueByKey()`; missing/unknown values fall back to hard
   - **Spacing:** manufacturing buildings reserve a clear exit apron (about 190–240 elmos around
     T1/T2/T3/air/naval factories and gantries); turrets and other structures can no longer block
     factory exits. Energy buildings (solar panels/wind turbines) do the opposite: they are packed
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.27/` — built AI files
-- `dist/korgai-v0.1.27.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.28/` — built AI files
+- `dist/korgai-v0.1.28.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.27.zip` somewhere.
+2. Extract `dist/korgai-v0.1.28.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.27\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.28\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.27` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.27\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.28` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.28\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.27**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.28**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.27-0.1.27>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.28-0.1.28>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -578,6 +578,18 @@ first factory.
     140/300/500/800 income; first constructor target is 1 so the first combat unit arrives early.
   - Mock suite now 21 scenarios, adding an Arm wind-detection regression (`armpw_wings` decoy) and
     an opening regression (basics by 3 min, zero T2 labs before the 6-minute gate).
+
+- v0.1.28 difficulty hard by default and actually stronger:
+  - **Default is now hard** in the engine code (missing option or unknown value also falls back to
+    hard), in `AIOptions.lua` (`def = 'hard'`, menu name "Hard (Default)"), and accepts `hardest`/`3`
+    aliases. No more accidental normal-difficulty games with old clients.
+  - **Difficulty now applies to every scaling decision:** hard uses a 1.30x effective-income
+    estimate (up from 1.15x, normal 1.0, easy 0.80) for expansion targets, factory thresholds,
+    constructor/production targets, support/defense/AA/radar/nano/converter scaling, while still
+    using real resources (no resource cheats). Hard also commits to army pushes with a 15% smaller
+    attack-group threshold; easy gathers 15% larger groups.
+  - Mock scenario 1 now asserts the default logs `difficulty=hard` / `diff=2`; option test still
+    verifies explicit overrides.
 
 ## Mock test
 

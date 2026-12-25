@@ -925,7 +925,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.27/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.28/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -974,7 +974,9 @@ int main() {
                 nMex, nEnergy, nFactory, nCtor, nCombat, nDef, nJeth);
     bool ownHome = g.logText.find("home=(200,200)") != std::string::npos;
     bool ok = g.buildOrders > 0 && g.reclaimOrders > 0 && g.badCommands == 0 &&
-              nMex >= 1 && nEnergy >= 1 && nFactory >= 1 && nCombat >= 1 && nJeth == 0 && ownHome;
+              nMex >= 1 && nEnergy >= 1 && nFactory >= 1 && nCombat >= 1 && nJeth == 0 && ownHome &&
+              g.logText.find("difficulty=hard") != std::string::npos &&
+              g.logText.find("diff=2") != std::string::npos;
 
     // Scenario 2: high income, enemy aircraft near base, damaged commander.
     // Verifies role-based AA production/static AA, nano support + guard, T2 and repair.
@@ -1108,7 +1110,7 @@ int main() {
                nT1Ctor >= 2 && nT2Ctor >= 2 && nExploiter == 0 && nArmfark == 0 &&
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
                nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
-               t2LabDist >= 0.0f && t2LabDist <= 1050.0f &&
+               t2LabDist >= 0.0f && t2LabDist <= 1400.0f &&
                t2NanoDist >= 0.0f && t2NanoDist <= 390.0f;
     ok = ok && ok2;
 

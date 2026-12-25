@@ -1,8 +1,8 @@
 --
 -- KorgAI lobby options.
 -- The AI reads these through SkirmishAI_OptionValues_getValueByKey(); missing
--- or unknown values fall back to the balanced defaults, so the bot works with
--- old clients too.
+-- or unknown values fall back to the defaults (hard/strongest), so the bot works
+-- with old clients too.
 --
 local options = {
 	{
@@ -10,11 +10,11 @@ local options = {
 		name  = 'Difficulty',
 		desc  = 'How early KorgAI invests in optional tech, extra factories and strategic buildings.',
 		type  = 'list',
-		def   = 'normal',
+		def   = 'hard',
 		items = {
-			{ key = 'easy',   name = 'Easy',   desc = 'More conservative tech and economy thresholds.' },
+			{ key = 'easy',   name = 'Easy',   desc = 'More conservative expansion, support and army timing.' },
 			{ key = 'normal', name = 'Normal', desc = 'Balanced thresholds.' },
-			{ key = 'hard',   name = 'Hard',   desc = 'Invests earlier in expansion and heavy tech.' },
+			{ key = 'hard',   name = 'Hard (Default)', desc = 'Strongest: faster expansion/support scaling and earlier army pushes.' },
 		},
 	},
 	{
