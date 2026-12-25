@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.33";
+static constexpr const char* KORGAI_VERSION = "0.1.34";
 
 enum class UnitRole {
     Other,
@@ -2397,24 +2397,46 @@ public:
         else if (moved >= 8.0f) cmdStuckTicks = 0;
 
         bool farFromBase = dist2D(com->x, com->z, home[0], home[2]) > 1200.0f;
-        bool stuckWalking = false;
-        if (cmdStuckTicks >= 8) {
-            // Only treat as stuck if the commander is not in build range of its
-            // pending task (constructing on the spot also means zero movement).
-            bool atBuildSite = false;
-            float buildRange = 140.0f;
-            auto dit = defs.find(com->def);
-            if (dit != defs.end() && dit->second.buildDistance > 1.0f)
-                buildRange = dit->second.buildDistance + 50.0f;
+        float buildRange = 140.0f;
+        if (auto dit = defs.find(com->def); dit != defs.end() && dit->second.buildDistance > 1.0f)
+            buildRange = dit->second.buildDistance + 50.0f;
+        bool atWorkSite = false;
+        // A building/repairing commander does not move, so never classify it as
+        // stuck while it is in build range of an unfinished/damaged structure,
+        // a pending task, or its current negative-id build command target.
+        for (const UnitInfo& o : ownUnits) {
+            if (o.id == com->id) continue;
+            bool unfinished = o.beingBuilt ||
+                (o.maxHealth > 0.0f && o.health < o.maxHealth * 0.97f);
+            if (!unfinished) continue;
+            if (dist2D(com->x, com->z, o.x, o.z) <= buildRange) {
+                atWorkSite = true; break;
+            }
+        }
+        if (!atWorkSite) {
             for (const Pending& p : pending) {
-                if (p.builderId != com->id) continue;
-                if (dist2D(com->x, com->z, p.x, p.z) <= buildRange) {
-                    atBuildSite = true; break;
+                if (p.builderId == com->id && dist2D(com->x, com->z, p.x, p.z) <= buildRange) {
+                    atWorkSite = true; break;
                 }
             }
-            if (!atBuildSite) stuckWalking = true;
         }
-        if ((farFromBase || stuckWalking) && frame - cmdLastRecallFrame > 120) {
+        int firstCmd = 0;
+        if (com->commands > 0 && cb->Unit_CurrentCommand_getId) {
+            firstCmd = cb->Unit_CurrentCommand_getId(aiId, com->id, 0);
+            if (!atWorkSite && firstCmd < 0 && cb->Unit_CurrentCommand_getParams) {
+                float params[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                int np = cb->Unit_CurrentCommand_getParams(aiId, com->id, 0, params, 8);
+                if (np >= 3 && dist2D(com->x, com->z, params[0], params[2]) <= buildRange)
+                    atWorkSite = true;
+            }
+        }
+        // Positive command ids (guard/repair/move/etc.) are not walking-to-build
+        // tasks; don't interrupt them with the stuck-walking recall.
+        bool buildWalking = (com->commands > 0 && firstCmd < 0 && !atWorkSite);
+        if (atWorkSite || com->commands <= 0 || firstCmd >= 0) cmdStuckTicks = 0;
+        bool stuckWalking = buildWalking && cmdStuckTicks >= 8;
+        if ((farFromBase && !atWorkSite || stuckWalking) &&
+            frame - cmdLastRecallFrame > 120) {
             cmdLastRecallFrame = frame;
             cmdStuckTicks = 0;
             log(farFromBase ? "commander recalled: too far from base"

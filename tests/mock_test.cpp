@@ -90,6 +90,8 @@ struct World {
     int ordersNearHuman = 0;
     bool pondOnly = false;
     bool islandMode = false;
+    bool spawnOwnFrames = false;
+    int buildFrames = 90;
     float hillX = 0.0f, hillZ = 0.0f, hillR = 0.0f, hillH = 0.0f;
     int hillOrders = 0;
     float pondX = 1200.0f, pondZ = 700.0f, pondR = 150.0f;
@@ -262,9 +264,23 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             if (std::fmod(x, 16.0f) != 0.0f || std::fmod(z, 16.0f) != 0.0f) g.unsnappedOrders++;
         }
         if (!factory) {
-            Order o{c->unitId, c->toBuildUnitDefId, x, z, false, g.frame + 90};
+            Order o{c->unitId, c->toBuildUnitDefId, x, z, false, g.frame + g.buildFrames};
             g.orders.push_back(o);
-            uit->second.busyUntil = g.frame + 90;
+            uit->second.busyUntil = g.frame + g.buildFrames;
+            if (g.spawnOwnFrames) {
+                // Position the builder at the work site like a real constructor.
+                uit->second.x = x;
+                uit->second.z = z;
+                Unit nf;
+                nf.id = g.nextUnitId++;
+                nf.def = c->toBuildUnitDefId;
+                nf.x = x; nf.z = z;
+                nf.beingBuilt = true;
+                nf.team = 1;
+                nf.maxHealth = g.defs[nf.def].health;
+                nf.health = nf.maxHealth;
+                g.units[nf.id] = nf;
+            }
             if (g.spawnNeutralFrames) {
                 Unit nf;
                 nf.id = g.nextUnitId++;
@@ -382,6 +398,15 @@ void advanceWorld() {
                         std::fabs(nit->second.z - it->z) < 1.0f)
                         nit = g.neutralUnits.erase(nit);
                     else ++nit;
+                }
+            }
+            if (g.spawnOwnFrames) {
+                for (auto uit = g.units.begin(); uit != g.units.end(); ) {
+                    if (uit->second.beingBuilt && uit->second.def == it->def &&
+                        std::fabs(uit->second.x - it->x) < 1.0f &&
+                        std::fabs(uit->second.z - it->z) < 1.0f)
+                        uit = g.units.erase(uit);
+                    else ++uit;
                 }
             }
             Unit nu;
@@ -645,14 +670,30 @@ int fakeUnitCurrentCommandGetId(int, int id, int idx) {
         if (n == idx) return -q.second;
         n++;
     }
+    if (it->second.busyUntil >= 0 && g.frame < it->second.busyUntil) {
+        for (const auto& o : g.orders) {
+            if (o.unit == id && g.frame < o.finishFrame) return -o.def;
+        }
+    }
     return 0;
 }
 int fakeUnitCurrentCommandGetParams(int, int id, int idx, float* params, int maxParams) {
     auto it = g.units.find(id);
-    if (it == g.units.end() || idx != 0 || it->second.guardTarget < 0 || !params || maxParams < 1)
+    if (it == g.units.end() || idx != 0 || !params || maxParams < 1)
         return 0;
-    params[0] = float(it->second.guardTarget);
-    return 1;
+    if (it->second.guardTarget >= 0) {
+        params[0] = float(it->second.guardTarget);
+        return 1;
+    }
+    if (it->second.busyUntil >= 0 && g.frame < it->second.busyUntil) {
+        for (const auto& o : g.orders) {
+            if (o.unit != id || g.frame >= o.finishFrame) continue;
+            if (maxParams < 3) return 0;
+            params[0] = o.x; params[1] = 50.0f; params[2] = o.z;
+            return 3;
+        }
+    }
+    return 0;
 }
 int fakeUnitGetStockpile(int, int id) {
     auto it = g.units.find(id);
@@ -943,7 +984,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.33/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.34/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1737,6 +1778,35 @@ int main() {
     std::printf("hill scenario: hillOrders=%d built=%d lab=%d bad=%d\n",
                 g.hillOrders, nBuild24, nLab24, g.badCommands);
     ok = ok && ok24;
+
+    // Scenario 25: commander building a long structure (20 s) with its
+    // nanoframe already visible (pending task dropped) must not be mistaken
+    // for a stuck walker and interrupted/recalled in a loop.
+    g = World{};
+    setupDefs();
+    g.spawnOwnFrames = true;
+    g.buildFrames = 600;
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 100.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(25, &cb) != 0) { std::printf("init25 failed\n"); return 1; }
+    SInitEvent initEvent25{25, &cb, false};
+    pevent(25, EVENT_INIT, &initEvent25);
+    runFrames(25, 3000);
+    pevent(25, EVENT_RELEASE, &rel);
+    prelease(25);
+    int nLab25 = 0, nEnergy25 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.beingBuilt) continue;
+        if (kv.second.def == 3) nLab25++;
+        if (kv.second.def == 4 || kv.second.def == 58) nEnergy25++;
+    }
+    bool ok25 = g.badCommands == 0 && nLab25 >= 1 && nEnergy25 >= 1 &&
+                g.logText.find("commander recalled") == std::string::npos;
+    std::printf("commander-build scenario: lab=%d energy=%d recalled=%d bad=%d\n",
+                nLab25, nEnergy25,
+                int(g.logText.find("commander recalled") != std::string::npos), g.badCommands);
+    ok = ok && ok25;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
