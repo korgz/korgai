@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.27";
+static constexpr const char* KORGAI_VERSION = "0.1.28";
 
 enum class UnitRole {
     Other,
@@ -168,7 +168,7 @@ public:
     std::unordered_map<int, int> lastNukeLaunchFrame;
     std::unordered_map<int, int> recentFeatureOrders;
     std::unordered_map<int, int> failedSiteReclaimFrame;
-    int difficulty = 1; // 0=easy, 1=normal, 2=hard
+    int difficulty = 2; // 0=easy, 1=normal, 2=hard (default strongest)
     int aggression = 1; // 0=defensive, 1=normal, 2=aggressive
     int factoryChoiceMode = -1; // -1=random, 0=bots, 1=vehicles
     bool preferVehicleFactory = false;
@@ -415,8 +415,9 @@ public:
             if (d) {
                 std::string dv = lower(d);
                 if (dv == "easy" || dv == "0") difficulty = 0;
-                else if (dv == "hard" || dv == "2") difficulty = 2;
-                else difficulty = 1;
+                else if (dv == "hard" || dv == "2" || dv == "hardest" || dv == "3") difficulty = 2;
+                else if (dv == "normal" || dv == "1") difficulty = 1;
+                else difficulty = 2; // unknown/missing values -> strongest default
             }
             const char* a = cb->SkirmishAI_OptionValues_getValueByKey(aiId, "aggression");
             if (a) {
@@ -476,6 +477,13 @@ public:
     bool sameFaction(const DefInfo& d) const {
         if (factionPrefix.empty()) return true;
         return lower(d.name).rfind(factionPrefix, 0) == 0;
+    }
+
+    // Difficulty affects decision thresholds (not resource cheats): hard sees
+    // effective income 30% higher for expansion/factory/support targets and
+    // commits to pushes slightly earlier. Hard is the default.
+    float difficultyIncomeMult() const {
+        return (difficulty == 0) ? 0.80f : ((difficulty == 2) ? 1.30f : 1.0f);
     }
 
     // Compact role table used for production mix and threat response, not
@@ -2558,7 +2566,8 @@ public:
             return defs[ua.def].costMetal > defs[ub.def].costMetal;
         });
 
-        float mIncome = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
+        float mIncomeRaw = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
+        float mIncome = mIncomeRaw * difficultyIncomeMult();
         float eCur = cb->Economy_getCurrent ? cb->Economy_getCurrent(aiId, energyId) : 0.0f;
         float eIncome = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, energyId) : 0.0f;
         float eUsage = cb->Economy_getUsage ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
@@ -2570,10 +2579,7 @@ public:
         int enemyAirNear = countEnemyAirNear(home[0], home[2], 3200.0f);
         int enemyNukes = 0;
         for (const EnemyInfo& e : enemies) if (e.isNuke) enemyNukes++;
-        // Lobby difficulty scales when the AI feels comfortable spending on
-        // optional tech without changing the real economy values.
-        float diffMult = (difficulty == 0) ? 0.82f : (difficulty == 2 ? 1.15f : 1.0f);
-        float effIncome = std::max(0.0f, mIncome) * diffMult;
+        float effIncome = std::max(0.0f, mIncome);
 
         // Derived targets from real income/factory counts so production and
         // economy scale continuously instead of stopping at small fixed caps.
@@ -4221,6 +4227,9 @@ public:
         // This replaces the old behaviour where every unit ran at the enemy
         // alone as soon as it left the factory (a trickle).
         int attackSize = 4 + nFactory * 2 + nMex / 4;
+        // Hard commits to pushes a bit earlier; easy gathers a larger group.
+        if (difficulty == 2) attackSize = std::max(2, (attackSize * 85) / 100);
+        else if (difficulty == 0) attackSize = (attackSize * 115) / 100;
         if (aggression == 0) attackSize = (attackSize * 5) / 4;
         else if (aggression == 2) attackSize = std::max(2, (attackSize * 3) / 4);
         if (defend) {
@@ -4614,7 +4623,7 @@ public:
                            pendingCount(10), pendingCount(11), pendingCount(13),
                            pendingCount(14), pendingCount(15),
                            pendingCount(17), pendingCount(18), pendingCount(19), pendingCount(16));
-        runFactories(nFactoryTotal, nConstructors, mIncome);
+        runFactories(nFactoryTotal, nConstructors, mIncome * difficultyIncomeMult());
         runNanoAssist();
         runStrategic();
         runArmy(nMex, nFactoryTotal, nCombat);

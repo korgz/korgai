@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.27
+Version: 0.1.28
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.27.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.28.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.27.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.27.zip
+   /home/oskars/opencode/korgai-v0.1.28.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -219,4 +219,9 @@ Package: `/home/oskars/opencode/korgai-v0.1.27.zip`
   hardcoded opponent-style opening (lab first -> solar bootstrap -> 4 power -> nano -> mexes ->
   defenses -> converter -> air plant -> radar -> second nano), locked T2 behind 6 minutes + basics +
   army, delayed extra T1 labs to 140+ income, added Arm energy and opening regressions (21 scenarios).
+- v0.1.28: difficulty defaults to hard in code and AIOptions (unknown/missing values also hard,
+  accepts `hardest` alias); hard uses 1.30x effective-income decision scaling across expansion,
+  factories, constructors, support/defense/converter/nano targets and commits to pushes earlier
+  (0.85x attack threshold); easy 0.80x/1.15x, normal 1.0x. No resource cheats. Scenario 1 asserts
+  default difficulty=hard.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
