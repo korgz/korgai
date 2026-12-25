@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.25
+Version: 0.1.26
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.25.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.26.zip`
 
 ## Current build (already in the zip)
 
@@ -43,6 +43,9 @@ Package: `/home/oskars/opencode/korgai-v0.1.25.zip`
 - [x] v0.1.19 build-order comparison: heavy/anti-swarm secondary tower (armbeamer/corhllt) mixed with
       LLT, higher defence scaling (3 + mex/2 + income/25 + danger), nano scaling up to 16,
       advanced-solar scaling up to 7 with reduced late basic-solar target
+- [x] v0.1.26 economy/production scaling: income-scaled T1/T2 labs, air/naval plants, constructors,
+      queues, aggressive mex expansion with BFS land reachability and island hover/naval/air
+      constructors, high wind/converter scaling, delayed fusion/nuke/LRPC/gantry thresholds
 - [x] v0.1.18 one-land-lab policy + T2 built near the single lab; nano base build towers prioritized
       instead of duplicate labs; guaranteed early base laser tower + AA tower (scaling up with base
       and enemy air), base-ring placement, and explicit support rotation so defence/nano/tech never
@@ -118,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.25.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.25.zip
+   /home/oskars/opencode/korgai-v0.1.26.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -206,4 +209,10 @@ Package: `/home/oskars/opencode/korgai-v0.1.25.zip`
   nano-tower build-range site; hover plant/constructor and naval/hover island expansion across
   water; Cortex/Arm/Legion aircraft roles added (fixes Cortex air plants spamming scouts) and
   earlier air plant when enemy aircraft appear.
+- v0.1.26 economy/production scaling pass: fixed land-factory accounting so extra T1/T2/air
+  factories scale with income (60-420+ metal/s), raised constructor/nano/converter/queue scaling,
+  added BFS land-reachability so expansion claims connected land/isthmus spots while hover/naval/
+  air/amphibious builders take islands, scaled wind/converters much higher, delayed fusion/nuke/
+  LRPC/gantry until late income, extended T2 nano-range placement to all nearby towers, and added
+  a 20th mock regression scenario for mex/factory/wind/converter/unit scaling.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

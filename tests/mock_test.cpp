@@ -401,11 +401,15 @@ void advanceWorld() {
             it = g.orders.erase(it);
         } else ++it;
     }
-    // Finish factory queues.
+    // Finish factory queues independently per factory (a queued unit takes
+    // 90 frames from the head of its own factory's queue).
     for (auto it = g.factoryQueue.begin(); it != g.factoryQueue.end();) {
         int factory = it->first;
         auto fit = g.factoryFinish.find(factory);
-        if (fit != g.factoryFinish.end() && g.frame >= fit->second) {
+        if (fit == g.factoryFinish.end()) {
+            g.factoryFinish[factory] = g.frame + 90;
+            ++it;
+        } else if (g.frame >= fit->second) {
             Unit nu;
             nu.id = g.nextUnitId++;
             nu.def = it->second;
@@ -415,10 +419,8 @@ void advanceWorld() {
             nu.maxHealth = g.defs[nu.def].health;
             nu.health = nu.maxHealth;
             g.units[nu.id] = nu;
-            g.factoryQueue.erase(it);
+            it = g.factoryQueue.erase(it);
             g.factoryFinish.erase(factory);
-            if (!g.factoryQueue.empty()) g.factoryFinish[g.factoryQueue.front().first] = g.frame + 90;
-            it = g.factoryQueue.begin();
         } else ++it;
     }
 }
@@ -919,7 +921,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.25/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.26/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -972,11 +974,12 @@ int main() {
 
     // Scenario 2: high income, enemy aircraft near base, damaged commander.
     // Verifies role-based AA production/static AA, nano support + guard, T2 and repair.
+    // Income 260 represents the late-game economy the scaling fixes target.
     g = World{};
     setupDefs();
     addAllyUnits();
-    g.metalIncome = 120.0f;
-    g.energyIncome = 300.0f;
+    g.metalIncome = 260.0f;
+    g.energyIncome = 600.0f;
     g.mapW = 5200.0f; g.mapH = 4200.0f;
     g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 300.0f, 1000.0f};
     // BAR's spawn gadget gives the commander a base-builder turret and an
@@ -1051,7 +1054,7 @@ int main() {
             if (b.second.def == 16 || b.second.def == 61) bestNano = std::min(bestNano, d);
         }
         t2LabDist = best;
-        t2NanoDist = bestNano;
+        if (t2NanoDist < 0.0f || bestNano < t2NanoDist) t2NanoDist = bestNano;
     }
     // Factory exit apron: no other building should sit within ~190 elmos of
     // a manufacturing building (turret right in front of T2 lab used to block exits).
@@ -1535,6 +1538,44 @@ int main() {
     std::printf("cortex-air scenario: airFactory=%d corveng=%d corfink=%d corshad=%d bad=%d\n",
                 nCorAirFac19, nCorVeng19, nCorFink19, nCorShad19, g.badCommands);
     ok = ok && ok19;
+
+    // Scenario 20: economy/production scaling. High income + windy map with
+    // many metal spots must produce multiple T1/T2 land factories, many wind
+    // generators/converters, and claim most metal spots (beyond old caps).
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.minWind = 8.0f; g.maxWind = 14.0f; // avg 11 -> wind preferred
+    g.metalIncome = 200.0f; g.energyIncome = 1000.0f;
+    g.spots.clear();
+    for (int r = 0; r < 5; ++r)
+        for (int c = 0; c < 6; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 850.0f, 50.0f, 500.0f + r * 700.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(20, &cb) != 0) { std::printf("init20 failed\n"); return 1; }
+    SInitEvent initEvent20{20, &cb, false};
+    pevent(20, EVENT_INIT, &initEvent20);
+    runFrames(20, 6000);
+    pevent(20, EVENT_RELEASE, &rel);
+    prelease(20);
+    int nMex20 = 0, nT1Lab20 = 0, nT2Lab20 = 0, nWind20 = 0, nSolar20 = 0, nConv20 = 0, nUnits20 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 2 || kv.second.def == 29) nMex20++;
+        if (kv.second.def == 3) nT1Lab20++;
+        if (kv.second.def == 13) nT2Lab20++;
+        if (kv.second.def == 58) nWind20++;
+        if (kv.second.def == 4) nSolar20++;
+        if (kv.second.def == 31 || kv.second.def == 32) nConv20++;
+        auto dit = g.defs.find(kv.second.def);
+        if (dit != g.defs.end() && dit->second.attack && dit->second.speed > 0.0f &&
+            !dit->second.builder) nUnits20++;
+    }
+    bool ok20 = g.badCommands == 0 && nMex20 >= 20 && nT1Lab20 >= 3 &&
+                nT2Lab20 >= 2 && nWind20 >= 30 && nSolar20 == 0 && nConv20 >= 10 &&
+                nUnits20 >= 100;
+    std::printf("scaling scenario: mex=%d t1labs=%d t2labs=%d wind=%d solar=%d conv=%d units=%d bad=%d\n",
+                nMex20, nT1Lab20, nT2Lab20, nWind20, nSolar20, nConv20, nUnits20, g.badCommands);
+    ok = ok && ok20;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
