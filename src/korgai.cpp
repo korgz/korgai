@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.25";
+static constexpr const char* KORGAI_VERSION = "0.1.26";
 
 enum class UnitRole {
     Other,
@@ -184,6 +184,12 @@ public:
     std::vector<int> metalSpots;       // pairs x,z
     std::vector<int> metalSpotsByHome; // indices into metalSpots
     bool metalSpotsScanned = false;
+    // Coarse land-connectivity grid from home (BFS over terrain height) so
+    // land constructors do not waste trips on island spots while still
+    // using the land bridge/isthmus paths on connected maps.
+    std::vector<unsigned char> landReach;
+    int landCols = 0, landRows = 0;
+    float landStep = 64.0f;
     int metalSpotAttempts = 0;
     std::vector<Pending> pending;
     std::vector<FailedSite> failedSites;
@@ -1376,6 +1382,7 @@ public:
             if (!usedRules && ++metalSpotAttempts >= 30) metalSpotsScanned = true;
             return;
         }
+        if (landReach.empty()) buildLandReach();
         std::sort(tmp.begin(), tmp.end(), [](const TempSpot& a, const TempSpot& b) { return a.d < b.d; });
         for (const TempSpot& t : tmp) {
             metalSpots.push_back(t.x);
@@ -1907,6 +1914,69 @@ public:
         return false;
     }
 
+    void buildLandReach() {
+        landReach.clear();
+        landCols = landRows = 0;
+        if (!cb->Map_getElevationAt || mapW <= 0.0f || mapH <= 0.0f) return;
+        landStep = std::max(64.0f, std::max(mapW, mapH) / 256.0f);
+        landCols = std::max(1, int(mapW / landStep) + 1);
+        landRows = std::max(1, int(mapH / landStep) + 1);
+        landReach.assign(size_t(landCols) * size_t(landRows), 0);
+        auto walkable = [&](int cx, int cz) {
+            if (cx < 0 || cz < 0 || cx >= landCols || cz >= landRows) return false;
+            float x = float(cx) * landStep;
+            float z = float(cz) * landStep;
+            return cb->Map_getElevationAt(aiId, x, z) >= 2.0f;
+        };
+        int sx = std::clamp(int(home[0] / landStep), 0, landCols - 1);
+        int sz = std::clamp(int(home[2] / landStep), 0, landRows - 1);
+        // If the exact home cell is on a steep cliff edge, look for a nearby
+        // walkable cell before giving up.
+        int start = -1;
+        for (int r = 0; r <= 4 && start < 0; ++r) {
+            for (int dz = -r; dz <= r && start < 0; ++dz) {
+                for (int dx = -r; dx <= r; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
+                    int cx = sx + dx, cz = sz + dz;
+                    if (walkable(cx, cz)) { start = cz * landCols + cx; break; }
+                }
+            }
+        }
+        if (start < 0) return;
+        std::vector<int> q;
+        q.push_back(start);
+        landReach[size_t(start)] = 1;
+        const int dxs[4] = {1, -1, 0, 0};
+        const int dzs[4] = {0, 0, 1, -1};
+        for (size_t head = 0; head < q.size(); ++head) {
+            int cur = q[head];
+            int cx = cur % landCols;
+            int cz = cur / landCols;
+            for (int k = 0; k < 4; ++k) {
+                int nx = cx + dxs[k], nz = cz + dzs[k];
+                if (nx < 0 || nz < 0 || nx >= landCols || nz >= landRows) continue;
+                int ni = nz * landCols + nx;
+                if (landReach[size_t(ni)] || !walkable(nx, nz)) continue;
+                landReach[size_t(ni)] = 1;
+                q.push_back(ni);
+            }
+        }
+    }
+
+    bool spotReachableByLand(float x, float z) const {
+        if (landReach.empty()) return true;
+        int cx = std::clamp(int(x / landStep), 0, landCols - 1);
+        int cz = std::clamp(int(z / landStep), 0, landRows - 1);
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                int nx = cx + dx, nz = cz + dz;
+                if (nx < 0 || nz < 0 || nx >= landCols || nz >= landRows) continue;
+                if (landReach[size_t(nz) * size_t(landCols) + size_t(nx)]) return true;
+            }
+        }
+        return false;
+    }
+
     bool pathCrossesWater(float x1, float z1, float x2, float z2) const {
         if (!cb->Map_getElevationAt) return false;
         for (int i = 1; i <= 23; ++i) {
@@ -1946,10 +2016,10 @@ public:
             }
             if (recentFail) continue;
             if (!canBuildAt(mexDef, sx, sz)) continue;
-            bool crossesWater = false;
+            bool reachableByLand = true;
             if (landOnly || preferIsland) {
-                crossesWater = pathCrossesWater(fromX, fromZ, sx, sz);
-                if (landOnly && crossesWater) continue;
+                reachableByLand = spotReachableByLand(sx, sz);
+                if (landOnly && !reachableByLand) continue;
             }
             float threat = threatAt(sx, sz);
             // Commander stays out of heavily remembered enemy concentrations;
@@ -1959,7 +2029,7 @@ public:
             if (threat > 2600.0f) continue;
             float fromD = dist2D(fromX, fromZ, sx, sz);
             float score = fromD + std::min(4000.0f, threat * 1.5f);
-            if (preferIsland && crossesWater) score -= 8000.0f;
+            if (preferIsland && !reachableByLand) score -= 8000.0f;
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -2498,24 +2568,45 @@ public:
         float diffMult = (difficulty == 0) ? 0.82f : (difficulty == 2 ? 1.15f : 1.0f);
         float effIncome = std::max(0.0f, mIncome) * diffMult;
 
-        // Derived targets based on the current economy rather than arbitrary
-        // fixed counts. One factory until income can support a second;
-        // energy and defence scale with factories, metal income and threat.
-        // One land factory is enough: after it, spend on base build towers
-        // (nanos), T2 and defences instead of duplicating T1 labs. Only very
-        // high late-game income adds a second/third land factory.
-        int desiredFactories = 1 + (effIncome >= 150.0f ? 1 : 0) + (effIncome >= 320.0f ? 1 : 0) +
-                               (effIncome >= 600.0f ? 1 : 0);
+        // Derived targets from real income/factory counts so production and
+        // economy scale continuously instead of stopping at small fixed caps.
+        // Actual production buildings and converter mix. Previously nFactory
+        // counted air/naval/T2 factories too, so desiredFactories stopped
+        // scaling land T1 production as soon as the first T2/air plant existed.
+        int nProduction = 0, nBasicConverter = 0, nAdvConverter = 0;
+        for (const UnitInfo& u : ownUnits) {
+            if (isManufacturingDef(u.def)) nProduction++;
+            if (u.def == converterDef) nBasicConverter++;
+            else if (u.def == advConverterDef) nAdvConverter++;
+        }
+        int nCtors = 0;
+        for (const UnitInfo& u : ownUnits)
+            if (isConstructionUnit(u)) nCtors++;
+
+        // Factory targets scale with real metal income. One T1 land lab at
+        // start; add production lines much earlier than before (the opponent
+        // logs show 2-4 production buildings per faction by 10-14 min).
+        int desiredFactories = 1 + (effIncome >= 60.0f ? 1 : 0) +
+                               (effIncome >= 140.0f ? 1 : 0) +
+                               (effIncome >= 260.0f ? 1 : 0) +
+                               (effIncome >= 420.0f ? 1 : 0);
         int desiredAdvFactories = (advFactoryDef >= 0 && nFactory >= 1 && effIncome >= 18.0f)
-                                      ? 1 + (effIncome >= 150.0f ? 1 : 0) + (effIncome >= 320.0f ? 1 : 0)
+                                      ? 1 + (effIncome >= 90.0f ? 1 : 0) +
+                                            (effIncome >= 200.0f ? 1 : 0) +
+                                            (effIncome >= 360.0f ? 1 : 0) +
+                                            (effIncome >= 600.0f ? 1 : 0)
                                       : 0;
-        // Scale energy much faster early: wind turbines are very cheap when
-        // map wind is high, while solar needs more buildings for the same power.
+        // Scale energy with the real load: cheap wind turbines are strongest
+        // on high-wind maps, while converters need many turbines' worth of
+        // energy. Emergency deficit handling still builds power immediately.
         int desiredEnergy = preferWind
-                                ? 4 + nFactory * 2 + std::min(10, int(std::max(0.0f, mIncome) / 8.0f)) +
-                                      (inDanger ? 2 : 0) + nConverter / 2
-                                : 3 + nFactory * 2 + std::min(10, int(std::max(0.0f, mIncome) / 8.0f)) +
-                                      nConverter / 2 + (inDanger ? 2 : 0);
+                                ? 6 + nProduction * 2 + nBasicConverter * 2 + nAdvConverter * 14 +
+                                      nNano / 2 + std::min(20, int(std::max(0.0f, mIncome) / 4.0f)) +
+                                      (inDanger ? 2 : 0)
+                                : 4 + nProduction + nBasicConverter / 2 + nAdvConverter * 3 +
+                                      std::min(12, int(std::max(0.0f, mIncome) / 10.0f)) +
+                                      (inDanger ? 2 : 0);
+        desiredEnergy = std::min(desiredEnergy, preferWind ? 160 : 32);
         int farUnguarded = 0;
         for (const UnitInfo& u : ownUnits) {
             if (!u.isExtractor) continue;
@@ -2527,84 +2618,122 @@ public:
             if (!covered) farUnguarded++;
         }
         int desiredDefense = (nFactory >= 1)
-                                 ? 3 + nMex / 2 + std::min(8, int(std::max(0.0f, mIncome) / 30.0f)) +
+                                 ? 3 + std::min(20, nMex / 2) +
+                                       std::min(8, int(std::max(0.0f, mIncome) / 30.0f)) +
                                        std::min(10, int(std::max(0.0f, mIncome) / 100.0f)) +
                                        (farUnguarded > 0 ? 1 + farUnguarded / 3 : 0) +
                                        (inDanger ? 3 : 0)
                                  : 0;
-        int desiredAdvEnergy = (advEnergyDef >= 0 && effIncome >= 8.0f)
-                                   ? 1 + (effIncome >= 16.0f ? 1 : 0) + (effIncome >= 28.0f ? 1 : 0) +
-                                         (effIncome >= 42.0f ? 1 : 0) + (effIncome >= 60.0f ? 1 : 0) +
-                                         (effIncome >= 85.0f ? 1 : 0) + (effIncome >= 120.0f ? 1 : 0) +
-                                         (effIncome >= 170.0f ? 1 : 0) + (effIncome >= 240.0f ? 1 : 0) +
-                                         (effIncome >= 340.0f ? 1 : 0) +
-                                         std::min(20, int(std::max(0.0f, effIncome) / 40.0f))
-                                   : 0;
-        int desiredGant = (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 && effIncome >= 40.0f)
-                              ? 1 + std::min(7, int(std::max(0.0f, effIncome - 120.0f) / 100.0f))
-                              : 0;
-        float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 16.0f;
+        int desiredAdvEnergy = 0;
+        if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= (preferWind ? 70.0f : 8.0f)) {
+            if (preferWind) {
+                // On windy maps turbines are far cheaper per energy; keep only
+                // a small advanced-solar backbone for storage/variability.
+                desiredAdvEnergy = std::min(10, 1 + int((effIncome - 70.0f) / 80.0f));
+            } else {
+                desiredAdvEnergy = 1 + (effIncome >= 16.0f ? 1 : 0) + (effIncome >= 28.0f ? 1 : 0) +
+                                   (effIncome >= 42.0f ? 1 : 0) + (effIncome >= 60.0f ? 1 : 0) +
+                                   (effIncome >= 85.0f ? 1 : 0) + (effIncome >= 120.0f ? 1 : 0) +
+                                   (effIncome >= 170.0f ? 1 : 0) + (effIncome >= 240.0f ? 1 : 0) +
+                                   (effIncome >= 340.0f ? 1 : 0) +
+                                   std::min(20, int(std::max(0.0f, effIncome) / 40.0f));
+            }
+        }
+        int desiredGant = 0;
+        if (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 &&
+            effIncome >= std::max(90.0f, defs[gantDef].costMetal / 80.0f)) {
+            desiredGant = 1 + (effIncome >= 240.0f ? 1 : 0) +
+                          (effIncome >= 450.0f ? 1 : 0) + (effIncome >= 750.0f ? 1 : 0);
+        }
+        float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = (airFactoryDef >= 0 && nFactory >= 1 && effIncome >= airFactoryIncome)
-                                    ? std::min(4, 1 + int(std::max(0.0f, effIncome - 80.0f) / 120.0f))
+                                    ? std::min(4, 1 + (effIncome >= 130.0f ? 1 : 0) +
+                                                     (effIncome >= 300.0f ? 1 : 0) +
+                                                     (effIncome >= 550.0f ? 1 : 0))
                                     : 0;
-        int desiredAdvAirFactory = (advAirFactoryDef >= 0 && nAirFactory >= 1 && effIncome >= 40.0f)
-                                       ? std::min(3, 1 + int(std::max(0.0f, effIncome - 150.0f) / 150.0f))
+        float advAirIncome = (enemyAir > 0 || enemyAirNear > 0) ? 30.0f : 45.0f;
+        int desiredAdvAirFactory = (advAirFactoryDef >= 0 && nAirFactory >= 1 &&
+                                    effIncome >= advAirIncome)
+                                       ? std::min(4, 1 + (effIncome >= 170.0f ? 1 : 0) +
+                                                        (effIncome >= 340.0f ? 1 : 0) +
+                                                        (effIncome >= 600.0f ? 1 : 0))
                                        : 0;
-        int desiredFusion = (fusionDef >= 0 && nAdvFactory >= 1 && effIncome >= 24.0f)
-                                ? 1 + (effIncome >= 45.0f ? 1 : 0) + (effIncome >= 70.0f ? 1 : 0) +
-                                      (effIncome >= 100.0f ? 1 : 0) + (effIncome >= 150.0f ? 1 : 0) +
-                                      (effIncome >= 220.0f ? 1 : 0) + (effIncome >= 320.0f ? 1 : 0) +
-                                      (effIncome >= 450.0f ? 1 : 0) +
-                                      std::min(8, int(std::max(0.0f, effIncome - 200.0f) / 80.0f))
-                                : 0;
-        int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nFactory >= 1 && effIncome >= 15.0f)
-                                      ? std::min(3, 1 + int(std::max(0.0f, effIncome - 100.0f) / 150.0f))
+        // Fusion is a huge commitment (thousands of metal/energy); on windy
+        // maps cheap turbines scale first. Match opponent first-fusion timing
+        // (roughly 10-15 min and 150-300 metal/s), not minute 3.
+        int desiredFusion = 0;
+        if (fusionDef >= 0 && nAdvFactory >= 1) {
+            float fusionStart = preferWind ? 180.0f : 80.0f;
+            if (effIncome >= fusionStart) {
+                desiredFusion = 1 + (effIncome >= fusionStart * 1.5f ? 1 : 0) +
+                                (effIncome >= fusionStart * 2.2f ? 1 : 0) +
+                                (effIncome >= fusionStart * 3.0f ? 1 : 0) +
+                                (effIncome >= fusionStart * 4.0f ? 1 : 0) +
+                                std::min(6, int(std::max(0.0f, effIncome - fusionStart * 2.0f) / 150.0f));
+            }
+        }
+        int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nProduction >= 1 &&
+                                   effIncome >= 30.0f)
+                                      ? std::min(4, 1 + (effIncome >= 70.0f ? 1 : 0) +
+                                                     (effIncome >= 160.0f ? 1 : 0) +
+                                                     (effIncome >= 320.0f ? 1 : 0))
                                       : 0;
         int desiredHoverFactory = (hoverFactoryDef >= 0 && hoverCtorDef >= 0 && hasWaterNear &&
-                                   nFactory >= 1 && effIncome >= 18.0f) ? 1 : 0;
+                                   nFactory >= 1 && effIncome >= 25.0f) ? 1 : 0;
         int nHoverFactory = 0;
         if (hoverFactoryDef >= 0)
             for (const UnitInfo& u : ownUnits) if (u.def == hoverFactoryDef) nHoverFactory++;
         bool energySurplus = !energyLow && eIncome > eUsage + 1.5f &&
-                             (eStorage <= 0.0f || eCur > eStorage * 0.25f);
+                             (eStorage <= 0.0f || eCur > eStorage * 0.15f);
         bool allowConverter = energySurplus ||
-                              (nConverter < 1 && nFactory >= 1 && mIncome >= 10.0f &&
-                               eCur > eStorage * 0.45f && eIncome * 1.35f > eUsage);
-        int desiredAntinuke = (antinukeDef >= 0 && nAdvFactory >= 1 && effIncome >= 35.0f)
-                                  ? 1 + std::min(4, enemyNukes / 2 + (enemyNukes > 0 ? 1 : 0))
+                              ((nBasicConverter + nAdvConverter) < 4 && nProduction >= 1 &&
+                               mIncome >= 8.0f &&
+                               (eStorage <= 0.0f || eCur > eStorage * 0.15f) &&
+                               eIncome > eUsage * 1.15f + 2.0f);
+        int desiredAntinuke = (antinukeDef >= 0 && nAdvFactory >= 1 && effIncome >= 65.0f)
+                                  ? 1 + std::min(4, enemyNukes / 2 + (enemyNukes > 0 ? 1 : 0)) +
+                                        (effIncome >= 300.0f ? 1 : 0)
                                   : 0;
         int desiredNuke = 0;
         if (nukeDef >= 0 && nAdvFactory >= 1 && energySurplus &&
-            effIncome >= std::max(55.0f, defs[nukeDef].costMetal / 100.0f) &&
+            effIncome >= std::max(180.0f, defs[nukeDef].costMetal / 45.0f) &&
             eIncome > eUsage + 25.0f) {
-            desiredNuke = std::min(20, 1 + int(std::max(0.0f, effIncome - 40.0f) / 40.0f));
+            desiredNuke = std::min(12, 1 + (effIncome >= 320.0f ? 1 : 0) +
+                                        (effIncome >= 520.0f ? 1 : 0) +
+                                        (effIncome >= 800.0f ? 1 : 0) +
+                                        std::min(5, int(std::max(0.0f, effIncome - 500.0f) / 200.0f)));
         }
-        int desiredLRPC = (lrpcDef >= 0 && nAdvFactory >= 1 &&
-                           effIncome >= std::max(35.0f, defs[lrpcDef].costMetal / 100.0f))
-                              ? std::min(8, 1 + int(std::max(0.0f, effIncome - 40.0f) / 60.0f))
-                              : 0;
+        int desiredLRPC = 0;
+        if (lrpcDef >= 0 && nAdvFactory >= 1 &&
+            effIncome >= std::max(110.0f, defs[lrpcDef].costMetal / 80.0f)) {
+            desiredLRPC = std::min(6, 1 + (effIncome >= 220.0f ? 1 : 0) +
+                                        (effIncome >= 360.0f ? 1 : 0) +
+                                        (effIncome >= 550.0f ? 1 : 0) +
+                                        std::min(3, int(std::max(0.0f, effIncome - 400.0f) / 150.0f)));
+        }
         int desiredAA = 0;
         if (nFactory >= 1) {
             // Always keep base AA; scale with base size/late income and enemy air.
-            desiredAA = 1 + nMex / 6 + std::min(6, int(std::max(0.0f, mIncome) / 60.0f));
+            desiredAA = 1 + std::min(12, nMex / 6) +
+                        std::min(8, int(std::max(0.0f, mIncome) / 50.0f));
             if (enemyAirNear > 0 || enemyAir > 0)
-                desiredAA += 1 + std::min(4, (enemyAir + enemyAirNear) / 3);
+                desiredAA += 1 + std::min(6, (enemyAir + enemyAirNear) / 3);
         }
-        // Build-power support towers scale up to a compact cluster of four,
-        // plus up to two more once strategic T2/T3 projects exist. Clustered
-        // towers can all assist the same nearby factory or construction site.
+        // Build-power towers: scale with real production buildings and income
+        // but avoid the old overbuild of 10+ nanos while still on one lab.
         int desiredNano = 0;
         if (nanoDef >= 0 && nFactory >= 1 && mIncome >= 5.0f) {
-            desiredNano = 2 + nFactory + (mIncome >= 10.0f ? 1 : 0) + (mIncome >= 18.0f ? 1 : 0) +
-                          (mIncome >= 30.0f ? 1 : 0) + (mIncome >= 50.0f ? 1 : 0) +
-                          (mIncome >= 80.0f ? 1 : 0) + (mIncome >= 120.0f ? 1 : 0) +
-                          (mIncome >= 200.0f ? 1 : 0) + (mIncome >= 300.0f ? 1 : 0) +
-                          std::min(60, int(std::max(0.0f, mIncome) / 20.0f));
-            if (nAdvFactory >= 1 && mIncome >= 18.0f) desiredNano += 2; // more support near T2/base
-            if (nGant + nLRPC >= 1 && mIncome >= 35.0f) desiredNano += 2;
-            if (pendNuke > 0) desiredNano += 2; // start a tower cluster beside the new silo
-            if (nNuke > 0) desiredNano += 4;    // full 4-tower cluster near the silo
-            desiredNano = std::min(desiredNano, 80);
+            desiredNano = 2 + std::min(3, nProduction) +
+                          (mIncome >= 30.0f ? 1 : 0) + (mIncome >= 55.0f ? 1 : 0) +
+                          (mIncome >= 90.0f ? 1 : 0) + (mIncome >= 140.0f ? 1 : 0) +
+                          (mIncome >= 220.0f ? 1 : 0) + (mIncome >= 350.0f ? 1 : 0) +
+                          (mIncome >= 500.0f ? 1 : 0) +
+                          std::min(12, int(std::max(0.0f, mIncome) / 120.0f));
+            if (nAdvFactory >= 1 && mIncome >= 25.0f) desiredNano += 1;
+            if (nGant + nLRPC >= 1 && mIncome >= 120.0f) desiredNano += 1;
+            if (pendNuke > 0) desiredNano += 1;
+            if (nNuke > 0) desiredNano += 2;
+            desiredNano = std::min(desiredNano, 32);
         }
         int nAdvNano = 0, pendAdvNano = 0;
         if (advNanoDef >= 0) {
@@ -2612,30 +2741,39 @@ public:
             for (const Pending& p : pending)
                 if (p.kind == 6 && p.defId == advNanoDef) pendAdvNano++;
         }
-        int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 35.0f)
-                                 ? std::min(24, 2 + int(std::max(0.0f, mIncome) / 30.0f))
+        int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 80.0f)
+                                 ? std::min(12, 1 + int(std::max(0.0f, mIncome - 80.0f) / 70.0f))
                                  : 0;
-        int radarTarget = (radarDef >= 0 && nFactory + pendFactory >= 1)
-                              ? (1 + (nFactory >= 2 ? 1 : 0) + (nMex >= 10 ? 1 : 0) +
-                                 std::min(8, int(std::max(0.0f, mIncome) / 70.0f)))
+        int radarTarget = (radarDef >= 0 && nProduction >= 1)
+                              ? std::min(24, 1 + (nFactory >= 2 ? 1 : 0) + nMex / 8 +
+                                                 std::min(12, int(std::max(0.0f, mIncome) / 40.0f)))
                               : 0;
         int desiredConverters = allowConverter
-                                    ? std::min(40, 2 + nFactory * 2 +
-                                                       int(std::max(0.0f, eIncome - eUsage) / 12.0f) +
-                                                       int(std::max(0.0f, mIncome) / 25.0f))
+                                    ? std::min(60, 3 + nProduction * 2 +
+                                                       int(std::max(0.0f, eIncome) / 150.0f) +
+                                                       int(std::max(0.0f, mIncome) / 20.0f))
                                     : 0;
         int desiredJammer = (jammerDef >= 0 && nFactory >= 1 && mIncome >= 18.0f)
                                 ? 1 + (mIncome >= 35.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
-                                      (mIncome >= 160.0f ? 1 : 0)
+                                      (mIncome >= 160.0f ? 1 : 0) + (mIncome >= 320.0f ? 1 : 0)
                                 : 0;
 
         auto tryMex = [&](const UnitInfo& builder) -> bool {
             if (mexDef < 0 || !canBuilderBuild(builder.def, mexDef)) return false;
             bool isCom = defs[builder.def].name.find("com") != std::string::npos;
             bool isHover = (hoverCtorDef >= 0 && builder.def == hoverCtorDef);
-            bool landOnly = !isWaterOnlyDef(builder.def) && !isHover;
+            bool isAirBuilder = false;
+            bool amphibious = false;
+            auto bdit = defs.find(builder.def);
+            if (bdit != defs.end()) {
+                isAirBuilder = bdit->second.isAir;
+                amphibious = bdit->second.maxWaterDepth >= 100.0f;
+            }
+            bool waterCapable = isWaterOnlyDef(builder.def) || isHover || isAirBuilder || amphibious;
+            bool landOnly = !waterCapable;
+            bool preferIsland = waterCapable;
             int spot = -1;
-            findUnclaimedSpot(builder.x, builder.z, isCom, spot, landOnly, isHover);
+            findUnclaimedSpot(builder.x, builder.z, isCom, spot, landOnly, preferIsland);
             if (spot < 0) return false;
             float x = spotX(spot), z = spotZ(spot);
             snapBuildPos(mexDef, x, z);
@@ -2674,9 +2812,9 @@ public:
                 // mex's base position exactly.
                 if (!canBuildAt(advMexDef, u.x, u.z)) continue;
                 float d = dist2D(builder.x, builder.z, u.x, u.z);
-                // Avoid sending a builder on a huge cross-map walk for an
-                // upgrade while nearer idle constructors can do the job.
-                if (d > 3200.0f) continue;
+                // Allow T2 constructors to cover most of the map, not only the
+                // immediate base mexes.
+                if (d > 6000.0f) continue;
                 if (d < bestD) { bestD = d; target = &u; }
             }
             if (!target) return false;
@@ -2823,26 +2961,29 @@ public:
                 }
             }
             // First try to place the T2 lab within nano-tower build range so
-            // existing base build-power towers assist its construction.
-            float nanoX = 0.0f, nanoZ = 0.0f;
-            bool haveNanoAnchor = false;
-            float bestNanoD = 1e30f;
+            // existing base build-power towers assist its construction. Try
+            // every nearby nano/pending tower, not just the first anchor, so
+            // an extra T2 lab does not fall back outside build-tower range
+            // when one cluster is crowded.
             float rx = baseLab ? baseLab->x : home[0];
             float rz = baseLab ? baseLab->z : home[2];
+            std::vector<std::pair<float, float>> nanoAnchors;
             for (const UnitInfo& u : ownUnits) {
-                if ((u.def == nanoDef || u.def == advNanoDef) && !u.beingBuilt) {
-                    float d = dist2D(u.x, u.z, rx, rz);
-                    if (d < bestNanoD) { bestNanoD = d; nanoX = u.x; nanoZ = u.z; haveNanoAnchor = true; }
-                }
+                if ((u.def == nanoDef || u.def == advNanoDef) && !u.beingBuilt)
+                    nanoAnchors.push_back({u.x, u.z});
             }
             for (const Pending& p : pending) {
-                if (p.kind != 6) continue;
-                float d = dist2D(p.x, p.z, rx, rz);
-                if (d < bestNanoD) { bestNanoD = d; nanoX = p.x; nanoZ = p.z; haveNanoAnchor = true; }
+                if (p.kind == 6) nanoAnchors.push_back({p.x, p.z});
             }
-            if (haveNanoAnchor) {
-                for (float clearance : {260.0f, 230.0f, 210.0f}) {
-                    if (findBuildSpotAround(nanoX, nanoZ, advFactoryDef, clearance,
+            std::sort(nanoAnchors.begin(), nanoAnchors.end(),
+                      [&](const std::pair<float, float>& a, const std::pair<float, float>& b) {
+                          return dist2D(a.first, a.second, rx, rz) <
+                                 dist2D(b.first, b.second, rx, rz);
+                      });
+            for (const auto& na : nanoAnchors) {
+                if (found) break;
+                for (float clearance : {260.0f, 230.0f, 210.0f, 190.0f}) {
+                    if (findBuildSpotAround(na.first, na.second, advFactoryDef, clearance,
                                             x, z, clearance, 390.0f)) {
                         found = true; break;
                     }
@@ -3216,8 +3357,11 @@ public:
         auto tryConverter = [&](const UnitInfo& builder) -> bool {
             if (converterDef < 0) return false;
             int useDef = converterDef;
-            if (advConverterDef >= 0 && nConverter >= 2 && mIncome >= 12.0f &&
-                canBuilderBuild(builder.def, advConverterDef)) {
+            // Mostly cheap basic makers (1 metal, ~70 energy capacity), with an
+            // advanced maker every fourth for stronger late conversion; opponents
+            // logs show roughly 15 basic + 3 advanced makers.
+            if (advConverterDef >= 0 && nConverter >= 3 && (nConverter % 4) == 3 &&
+                mIncome >= 24.0f && canBuilderBuild(builder.def, advConverterDef)) {
                 useDef = advConverterDef;
             }
             if (!canBuilderBuild(builder.def, useDef)) {
@@ -3333,8 +3477,14 @@ public:
                 assigned = tryAdvFactory(b);
                 if (assigned) pendAdvFactory++;
             }
-            // Early expansion: grab nearby metal spots before optional support.
-            int earlyMexTarget = std::min(18, 3 + (nFactory + pendFactory) * 2);
+            // Early expansion: grab metal spots aggressively. The opponent
+            // logs hold 30-60 spots by mid-game; our old cap of ~14 let their
+            // income outscale ours several times over.
+            int totalSpots = int(metalSpotsByHome.size());
+            int desiredMex = std::min(totalSpots,
+                                      6 + int(std::min(70.0f, std::max(0.0f, mIncome) * 1.2f)) +
+                                          nCtors * 2 + int(frame / 1800));
+            int earlyMexTarget = std::min(desiredMex, 22);
             if (!assigned && nFactory >= 1 && (nMex + pendMex) < earlyMexTarget) {
                 assigned = tryMex(b);
                 if (assigned) pendMex++;
@@ -3347,12 +3497,12 @@ public:
                 assigned = tryAirFactory(b);
                 if (assigned) pendAirFactory++;
             }
+            if (!assigned && (nHoverFactory + pendingCount(20)) < desiredHoverFactory) {
+                assigned = tryHoverFactory(b);
+            }
             if (!assigned && (nNavalFactory + pendNavalFactory) < desiredNavalFactory) {
                 assigned = tryNavalFactory(b);
                 if (assigned) pendNavalFactory++;
-            }
-            if (!assigned && (nHoverFactory + pendingCount(20)) < desiredHoverFactory) {
-                assigned = tryHoverFactory(b);
             }
             // Continue expanding metal extractors with builders, but alternate
             // expansion with support tasks so neither can starve the other.
@@ -3385,10 +3535,14 @@ public:
                         (nConverter + pendConverter) < desiredConverters) {
                         if (tryConverter(b)) { pendConverter++; return true; }
                     }
+                    bool needBasicEnergy = (energyEff + pendEnergy) < desiredEnergy;
+                    if (preferWind && needBasicEnergy) {
+                        if (tryEnergy(b)) { pendEnergy++; return true; }
+                    }
                     if (!energyLow && (nAdvEnergy + pendAdvEnergy) < desiredAdvEnergy) {
                         if (tryAdvEnergy(b)) { pendAdvEnergy++; return true; }
                     }
-                    if ((energyEff + pendEnergy) < desiredEnergy) {
+                    if (!preferWind && needBasicEnergy) {
                         if (tryEnergy(b)) { pendEnergy++; return true; }
                     }
                     return false;
@@ -3403,17 +3557,26 @@ public:
                     return false;
                 };
                 auto trySenseWanted = [&]() -> bool {
-                    if ((nRadar + pendRadar) < radarTarget && tryRadar(b)) { pendRadar++; return true; }
-                    if ((nJammer + pendJammer) < desiredJammer && tryJammer(b)) { pendJammer++; return true; }
+                    bool wantRadar = (nRadar + pendRadar) < radarTarget;
+                    bool wantJammer = (nJammer + pendJammer) < desiredJammer;
+                    // Keep a few jammers mixed in while radar coverage scales:
+                    // build a jammer when radar leads it by 3:1, then radar.
+                    if (wantJammer && (!wantRadar ||
+                        (nJammer + pendJammer) * 3 < (nRadar + pendRadar))) {
+                        if (tryJammer(b)) { pendJammer++; return true; }
+                    }
+                    if (wantRadar && tryRadar(b)) { pendRadar++; return true; }
+                    if (wantJammer && tryJammer(b)) { pendJammer++; return true; }
                     return false;
                 };
                 // Rotate fairly across all support categories. Previously a
                 // fixed chain let one permanently-unmet target (e.g. nanos,
                 // AA or energy) consume every builder and starve radar,
                 // converters, strategic buildings and Moho upgrades.
-                int startPhase = supportRotation++ % 6;
-                for (int k = 0; k < 6; ++k) {
-                    int phase = (startPhase + k) % 6;
+                static const int supportSlots[8] = {0, 1, 2, 4, 3, 5, 0, 4};
+                int startSlot = supportRotation++ % 8;
+                for (int k = 0; k < 8; ++k) {
+                    int phase = supportSlots[(startSlot + k) % 8];
                     if (phase == 0) {
                         if (tryEco()) return true;
                     } else if (phase == 1) {
@@ -3452,10 +3615,9 @@ public:
             // pending tasks behind).
             if (!assigned) {
                 int rot = taskRotation++;
-                int expandTarget = std::min(14, 4 + (nFactory + pendFactory) * 2);
-                bool tryExpansionFirst = ((nMex + pendMex) < expandTarget)
-                                             ? ((rot % 3) != 0)
-                                             : ((rot % 2) == 0);
+                bool belowMexGoal = (nMex + pendMex) < desiredMex;
+                bool tryExpansionFirst = belowMexGoal ? ((rot % 4) != 0)
+                                                      : ((rot % 2) == 0);
                 if (tryExpansionFirst) {
                     assigned = doExpand();
                     if (!assigned) assigned = doSupport();
@@ -3673,9 +3835,18 @@ public:
         // the status counter included free assist drones/respawn turrets and
         // inflated this number, so factories never produced extra T2
         // constructors even in huge-income games.
-        int t1CtorTarget = std::min(5, 2 + nFactory / 2 + (mIncome >= 40.0f ? 1 : 0) +
-                                          (mIncome >= 100.0f ? 1 : 0));
-        int t2CtorTarget = std::clamp(1 + int(std::max(0.0f, mIncome - 18.0f) / 30.0f), 1, 6);
+        int t1CtorTarget = std::clamp(2 + (mIncome >= 15.0f ? 1 : 0) +
+                                           (mIncome >= 30.0f ? 1 : 0) +
+                                           (mIncome >= 55.0f ? 1 : 0) +
+                                           (mIncome >= 90.0f ? 1 : 0) +
+                                           (mIncome >= 140.0f ? 1 : 0) +
+                                           (mIncome >= 220.0f ? 1 : 0), 2, 8);
+        int t2CtorTarget = std::clamp(1 + (mIncome >= 25.0f ? 1 : 0) +
+                                           (mIncome >= 55.0f ? 1 : 0) +
+                                           (mIncome >= 100.0f ? 1 : 0) +
+                                           (mIncome >= 170.0f ? 1 : 0) +
+                                           (mIncome >= 260.0f ? 1 : 0) +
+                                           (mIncome >= 380.0f ? 1 : 0), 1, 7);
         std::unordered_map<int, int> ctorHave;
         auto haveBuilder = [&](int defId) -> int {
             auto it = ctorHave.find(defId);
@@ -3702,10 +3873,10 @@ public:
             // Keep larger factories busier: T2/T3 factories queue several units
             // instead of stopping at two, so expensive production never leaves
             // a big factory idle between ticks or after one unit finishes.
-            int maxQueue = 2;
-            if (u.def == advFactoryDef || u.def == gantDef) maxQueue = 5;
+            int maxQueue = 4;
+            if (u.def == advFactoryDef || u.def == gantDef) maxQueue = 6;
             else if (u.def == airFactoryDef || u.def == advAirFactoryDef ||
-                     u.def == navalFactoryDef) maxQueue = 3;
+                     u.def == navalFactoryDef || u.def == hoverFactoryDef) maxQueue = 5;
             if (u.commands >= maxQueue) continue;
 
             int facCtor = -1;
@@ -4329,7 +4500,7 @@ public:
         cleanupPending();
 
         int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0;
-        int nFactory = 0, nAdvFactory = 0, nGant = 0;
+        int nFactory = 0, nFactoryTotal = 0, nAdvFactory = 0, nGant = 0;
         int nAirFactory = 0, nAdvAirFactory = 0, nConverter = 0, nJammer = 0;
         int nConstructors = 0;
         int nCombat = 0, nDefense = 0, nAA = 0, nRadar = 0, nNano = 0;
@@ -4342,7 +4513,8 @@ public:
             if (u.def == energyDef) nEnergy++;
             if (u.def == advEnergyDef) nAdvEnergy++;
             if (u.def == fusionDef) nFusion++;
-            if (u.isFactory) nFactory++;
+            if (u.isFactory) nFactoryTotal++;
+            if (u.def == factoryDef) nFactory++;
             if (u.def == advFactoryDef) nAdvFactory++;
             if (u.def == gantDef) nGant++;
             if (u.def == airFactoryDef) nAirFactory++;
@@ -4374,10 +4546,10 @@ public:
                            pendingCount(10), pendingCount(11), pendingCount(13),
                            pendingCount(14), pendingCount(15),
                            pendingCount(17), pendingCount(18), pendingCount(19), pendingCount(16));
-        runFactories(nFactory, nConstructors, mIncome);
+        runFactories(nFactoryTotal, nConstructors, mIncome);
         runNanoAssist();
         runStrategic();
-        runArmy(nMex, nFactory, nCombat);
+        runArmy(nMex, nFactoryTotal, nCombat);
 
         if (frame - lastChatFrame > 2700) {
             lastChatFrame = frame;
@@ -4389,7 +4561,7 @@ public:
             float eUse = cb->Economy_getUsage ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
             std::snprintf(buf, sizeof(buf), "team=%d mex=%d mex2=%d energy=%d advEnergy=%d fusion=%d conv=%d factory=%d advFactory=%d gantry=%d airFactory=%d advAir=%d naval=%d ctor=%d def=%d radar=%d jam=%d aa=%d nano=%d anti=%d nuke=%d lrpc=%d rez=%d army=%d raid=%d enemyAir=%d m=%.0f mInc=%.1f e=%.0f/%.0f+%.0f scout=%zu/%zu diff=%d aggr=%d mode=%s",
                           team, nMex, nAdvMex, nEnergy, nAdvEnergy, nFusion, nConverter,
-                          nFactory, nAdvFactory, nGant,
+                          nFactoryTotal, nAdvFactory, nGant,
                           nAirFactory, nAdvAirFactory, nNavalFactory, nConstructors,
                           nDefense, nRadar, nJammer, nAA, nNano, nAntinuke, nNuke, nLRPC, nResurrect,
                           nCombat, raidCount, countEnemyAir(),

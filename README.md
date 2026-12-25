@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.25**  
+Version: **0.1.26**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.25/` — built AI files
-- `dist/korgai-v0.1.25.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.26/` — built AI files
+- `dist/korgai-v0.1.26.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.25.zip` somewhere.
+2. Extract `dist/korgai-v0.1.26.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.25\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.26\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.25` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.25\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.26` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.26\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.25**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.26**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.25-0.1.25>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.26-0.1.26>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -547,9 +547,27 @@ first factory.
     enemy aircraft are visible, before optional T2 tech.
   - Mock suite now includes island-expansion and Cortex-air regressions (19 scenarios).
 
+- v0.1.26 economy/production scaling from a second look at the 2v2 logs (opponents reached
+  40-300+ metal/s and 30-100+ units while KorgAI stayed near 35 metal/s and few units):
+  - **Factory scaling fixed:** land factory targets now count actual T1/T2 land labs instead of
+    every factory-type building. Extra T1 labs at 60/140/260/420 income, T2 labs at
+    90/200/360/600, earlier scaling air/naval plants, and bigger production queues.
+  - **Metal expansion:** income/constructor-driven metal spot target, more constructors early,
+    BFS land-reachability so land builders skip islands but still use connected land/isthmus
+    routes, island spots claimed by hover/naval/air/amphibious constructors, and T2 Moho
+    upgrades weighted higher with longer range.
+  - **Energy/converters:** wind generation scales with production and converters (up to 160
+    turbines on windy maps), converters scale up to 60 (mostly cheap basic makers plus some
+    advanced), advanced solar is reduced on windy maps, and expensive fusion/nuke/LRPC/gantry
+    projects are delayed until income supports them instead of draining early scaling.
+  - **T2 placement & water plant timing:** T2 lab tries every nearby nano-tower anchor to stay in
+    build range; hover plant (preferred) and shipyard wait until income can support them.
+  - Mock suite now 20 scenarios with a dedicated scaling regression (30 mex, 3 T1/3 T2 labs,
+    wind/converters, 400+ mobile combat units) and per-factory mock production timing.
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs nineteen fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
