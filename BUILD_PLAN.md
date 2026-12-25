@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.43
+Version: 0.1.44
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.43.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.44.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.43.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.43.zip
+   /home/oskars/opencode/korgai-v0.1.44.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -286,4 +286,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.43.zip`
   48, tighter structure/defense/radar/AA/nano/converter/factory caps, army metal-value cap
   (advanced factories/gantry x2.5), rate-limited failure logs/scans for lower CPU; 30 mock
   scenarios pass including T2/T3 air scenario (t3=36) and budget cushion.
+- v0.1.44: Legion converter discovery fix ("econv" name match; real 4-KorgAI log had conv=-1
+  for all three Legion teams); 31st mock scenario `econv-name`; per-tick avg/max CPU
+  diagnostic (`KorgAI: perf tick ...`) for the next game log.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

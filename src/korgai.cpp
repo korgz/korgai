@@ -11,6 +11,7 @@
 #include "ExternalAI/Interface/SSkirmishAICallback.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -37,7 +38,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.43";
+static constexpr const char* KORGAI_VERSION = "0.1.44";
 
 enum class UnitRole {
     Other,
@@ -265,6 +266,8 @@ public:
     int lastEnergyFailFrame = -100000;
     int lastFailDiagFrame = -100000;
     int lastFailReclaimScanFrame = -100000;
+    double perfSumMs = 0.0, perfMaxMs = 0.0;
+    int perfSamples = 0;
     bool openingComplete = false;
     int issuedLogs = 0;
     int nukeMassSinceFrame = -1;
@@ -1275,7 +1278,8 @@ public:
                 if (isWaterOnlyDef(d.id)) continue;
                 std::string ln = lower(d.name);
                 if (contains(ln, "uw") || contains(ln, "plat") || contains(ln, "sea")) continue;
-                if (d.metalMake <= 0.01f && !contains(ln, "makr") && !contains(ln, "mmkr") && !contains(ln, "fmkr")) continue;
+                if (d.metalMake <= 0.01f && !contains(ln, "makr") && !contains(ln, "mmkr") &&
+                    !contains(ln, "fmkr") && !contains(ln, "econv")) continue;
                 conv.push_back(d.id);
             }
             std::sort(conv.begin(), conv.end(), [&](int a, int b) {
@@ -5180,6 +5184,13 @@ public:
         }
     }
 
+    void noteTickMs(double ms) {
+        if (ms < 0.0 || ms > 60000.0) return;
+        perfSumMs += ms;
+        if (ms > perfMaxMs) perfMaxMs = ms;
+        perfSamples++;
+    }
+
     void shutdownLog() const {
         char buf[320];
         std::snprintf(buf, sizeof(buf),
@@ -5295,6 +5306,14 @@ public:
                 log(pbuf);
             }
             log(buf);
+            if (perfSamples > 0) {
+                char pbuf[128];
+                std::snprintf(pbuf, sizeof(pbuf),
+                              "perf tick avgMs=%.2f maxMs=%.2f samples=%d",
+                              perfSumMs / double(perfSamples), perfMaxMs, perfSamples);
+                log(pbuf);
+                perfSumMs = 0.0; perfMaxMs = 0.0; perfSamples = 0;
+            }
         }
     }
 };
@@ -5348,7 +5367,10 @@ KORGAI_EXPORT int handleEvent(int skirmishAIId, int topic, const void* data) {
         if (!ai) return 0;
         if (topic == EVENT_UPDATE && data) {
             const auto* evt = static_cast<const SUpdateEvent*>(data);
+            const auto t0 = std::chrono::steady_clock::now();
             ai->tick(evt->frame);
+            const auto t1 = std::chrono::steady_clock::now();
+            ai->noteTickMs(std::chrono::duration<double, std::milli>(t1 - t0).count());
         }
         return 0;
     } catch (...) {
