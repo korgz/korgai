@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.30
+Version: 0.1.31
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.30.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.31.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.30.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.30.zip
+   /home/oskars/opencode/korgai-v0.1.31.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -234,4 +234,10 @@ Package: `/home/oskars/opencode/korgai-v0.1.30.zip`
   makers running, island preference softened to 0.60x so no cross-map treks, vehicle plants pick
   land armcv/corcv over amphibious armbeaver/cormuskrat, T1 constructor target 2-9 with queue 2,
   opening nano/air/radar deadlock fixed; 22nd mock scenario validates 20-mex worker-role scaling.
+- v0.1.31: deep economy/base/AA pass from the 18-minute log: dense/wider placement, slope/hill
+  checks, generator spacing, nano/AA/def scaling, wind cap and early adv-solar/fusion via Power
+  workers, Support workers skip eco and don't expand, T2 Moho priority + extractor alternation +
+  long failed-mex blacklist + 6km expansion cap + water-map air constructors (2), allied resource
+  sharing, strict T2/T3/LRPC/nuke gates (fusion+nano+income), stronger fighter/mobile-AA response;
+  23rd mock gates scenario validates no second T2/T3 without fusion.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
