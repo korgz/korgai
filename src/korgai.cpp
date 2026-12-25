@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.35";
+static constexpr const char* KORGAI_VERSION = "0.1.36";
 
 enum class UnitRole {
     Other,
@@ -126,6 +126,11 @@ struct FailedSite {
     int untilFrame = 0;
 };
 
+struct ActiveBuildingSite {
+    int defId = -1;
+    float x = 0.0f, z = 0.0f;
+};
+
 struct EnemyInfo {
     int id = -1;
     int def = -1;
@@ -197,6 +202,7 @@ public:
     int metalSpotAttempts = 0;
     std::vector<Pending> pending;
     std::vector<FailedSite> failedSites;
+    std::vector<ActiveBuildingSite> activeBuildSites;
 
     int mexDef = -1;
     int advMexDef = -1;
@@ -1676,6 +1682,19 @@ public:
         return c;
     }
 
+    float structureMatchRadius(int defId) const {
+        auto it = defs.find(defId);
+        if (it == defs.end()) return 24.0f;
+        return std::clamp(footprintRadius(defId) * 1.1f, 24.0f, 180.0f);
+    }
+
+    void noteActiveBuildSite(int defId, float x, float z) {
+        for (auto& s : activeBuildSites) {
+            if (s.defId == defId && dist2D(s.x, s.z, x, z) < 60.0f) return;
+        }
+        activeBuildSites.push_back({defId, x, z});
+    }
+
     bool structureExistsNear(int defId, float x, float z, float radius) const {
         for (const UnitInfo& u : ownUnits) {
             // Keep this radius below the minimum build-spot clearance so a
@@ -1745,6 +1764,18 @@ public:
     }
 
     void cleanupPending() {
+        // Drop active-site records once the structure finishes or disappears.
+        for (auto sit = activeBuildSites.begin(); sit != activeBuildSites.end();) {
+            bool unfinished = false;
+            float r = structureMatchRadius(sit->defId) * 2.0f;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt && u.def == sit->defId &&
+                    dist2D(u.x, u.z, sit->x, sit->z) <= r) {
+                    unfinished = true; break;
+                }
+            }
+            if (unfinished) ++sit; else sit = activeBuildSites.erase(sit);
+        }
         for (auto fit = failedSites.begin(); fit != failedSites.end();) {
             if (frame >= fit->untilFrame) fit = failedSites.erase(fit);
             else ++fit;
@@ -1801,17 +1832,34 @@ public:
             // legitimately be closer than 40 elmos; a neighbour must not satisfy
             // another pending site. Neutral nanoframes (first 5% of build) are
             // hidden from ownUnits, so detect them to avoid duplicate orders.
-            float neutralRadius = (it->kind == 0 || it->kind == 12) ? 140.0f : 24.0f;
+            float matchR = structureMatchRadius(it->defId);
+            float neutralRadius = (it->kind == 0 || it->kind == 12)
+                                      ? 140.0f : std::max(matchR, 48.0f);
             bool neutralSite = neutralNanoframeNear(it->defId, it->x, it->z, neutralRadius);
-            if (structureExistsNear(it->defId, it->x, it->z, 24.0f)) done = true;
-            if (!done && age > MAX_PENDING_AGE) {
+            if (structureExistsNear(it->defId, it->x, it->z, matchR)) {
+                noteActiveBuildSite(it->defId, it->x, it->z);
+                done = true;
+            }
+            // Expensive buildings (gantry/fusion/nuke/LRPC/T2 labs) need many
+            // minutes; never time them out on the 2-minute cheap-building timer.
+            int timeoutFrames = MAX_PENDING_AGE;
+            auto tdit = defs.find(it->defId);
+            float targetCost = (tdit != defs.end()) ? tdit->second.costMetal : 0.0f;
+            if (targetCost >= 5000.0f) timeoutFrames = 36000;       // ~20 min
+            else if (targetCost >= 1500.0f) timeoutFrames = 18000;  // ~10 min
+            else if (targetCost >= 300.0f) timeoutFrames = 7200;    // ~4 min
+            if (!done && age > timeoutFrames) {
                 if (neutralSite) {
                     // Nanoframe is still under construction; keep pending so
                     // nX + pendX keeps counting it and no duplicate is issued.
                 } else if (!b || b->commands <= 0 || b->stunned || b->beingBuilt) {
                     done = true;
-                } else if (age > MAX_PENDING_AGE * 4) {
-                    done = true; // extremely long stuck walk/command
+                } else {
+                    // Builder is still busy: only abandon if it is far outside
+                    // the work site (stalled walk), not while constructing.
+                    float bd = dist2D(b->x, b->z, it->x, it->z);
+                    float reach = footprintRadius(it->defId) + 220.0f;
+                    if (bd > reach && age > timeoutFrames * 2) done = true;
                 }
             }
             if (!done && it->builderId >= 0 && age > 20 && !neutralSite) {
@@ -3682,6 +3730,48 @@ public:
                            frame >= 4 * 60 * 30;
         ensureWorkerRoles();
 
+        auto tryHelpUnfinished = [&](const UnitInfo& builder) -> bool {
+            for (const ActiveBuildingSite& site : activeBuildSites) {
+                auto dit = defs.find(site.defId);
+                if (dit == defs.end() || dit->second.costMetal < 400.0f) continue;
+                if (!canBuilderBuild(builder.def, site.defId)) continue;
+                bool unfinished = false;
+                float r = structureMatchRadius(site.defId) * 2.0f;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt && u.def == site.defId &&
+                        dist2D(u.x, u.z, site.x, site.z) <= r) {
+                        unfinished = true; break;
+                    }
+                }
+                if (!unfinished) continue;
+                int workers = 0;
+                for (const Pending& p : pending) {
+                    if (p.defId == site.defId &&
+                        dist2D(p.x, p.z, site.x, site.z) <= 140.0f) workers++;
+                }
+                if (cb->Unit_CurrentCommand_getId && cb->Unit_CurrentCommand_getParams) {
+                    for (const UnitInfo& o : ownUnits) {
+                        if (o.id == builder.id || !o.isMobileBuilder || o.beingBuilt ||
+                            o.stunned || o.commands <= 0) continue;
+                        int cid = cb->Unit_CurrentCommand_getId(aiId, o.id, 0);
+                        if (cid != -site.defId) continue;
+                        float pp[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                        int np = cb->Unit_CurrentCommand_getParams(aiId, o.id, 0, pp, 8);
+                        if (np >= 3 &&
+                            dist2D(pp[0], pp[2], site.x, site.z) <= r + 80.0f)
+                            workers++;
+                    }
+                }
+                int maxWorkers = dit->second.costMetal >= 3000.0f ? 3
+                               : (dit->second.costMetal >= 1000.0f ? 2 : 1);
+                if (workers >= maxWorkers) continue;
+                if (!issueBuild(builder.id, site.defId, site.x, site.z, false)) continue;
+                pending.push_back({site.defId, site.x, site.z, frame, -1, 30, builder.id});
+                return true;
+            }
+            return false;
+        };
+
         std::vector<int> usedFeatures;
         std::vector<int> usedRepairs;
         for (int idx : idle) {
@@ -3808,6 +3898,7 @@ public:
                     if (assigned) pendEnergy++;
                 }
             }
+            if (openingDone && !assigned && tryHelpUnfinished(b)) assigned = true;
             // Dedicated worker roles after the basic opening is complete.
             // Each constructor keeps its role all game: extractor workers take
             // metal spots immediately, one power worker keeps generators

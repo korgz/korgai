@@ -33,6 +33,7 @@ struct UnitDef {
     float minWater = 0.0f;
     float maxWater = 0.0f;
     bool resurrect = false;
+    int xsize = 4, zsize = 4;
 };
 
 struct Unit {
@@ -92,6 +93,9 @@ struct World {
     bool islandMode = false;
     bool spawnOwnFrames = false;
     int buildFrames = 90;
+    std::map<int, int> buildFramesByDef;
+    std::map<int, int> buildOrdersByDef;
+    float ownFrameDX = 0.0f, ownFrameDZ = 0.0f;
     int teamCount = 1;
     float allyTeamMetalCurrent = 900.0f, allyTeamEnergyCurrent = 900.0f;
     int shareOrders = 0;
@@ -268,28 +272,50 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             if (std::fmod(x, 16.0f) != 0.0f || std::fmod(z, 16.0f) != 0.0f) g.unsnappedOrders++;
         }
         if (!factory) {
-            Order o{c->unitId, c->toBuildUnitDefId, x, z, false, g.frame + g.buildFrames};
-            g.orders.push_back(o);
-            uit->second.busyUntil = g.frame + g.buildFrames;
+            int dur = g.buildFrames;
+            auto bfit = g.buildFramesByDef.find(c->toBuildUnitDefId);
+            if (bfit != g.buildFramesByDef.end()) dur = bfit->second;
+            bool resumed = false;
             if (g.spawnOwnFrames) {
-                // Position the builder at the work site like a real constructor.
-                uit->second.x = x;
-                uit->second.z = z;
-                Unit nf;
-                nf.id = g.nextUnitId++;
-                nf.def = c->toBuildUnitDefId;
-                nf.x = x; nf.z = z;
-                nf.beingBuilt = true;
-                nf.team = 1;
-                nf.maxHealth = g.defs[nf.def].health;
-                nf.health = nf.maxHealth;
-                g.units[nf.id] = nf;
+                // Another builder issuing a build order at an existing unfinished
+                // site resumes/assists the same nanoframe; do not duplicate it.
+                for (auto& o : g.orders) {
+                    if (o.unit == c->unitId || o.def != c->toBuildUnitDefId ||
+                        std::fabs(o.x - x) > 1.0f || std::fabs(o.z - z) > 1.0f ||
+                        g.frame >= o.finishFrame)
+                        continue;
+                    o.unit = c->unitId; // helper now owns progress on this frame
+                    uit->second.busyUntil = std::max(uit->second.busyUntil, o.finishFrame);
+                    uit->second.x = x;
+                    uit->second.z = z;
+                    resumed = true;
+                    break;
+                }
+            }
+            if (!resumed) {
+                Order o{c->unitId, c->toBuildUnitDefId, x, z, false, g.frame + dur};
+                g.orders.push_back(o);
+                uit->second.busyUntil = g.frame + dur;
+                if (g.spawnOwnFrames) {
+                    // Position the builder at the work site like a real constructor.
+                    uit->second.x = x;
+                    uit->second.z = z;
+                    Unit nf;
+                    nf.id = g.nextUnitId++;
+                    nf.def = c->toBuildUnitDefId;
+                    nf.x = x + g.ownFrameDX; nf.z = z + g.ownFrameDZ;
+                    nf.beingBuilt = true;
+                    nf.team = 1;
+                    nf.maxHealth = g.defs[nf.def].health;
+                    nf.health = nf.maxHealth;
+                    g.units[nf.id] = nf;
+                }
             }
             if (g.spawnNeutralFrames) {
                 Unit nf;
                 nf.id = g.nextUnitId++;
                 nf.def = c->toBuildUnitDefId;
-                nf.x = x; nf.z = z;
+                nf.x = x + g.ownFrameDX; nf.z = z + g.ownFrameDZ;
                 nf.beingBuilt = true;
                 nf.team = 1;
                 g.neutralUnits[nf.id] = nf;
@@ -301,6 +327,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             if (g.factoryQueue.size() == 1) g.factoryFinish[c->unitId] = g.frame + 90;
         }
         if (c->toBuildUnitDefId == 3) g.labOrders++;
+        g.buildOrdersByDef[c->toBuildUnitDefId]++;
         g.buildOrders++;
         return 0;
     }
@@ -407,8 +434,8 @@ void advanceWorld() {
             if (g.spawnOwnFrames) {
                 for (auto uit = g.units.begin(); uit != g.units.end(); ) {
                     if (uit->second.beingBuilt && uit->second.def == it->def &&
-                        std::fabs(uit->second.x - it->x) < 1.0f &&
-                        std::fabs(uit->second.z - it->z) < 1.0f)
+                        std::fabs(uit->second.x - (it->x + g.ownFrameDX)) < 1.0f &&
+                        std::fabs(uit->second.z - (it->z + g.ownFrameDZ)) < 1.0f)
                         uit = g.units.erase(uit);
                     else ++uit;
                 }
@@ -416,7 +443,8 @@ void advanceWorld() {
             Unit nu;
             nu.id = g.nextUnitId++;
             nu.def = it->def;
-            nu.x = it->x; nu.z = it->z;
+            nu.x = it->x + (g.spawnOwnFrames ? g.ownFrameDX : 0.0f);
+            nu.z = it->z + (g.spawnOwnFrames ? g.ownFrameDZ : 0.0f);
             nu.maxHealth = g.defs[nu.def].health;
             nu.health = nu.maxHealth;
             if (nu.def == 29) {
@@ -570,6 +598,14 @@ bool fakeDefAssist(int, int id) {
 float fakeDefBuildDistance(int, int id) {
     auto it = g.defs.find(id);
     return it == g.defs.end() ? 0.0f : it->second.buildDistance;
+}
+int fakeDefXSize(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 4 : it->second.xsize;
+}
+int fakeDefZSize(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 4 : it->second.zsize;
 }
 float fakeDefMakesResource(int, int id, int res) {
     auto it = g.defs.find(id);
@@ -789,6 +825,8 @@ void fillCallback(SSkirmishAICallback& cb) {
     cb.UnitDef_isAbleToFly = fakeDefAir;
     cb.UnitDef_isAbleToAssist = fakeDefAssist;
     cb.UnitDef_getBuildDistance = fakeDefBuildDistance;
+    cb.UnitDef_getXSize = fakeDefXSize;
+    cb.UnitDef_getZSize = fakeDefZSize;
     cb.UnitDef_getMakesResource = fakeDefMakesResource;
     cb.UnitDef_getJammerRadius = fakeDefJammer;
     cb.UnitDef_getMinWaterDepth = fakeDefMinWater;
@@ -1000,7 +1038,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.35/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.36/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1842,6 +1880,95 @@ int main() {
     bool ok26 = g.badCommands == 0 && g.shareOrders >= 1;
     std::printf("resource-share scenario: shares=%d bad=%d\n", g.shareOrders, g.badCommands);
     ok = ok && ok26;
+
+    // Scenario 27: long T3 gantry construction (> 2 min timer) whose reported
+    // model midPos is offset 60 elmos from the build site (large 12x12
+    // footprint). The builder is lost mid-build and another T2 constructor must
+    // resume the same unfinished gantry. Must not fail/skip the site or issue a
+    // duplicate gantry.
+    g = World{};
+    setupDefs();
+    g.mapW = 8000.0f; g.mapH = 6000.0f;
+    g.metalIncome = 140.0f; g.energyIncome = 600.0f;
+    g.spawnOwnFrames = true;
+    g.ownFrameDX = 60.0f; g.ownFrameDZ = 0.0f;
+    g.buildFrames = 90;
+    g.buildFramesByDef[21] = 6000;
+    g.defs[21].xsize = 12; g.defs[21].zsize = 12;
+    g.spots.clear();
+    for (int i = 0; i < 6; ++i)
+        g.spots.insert(g.spots.end(), {700.0f + i * 130.0f, 50.0f, 800.0f + (i % 3) * 120.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    g.units[900] = {900, 39, 260.0f, 50.0f, 260.0f, false, -1, 1000.0f, 1000.0f};
+    int nextId27 = 1000;
+    auto add27 = [&](int def) {
+        int id = nextId27++;
+        Unit u;
+        u.id = id; u.def = def;
+        int k = id - 1000;
+        u.x = 3000.0f + float(k % 14) * 150.0f;
+        u.z = 300.0f + float(k / 14) * 150.0f;
+        u.health = g.defs[def].health; u.maxHealth = u.health; u.team = 1;
+        g.units[id] = u;
+    };
+    for (int i = 0; i < 6; ++i) {
+        int id = nextId27++;
+        Unit u;
+        u.id = id; u.def = 29;
+        u.x = g.spots[i * 3]; u.z = g.spots[i * 3 + 2];
+        u.health = g.defs[29].health; u.maxHealth = u.health; u.team = 1;
+        g.units[id] = u;
+    }
+    for (int i = 0; i < 2; ++i) add27(3);
+    for (int i = 0; i < 2; ++i) add27(13);
+    for (int i = 0; i < 2; ++i) add27(24);
+    for (int i = 0; i < 2; ++i) add27(55);
+    for (int i = 0; i < 24; ++i) add27(4);
+    for (int i = 0; i < 11; ++i) add27(23);
+    for (int i = 0; i < 3; ++i) add27(30);
+    for (int i = 0; i < 40; ++i) add27(16);
+    for (int i = 0; i < 34; ++i) add27(31);
+    for (int i = 0; i < 13; ++i) add27(7);
+    for (int i = 0; i < 8; ++i) add27(19);
+    for (int i = 0; i < 10; ++i) add27(12);
+    for (int i = 0; i < 4; ++i) add27(33);
+    add27(36); add27(37); add27(38);
+    for (int i = 0; i < 8; ++i) add27(15);
+    if (pinit(27, &cb) != 0) { std::printf("init27 failed\n"); return 1; }
+    SInitEvent initEvent27{27, &cb, false};
+    pevent(27, EVENT_INIT, &initEvent27);
+    for (int frame = 0; frame <= 7000; ++frame) {
+        g.frame = frame;
+        advanceWorld();
+        if (frame == 1500) {
+            // Original builder is lost mid-gantry; a fresh T2 builder arrives.
+            g.units.erase(900);
+            Unit h;
+            h.id = 950; h.def = 39;
+            h.x = 260.0f; h.z = 320.0f;
+            h.health = 1000.0f; h.maxHealth = 1000.0f; h.team = 1;
+            g.units[950] = h;
+        }
+        SUpdateEvent ev{frame};
+        pevent(27, EVENT_UPDATE, &ev);
+    }
+    pevent(27, EVENT_RELEASE, &rel);
+    prelease(27);
+    int nGantry27 = 0, nGantryBuilt27 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 21) continue;
+        nGantry27++;
+        if (!kv.second.beingBuilt) nGantryBuilt27++;
+    }
+    int gantryOrders27 = g.buildOrdersByDef[21];
+    bool failedGantry27 =
+        g.logText.find("build task failed def=armgant") != std::string::npos;
+    bool ok27 = g.badCommands == 0 && gantryOrders27 >= 2 && nGantryBuilt27 == 1 &&
+                nGantry27 == 1 && !failedGantry27;
+    std::printf("long-gantry scenario: orders=%d built=%d units=%d failed=%d bad=%d\n",
+                gantryOrders27, nGantryBuilt27, nGantry27, int(failedGantry27),
+                g.badCommands);
+    ok = ok && ok27;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
