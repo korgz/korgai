@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.31
+Version: 0.1.32
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.31.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.32.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.31.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.31.zip
+   /home/oskars/opencode/korgai-v0.1.32.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -240,4 +240,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.31.zip`
   long failed-mex blacklist + 6km expansion cap + water-map air constructors (2), allied resource
   sharing, strict T2/T3/LRPC/nuke gates (fusion+nano+income), stronger fighter/mobile-AA response;
   23rd mock gates scenario validates no second T2/T3 without fusion.
+- v0.1.32: matched opponent 20-45 nanite tower / early fusion / 16-18 AA / 9-27 radar sequence:
+  nanos scale 4+2x production + income tiers to 60 with 5/16 Support workers and double support
+  rotation slot; Power workers 2 solar -> 6 basics -> adv solar from eff22 (to 34) -> fusion from
+  eff85 after 2 adv solar -> up to 12 fusion; radar up to 28; stricter T2/T3/nuke fusion+nano gates.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

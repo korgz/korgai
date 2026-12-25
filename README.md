@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.31**  
+Version: **0.1.32**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.31/` — built AI files
-- `dist/korgai-v0.1.31.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.32/` — built AI files
+- `dist/korgai-v0.1.32.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.31.zip` somewhere.
+2. Extract `dist/korgai-v0.1.32.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.31\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.32\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.31` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.31\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.32` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.32\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.31**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.32**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.31-0.1.31>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.32-0.1.32>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -642,6 +642,25 @@ first factory.
     factories up to 2/3 mobile AA under heavy air; nano target scales to 48.
   - Mock suite now 23 scenarios, adding a fusion-blocked gates test (1 T2 lab, 0 gantry, 0 fusion,
     but 17 nanos, 22 defenses and 11 AA towers built).
+
+- v0.1.32 matched opponent build-turret/fusion ramp:
+  - Analyzed placed counts: opponent teams reach 15-21 nano towers on one side and 45+ on the
+    other by ~11.5 min, first fusion at ~7.4 min (more later), 16-18 AA towers, 9-27 radars,
+    8-18 advanced solars and 12+ advanced converters.
+  - **Nano ramp:** support share raised to 5/16 workers; desired nanos start at 4 + 2x production
+    buildings and scale through income thresholds to 60 (fusion reactors add +2/+2); support
+    rotation devotes two slots to nano construction.
+  - **Power sequence:** Power workers build 2 solar -> 6 cheap basics -> advanced solar from 22
+    effective income (up to 34) -> fusion from 85 effective income after 2 adv solars -> remaining
+    fusion/adv/basic power. Fusion target scales to 12 reactors.
+  - **AA/radar/air:** AA target remains aggressive (2 + mex/4 + income/35 + enemy-air bonus), radar
+    target up to 28 (income/30 + mex/5), heavy AA mix, 2/3 fighter air output and up to 2/3 mobile
+    AA under enemy air.
+  - **Stricter resource gates:** second T2 lab needs fusion>=1 + 6 nanos + 130 income; 3rd/4th
+    need 2/4 fusion + 12/20 nanos; T3 gantry needs fusion>=2 + 10 nanos + 170 income; nuke needs
+    fusion>=2 + 8 nanos. Anti-nuke remains first in strategic priority.
+  - Mock scenarios still 23; gates test now reaches 29 nanos, 22 defenses and 11 AA towers without
+    fusion while keeping 1 T2 lab and zero T3.
 
 ## Mock test
 
