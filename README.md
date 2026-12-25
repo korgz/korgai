@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.28**  
+Version: **0.1.29**  
 Short name: **KorgAI**
 
 ## What it does
@@ -53,9 +53,9 @@ Short name: **KorgAI**
     automatically resurrect wreckage near the base, then fall back to reclaim/repair
   - **Naval branch:** on maps with water, finds a valid deep-water shipyard site and builds a
     shipyard plus ships; naval constructor count is capped
-  - **Lobby options:** `AIOptions.lua` exposes `difficulty` (easy/normal/hard, **hard is default**),
-    `aggression` (defensive/normal/aggressive) and `factorytype` (auto/bots/vehicles), read through
-    `SkirmishAI_OptionValues_getValueByKey()`; missing/unknown values fall back to hard
+  - **Difficulty:** fixed to **Superior** (no difficulty selector; stale option values ignored).
+    **Lobby options:** `AIOptions.lua` exposes `aggression` (defensive/normal/aggressive) and
+    `factorytype` (auto/bots/vehicles), read through `SkirmishAI_OptionValues_getValueByKey()`
   - **Spacing:** manufacturing buildings reserve a clear exit apron (about 190–240 elmos around
     T1/T2/T3/air/naval factories and gantries); turrets and other structures can no longer block
     factory exits. Energy buildings (solar panels/wind turbines) do the opposite: they are packed
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.28/` — built AI files
-- `dist/korgai-v0.1.28.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.29/` — built AI files
+- `dist/korgai-v0.1.29.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.28.zip` somewhere.
+2. Extract `dist/korgai-v0.1.29.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.28\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.29\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.28` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.28\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.29` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.29\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.28**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.29**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.28-0.1.28>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.29-0.1.29>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -362,7 +362,8 @@ first factory.
     buildings never relax below 65% clearance; fixes advanced lab spawned next to another lab and
     big units stuck on exit.
   - **Naval/water:** water detection, water-aware placement, shipyard + ship production on maps
-    with water; **lobby options:** difficulty + aggression in `AIOptions.lua`; **tuning:** structured
+    with water; **lobby options:** aggression + factorytype in `AIOptions.lua` (difficulty fixed
+    Superior); **tuning:** structured
     end summary + `tools/analyze_log.py`; **energy target cap** prevents 40+ basic solars at high
     income; **threat grid** now also drives approach-line turrets, outer-mex army response, and
     route detours; **reclaim** weights energy/metal by current need.
@@ -590,6 +591,13 @@ first factory.
     attack-group threshold; easy gathers 15% larger groups.
   - Mock scenario 1 now asserts the default logs `difficulty=hard` / `diff=2`; option test still
     verifies explicit overrides.
+
+- v0.1.29 single fixed **Superior** difficulty:
+  - Removed the `difficulty` lobby option entirely; KorgAI always runs Superior (1.30x effective
+    income decision scaling, 85% attack-group threshold, no resource cheats).
+  - Startup log now prints `difficulty=superior`; status keeps `diff=2` for log tooling.
+  - Stale `difficulty=easy/normal/hard` option values are ignored; mock tests verify both default
+    and ignored-stale-option cases.
 
 ## Mock test
 

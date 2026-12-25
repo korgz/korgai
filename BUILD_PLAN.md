@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.28
+Version: 0.1.29
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.28.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.29.zip`
 
 ## Current build (already in the zip)
 
@@ -111,8 +111,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.28.zip`
       ship units (basic fleet)
 - [x] Nukes/anti-nukes/LRPC: fusion reactors, anti-nuke stockpile, nuclear silo stockpile + launch,
       long-range plasma artillery, with high-income scaling and enemy-nuke detection
-- [x] Adaptive difficulty / lobby options: `AIOptions.lua` difficulty (easy/normal/hard) and
-      aggression (defensive/normal/aggressive) read via `SkirmishAI_OptionValues_getValueByKey`
+- [x] Fixed Superior difficulty (no difficulty selector); lobby options `aggression`
+      (defensive/normal/aggressive) and `factorytype` read via `SkirmishAI_OptionValues_getValueByKey`
 - [x] Training/tuning loop foundation: structured status + end-of-game summary logs and
       `tools/analyze_log.py` offline parser/report with tuning hints (full replays/ML later)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.28.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.28.zip
+   /home/oskars/opencode/korgai-v0.1.29.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -142,7 +142,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.28.zip`
     misuse, no construction orders from empty-build-list support units, stockpile/launch orders fired
   - scouting, raid, silent-rejection recovery, persistent-rejection recovery still PASS
   - water scenario builds shipyard + ships (`navalFactory=1 ships=4`)
-  - lobby options scenario parses `hard`/`aggressive` into `diff=2 aggr=2`
+  - lobby options scenario parses `aggressive`/`vehicles` into `diff=2 aggr=2`, ignoring stale difficulty
   - Cortex Moho scenario with simulated off-centre `cormex` midPos + mex-denier gadget builds 4
     cormoho upgrades with zero denials; vehicle scenario builds 4 vehicle plants + T2 vehicles;
     allied-spot scenario issues zero mex orders on an ally-held spot; nano cluster assertion passes
@@ -224,4 +224,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.28.zip`
   factories, constructors, support/defense/converter/nano targets and commits to pushes earlier
   (0.85x attack threshold); easy 0.80x/1.15x, normal 1.0x. No resource cheats. Scenario 1 asserts
   default difficulty=hard.
+- v0.1.29: single fixed Superior difficulty; removed difficulty option from AIOptions.lua and
+  option parsing; old difficulty values ignored; logs `difficulty=superior` (`diff=2` in periodic
+  status), same 1.30x decision scaling and 0.85x attack threshold; tests assert Superior default
+  and stale-option ignore.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
