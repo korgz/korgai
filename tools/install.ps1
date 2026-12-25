@@ -7,12 +7,26 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Short = "KorgAI"
-$Version = "0.1.24"
+$Version = ""
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Payload = Join-Path $Here "KorgAI\$Version"
-if (-not (Test-Path -LiteralPath (Join-Path $Payload "AIInfo.lua"))) {
-    # Running straight from the source repo: payload is under dist/.
-    $Payload = Join-Path $Here "dist\KorgAI\$Version"
+$Payload = $null
+# Discover the payload version from the extracted archive (or dist/ when run
+# straight from the source repo) instead of a hardcoded version string.
+foreach ($root in @((Join-Path $Here "KorgAI"), (Join-Path $Here "dist\KorgAI"))) {
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+    $candidates = @(Get-ChildItem -LiteralPath $root -Directory |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "AIInfo.lua") } |
+        Sort-Object Name -Descending)
+    if ($candidates.Count -gt 0) {
+        $Version = $candidates[0].Name
+        $Payload = $candidates[0].FullName
+        break
+    }
+}
+if (-not $Payload) {
+    Write-Host "  INSTALL FAILED: KorgAI payload folder (KorgAI\<version>\AIInfo.lua) is missing." -ForegroundColor Red
+    Write-Host "  Extract the whole zip, then run Install.bat from the extracted folder."
+    exit 1
 }
 
 function Say($msg) { Write-Host "  $msg" }
@@ -84,6 +98,11 @@ foreach ($f in @("AIInfo.lua", "AIOptions.lua", "SkirmishAI.dll")) {
     if (-not (Test-Path -LiteralPath $src)) { Fail "Missing payload file: $src" }
     Copy-Item -LiteralPath $src -Destination (Join-Path $target $f) -Force
 }
+# Remove older installed KorgAI versions so BAR cannot launch a stale build.
+$aiRoot = Join-Path $engineDir "AI\Skirmish\$Short"
+Get-ChildItem -LiteralPath $aiRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -ne $Version } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
 
 # The lobby hides AIs without a built-in simple name while "Simple AI list" is on.
 # It writes its setting on close, so this runs with BAR closed.
@@ -114,4 +133,4 @@ if (Test-Path -LiteralPath $igl) {
 Say "Installed KorgAI $Version into:"
 Say "  $target"
 Say "The lobby is set to show the full AI list (Simple AI list off)."
-Say "Start BAR -> Skirmish or Host -> Add AI -> KorgAI v0.1.24"
+Say "Start BAR -> Skirmish or Host -> Add AI -> KorgAI v$Version"

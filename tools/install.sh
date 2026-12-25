@@ -5,7 +5,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SHORT=KorgAI
-VERSION=0.1.38
+VERSION=0.1.39
 PAYLOAD="$HERE/KorgAI/$VERSION"
 if [ ! -f "$PAYLOAD/AIInfo.lua" ]; then
     PAYLOAD="$HERE/dist/KorgAI/$VERSION"
@@ -32,6 +32,8 @@ ENGINE="${BAR_ENGINE:-$(find "$DATA/engine" -mindepth 1 -maxdepth 1 -type d -pri
 TARGET="$DATA/engine/$ENGINE/AI/Skirmish/$SHORT/$VERSION"
 mkdir -p "$TARGET"
 cp "$PAYLOAD/AIInfo.lua" "$PAYLOAD/AIOptions.lua" "$PAYLOAD/libSkirmishAI.so" "$TARGET/"
+# Remove older installed KorgAI versions so only the current build is listed.
+find "$DATA/engine/$ENGINE/AI/Skirmish/$SHORT" -mindepth 1 -maxdepth 1 -type d ! -name "$VERSION" -exec rm -rf {} + 2>/dev/null || true
 touch "$DATA/devmode.txt"
 
 IGL="$DATA/LuaMenu/Config/IGL_data.lua"
@@ -45,4 +47,4 @@ if [ -f "$IGL" ] && ! grep -Eq 'simpleAiList[[:space:]]*=[[:space:]]*false' "$IG
 fi
 
 echo "Installed KorgAI $VERSION into $TARGET"
-echo "Start BAR and add AI: KorgAI v0.1.38"
+echo "Start BAR and add AI: KorgAI v0.1.39"
