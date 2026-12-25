@@ -38,7 +38,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.44";
+static constexpr const char* KORGAI_VERSION = "0.1.45";
 
 enum class UnitRole {
     Other,
@@ -237,6 +237,7 @@ public:
     std::vector<UnitInfo> ownUnits;
     std::vector<EnemyInfo> enemies;
     std::vector<std::pair<float, float>> allyExtractors;
+    std::vector<std::pair<float, float>> otherTeamExtractors;
     std::vector<std::pair<float, float>> humanStructures;
     int unitBuffer[UNIT_BUFFER];
     int enemyBuffer[UNIT_BUFFER];
@@ -266,6 +267,11 @@ public:
     int lastEnergyFailFrame = -100000;
     int lastFailDiagFrame = -100000;
     int lastFailReclaimScanFrame = -100000;
+    int lastStuckLogFrame = -100000;
+    struct StuckUnitInfo { float x = 0.0f, z = 0.0f; int stationaryTicks = 0; };
+    std::unordered_map<int, StuckUnitInfo> stuckUnits;
+    bool t2OrderLogged = false;
+    bool t2CompleteLogged = false;
     double perfSumMs = 0.0, perfMaxMs = 0.0;
     int perfSamples = 0;
     bool openingComplete = false;
@@ -670,20 +676,7 @@ public:
             enemyBase[2] = mapH - home[2];
             enemyBase[1] = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, enemyBase[0], enemyBase[2]) : home[1];
 
-            float dx = enemyBase[0] - home[0];
-            float dz = enemyBase[2] - home[2];
-            float len = std::sqrt(dx * dx + dz * dz);
-            if (len > 1.0f) {
-                rally[0] = home[0] + dx / len * 750.0f;
-                rally[2] = home[2] + dz / len * 750.0f;
-            } else {
-                rally[0] = home[0]; rally[2] = home[2];
-            }
-            if (rally[0] < 180.0f || rally[2] < 180.0f ||
-                rally[0] > mapW - 180.0f || rally[2] > mapH - 180.0f) {
-                rally[0] = home[0]; rally[2] = home[2];
-            }
-            rally[1] = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rally[0], rally[2]) : home[1];
+            chooseRallyPoint();
         }
         if (factionPrefix.empty() && !commanderName.empty() && commanderName.size() >= 3 &&
             std::isalpha(static_cast<unsigned char>(commanderName[0])) &&
@@ -1481,6 +1474,7 @@ public:
     void collectUnits() {
         ownUnits.clear();
         allyExtractors.clear();
+        otherTeamExtractors.clear();
         humanStructures.clear();
         if (!cb->getFriendlyUnits) return;
         int n = cb->getFriendlyUnits(aiId, unitBuffer, UNIT_BUFFER);
@@ -1502,6 +1496,7 @@ public:
                     float bx = apos[0], bz = apos[2];
                     extractorBasePos(def, apos[0], apos[2], bx, bz);
                     allyExtractors.push_back({bx, bz});
+                    otherTeamExtractors.push_back({bx, bz});
                 }
                 // Detect allied human bases: never drop our buildings inside a
                 // human teammate's base. Teams without an AI controller are
@@ -1569,6 +1564,8 @@ public:
                 float bx = npos[0], bz = npos[2];
                 if (extractorBasePos(udef, npos[0], npos[2], bx, bz)) {}
                 allyExtractors.push_back({bx, bz});
+                int nteam = cb->Unit_getTeam ? cb->Unit_getTeam(aiId, uid) : -1;
+                if (nteam != team) otherTeamExtractors.push_back({bx, bz});
             }
         }
     }
@@ -1627,6 +1624,45 @@ public:
             e.isNuke = isNuke; e.isAntiNuke = isAntiNuke;
             enemies.push_back(e);
         }
+    }
+
+    void chooseRallyPoint() {
+        rally[0] = home[0];
+        rally[2] = home[2];
+        float dx = enemyBase[0] - home[0];
+        float dz = enemyBase[2] - home[2];
+        float len = std::sqrt(dx * dx + dz * dz);
+        float baseAng = (len > 1.0f) ? std::atan2(dz, dx) : 0.0f;
+        bool found = false;
+        float bestX = home[0], bestZ = home[2];
+        if (cb->Map_getElevationAt && len > 1.0f) {
+            static const float offsets[] = {0.0f, 0.35f, -0.35f, 0.70f, -0.70f,
+                                            1.05f, -1.05f, 1.45f, -1.45f, 2.0f, -2.0f,
+                                            2.6f, -2.6f, PI};
+            static const float radii[] = {720.0f, 620.0f, 840.0f, 540.0f};
+            float bestScore = 1e30f;
+            for (float r : radii) {
+                for (float off : offsets) {
+                    float a = baseAng + off;
+                    float x = home[0] + std::cos(a) * r;
+                    float z = home[2] + std::sin(a) * r;
+                    if (!isUnitOpenGround(x, z, 100.0f, 52.0f)) continue;
+                    if (pathCrossesWater(home[0], home[2], x, z)) continue;
+                    float score = std::fabs(off) * 120.0f + std::fabs(r - 720.0f);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestX = x; bestZ = z; found = true;
+                    }
+                }
+                if (found) break;
+            }
+        }
+        if (found) { rally[0] = bestX; rally[2] = bestZ; }
+        rally[1] = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rally[0], rally[2]) : home[1];
+        char rbuf[128];
+        std::snprintf(rbuf, sizeof(rbuf), "base rally at (%.0f,%.0f) fallback=%d",
+                      rally[0], rally[2], int(!found));
+        log(rbuf);
     }
 
     float dist2D(float ax, float az, float bx, float bz) const {
@@ -1735,14 +1771,25 @@ public:
     // getFriendlyUnits() hides neutral units. Detect them separately so a
     // pending task is kept alive (counted) instead of being dropped and
     // duplicated while the nanoframe is still hidden.
-    bool neutralNanoframeNear(int defId, float x, float z, float radius) const {
+    bool neutralNanoframeNear(int defId, float x, float z, float radius,
+                              bool anyExtractor = false) const {
         if (!cb->getNeutralUnitsIn || !cb->Unit_getDef || !cb->Unit_getPos) return false;
         float pos[3] = {x, cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, x, z) : 0.0f, z};
         int ids[64];
         int n = cb->getNeutralUnitsIn(aiId, pos, radius, false, ids, 64);
         n = std::clamp(n, 0, 64);
         for (int i = 0; i < n; ++i) {
-            if (cb->Unit_getDef(aiId, ids[i]) != defId) continue;
+            int ndef = cb->Unit_getDef(aiId, ids[i]);
+            bool match = (ndef == defId);
+            if (!match && anyExtractor) {
+                auto dit = defs.find(ndef);
+                if (dit != defs.end()) {
+                    std::string ln = lower(dit->second.name);
+                    match = dit->second.extractsMetal > 0.01f || contains(ln, "mex") ||
+                            contains(ln, "moho");
+                }
+            }
+            if (!match) continue;
             float upos[3] = {0, 0, 0};
             cb->Unit_getPos(aiId, ids[i], upos);
             if (dist2D(upos[0], upos[2], x, z) < radius) return true;
@@ -1862,10 +1909,23 @@ public:
             float matchR = structureMatchRadius(it->defId);
             float neutralRadius = (it->kind == 0 || it->kind == 12)
                                       ? 140.0f : std::max(matchR, 48.0f);
-            bool neutralSite = neutralNanoframeNear(it->defId, it->x, it->z, neutralRadius);
+            bool neutralSite = neutralNanoframeNear(it->defId, it->x, it->z, neutralRadius,
+                                                     it->kind == 0);
             if (structureExistsNear(it->defId, it->x, it->z, matchR)) {
                 noteActiveBuildSite(it->defId, it->x, it->z);
                 done = true;
+            }
+            // Two allied AIs can still order extractors on the same spot in
+            // the same second (different factions have different mex defs).
+            // Once either nanoframe/ally extractor appears, silently yield the
+            // race instead of logging a giant failed-task diagnostic.
+            if (!done && it->kind == 0) {
+                for (const auto& ep : otherTeamExtractors) {
+                    if (dist2D(ep.first, ep.second, it->x, it->z) < 120.0f) {
+                        done = true;
+                        break;
+                    }
+                }
             }
             // Expensive buildings (gantry/fusion/nuke/LRPC/T2 labs) need many
             // minutes; never time them out on the 2-minute cheap-building timer.
@@ -2151,6 +2211,47 @@ public:
         return std::sqrt(hx * hx + hz * hz);
     }
 
+    float terrainRelief(float x, float z, float radius) const {
+        if (!cb->Map_getElevationAt) return 0.0f;
+        float h0 = cb->Map_getElevationAt(aiId, x, z);
+        float maxDiff = 0.0f;
+        for (int ring = 0; ring < 3; ++ring) {
+            float r = radius * (ring == 0 ? 0.45f : (ring == 1 ? 0.75f : 1.0f));
+            for (int k = 0; k < 12; ++k) {
+                float a = 2.0f * PI * float(k) / 12.0f + 0.17f;
+                float h = cb->Map_getElevationAt(aiId, x + std::cos(a) * r, z + std::sin(a) * r);
+                maxDiff = std::max(maxDiff, std::fabs(h - h0));
+            }
+        }
+        return maxDiff;
+    }
+
+    bool isUnitOpenGround(float x, float z, float radius = 90.0f,
+                          float maxRelief = 50.0f) const {
+        if (!cb->Map_getElevationAt) return true;
+        if (x < 160.0f || z < 160.0f || x > mapW - 160.0f || z > mapH - 160.0f) return false;
+        float h0 = cb->Map_getElevationAt(aiId, x, z);
+        if (h0 < 2.0f) return false;
+        for (int ring = 0; ring < 2; ++ring) {
+            float r = radius * (ring == 0 ? 0.55f : 1.0f);
+            for (int k = 0; k < 8; ++k) {
+                float a = 2.0f * PI * float(k) / 8.0f + 0.31f;
+                float h = cb->Map_getElevationAt(aiId, x + std::cos(a) * r, z + std::sin(a) * r);
+                if (h < 2.0f || std::fabs(h - h0) > maxRelief) return false;
+            }
+        }
+        return true;
+    }
+
+    // Large factories need a clear, reasonably flat apron around their exit
+    // so produced units do not pile against a cliff, hill or shoreline.
+    bool factoryApronClear(int defId, float x, float z) const {
+        if (!cb->Map_getElevationAt) return true;
+        float apron = manufacturingKeepout(defId) + 70.0f;
+        if (!isUnitOpenGround(x, z, apron, 65.0f)) return false;
+        return true;
+    }
+
     bool canBuildAt(int defId, float x, float z) {
         if (!cb->Map_getElevationAt) return false;
         float h = cb->Map_getElevationAt(aiId, x, z);
@@ -2405,6 +2506,7 @@ public:
 
                     // Terrain/water check on the snapped position.
                     if (!canBuildAt(defId, x, z)) continue;
+                    if (mfgDef && !waterDef && !factoryApronClear(defId, x, z)) continue;
 
                     outX = x;
                     outZ = z;
@@ -2860,20 +2962,23 @@ public:
         int desiredFactories = 1 + (effIncome >= 180.0f ? 1 : 0) +
                                (effIncome >= 450.0f ? 1 : 0) +
                                (effIncome >= 900.0f ? 1 : 0);
-        // No T2 rush: the opponent logs stay on T1 for the first 6+ minutes,
-        // opening with power, nano, converter, air plant, radar, 4+ defenses
-        // and mobile army. Unlock T2 only once that meaningful start exists.
-        bool t2Unlocked = frame >= 6 * 60 * 30 && effIncome >= 35.0f &&
+        // 7-minute T2 plan: after the compact opening (lab, power, nano,
+        // converter, air plant, radar, adv-solar and two defenses) start the
+        // first T2 lab around 4:30-5:00 instead of waiting for the old 6:00
+        // gate. With nano support the lab then finishes comfortably before
+        // 7:00. Extra T2 labs still require fusion/nano scale-up.
+        bool t2Unlocked = frame >= 4 * 60 * 30 + 900 && effIncome >= 26.0f &&
                           (airFactoryDef < 0 || nAirFactory >= 1) &&
-                          (radarDef < 0 || nRadar >= 1) &&
-                          (converterDef < 0 || nConverter >= 1) &&
-                          ((defenseDef < 0 && aaDef < 0) || (nDefense + nAA) >= 4) &&
-                          nArmyMobile >= 8;
+                          (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
+                          (advEnergyDef < 0 || (nAdvEnergy + pendAdvEnergy) >= 1) &&
+                          (nanoDef < 0 || (nNano + pendNano) >= 1) &&
+                          ((defenseDef < 0 && aaDef < 0) || (nDefense + nAA) >= 2) &&
+                          nArmyMobile >= 2;
         int desiredAdvFactories = 0;
         if (advFactoryDef >= 0 && nFactory >= 1 && effIncome >= 18.0f && t2Unlocked) {
             desiredAdvFactories = 1;
-            // Extra T2 labs are expensive; follow the opponent logs: only add
-            // them once fusion power and a working nano-tower base exist.
+            // Extra T2 labs are expensive; only add them once fusion power
+            // and a working nano-tower base exist.
             if (nFusion >= 1 && nNano >= 6 && effIncome >= 130.0f) desiredAdvFactories = 2;
             if (nFusion >= 2 && nNano >= 12 && effIncome >= 240.0f) desiredAdvFactories = 3;
             if (nFusion >= 4 && nNano >= 20 && effIncome >= 420.0f) desiredAdvFactories = 4;
@@ -3970,6 +4075,21 @@ public:
                 }
             }
             if (openingDone && !assigned && tryHelpUnfinished(b)) assigned = true;
+            // T2 lab has priority over routine role work once unlocked so the
+            // 7-minute progression target is not starved by eco/expansion.
+            if (!assigned && (nAdvFactory + pendAdvFactory) < desiredAdvFactories) {
+                assigned = tryAdvFactory(b);
+                if (assigned) {
+                    pendAdvFactory++;
+                    if (nAdvFactory == 0 && !t2OrderLogged) {
+                        t2OrderLogged = true;
+                        char tbuf[128];
+                        std::snprintf(tbuf, sizeof(tbuf), "t2 plan: lab ordered at %.1fs (frame=%d)",
+                                      float(frame) / 30.0f, frame);
+                        log(tbuf);
+                    }
+                }
+            }
             // Dedicated worker roles after the basic opening is complete.
             // Each constructor keeps its role all game: extractor workers take
             // metal spots immediately, one power worker keeps generators
@@ -4046,11 +4166,6 @@ public:
                         if (assigned) pendEnergy++;
                     }
                 }
-            }
-            // T2 is gated inside desiredAdvFactories (6 min + basics + army).
-            if (!assigned && (nAdvFactory + pendAdvFactory) < desiredAdvFactories) {
-                assigned = tryAdvFactory(b);
-                if (assigned) pendAdvFactory++;
             }
             // Early expansion: grab metal spots aggressively. The opponent
             // logs hold 30-60 spots by mid-game; our old cap of ~14 let their
@@ -4825,22 +4940,75 @@ public:
         float len = std::sqrt(dx * dx + dz * dz);
         if (len < 1.0f) return false;
         float nx = -dz / len, nz = dx / len;
-        float c1x = wx + nx * 620.0f, c1z = wz + nz * 620.0f;
-        float c2x = wx - nx * 620.0f, c2z = wz - nz * 620.0f;
-        float t1 = threatAt(c1x, c1z), t2 = threatAt(c2x, c2z);
-        float px = (t1 <= t2) ? c1x : c2x;
-        float pz = (t1 <= t2) ? c1z : c2z;
-        px = std::clamp(px, 260.0f, mapW - 260.0f);
-        pz = std::clamp(pz, 260.0f, mapH - 260.0f);
-        if (dist2D(fx, fz, px, pz) < 150.0f) return false;
-        ox = px; oz = pz;
+        bool got = false;
+        float bestThreat = 1e30f, bestX = 0.0f, bestZ = 0.0f;
+        static const float sideDists[] = {620.0f, 900.0f};
+        for (float sd : sideDists) {
+            for (int side = -1; side <= 1; side += 2) {
+                float px = wx + nx * sd * float(side);
+                float pz = wz + nz * sd * float(side);
+                px = std::clamp(px, 260.0f, mapW - 260.0f);
+                pz = std::clamp(pz, 260.0f, mapH - 260.0f);
+                if (!isUnitOpenGround(px, pz, 80.0f, 48.0f)) continue;
+                if (dist2D(fx, fz, px, pz) < 150.0f) continue;
+                float th = threatAt(px, pz);
+                if (th < bestThreat) {
+                    bestThreat = th; bestX = px; bestZ = pz; got = true;
+                }
+            }
+            if (got) break;
+        }
+        if (!got) return false;
+        ox = bestX; oz = bestZ;
         return true;
+    }
+
+    bool findRecoveryWaypoint(float ux, float uz, float tx, float tz,
+                              int unitId, float& ox, float& oz) const {
+        float dx = tx - ux, dz = tz - uz;
+        float len = std::sqrt(dx * dx + dz * dz);
+        float baseAng = (len > 1.0f) ? std::atan2(dz, dx) : 0.0f;
+        int parity = (unitId & 1) ? 1 : -1;
+        static const float offsets[] = {0.65f, 1.05f, 1.55f, 2.05f, 2.55f, 0.35f, 3.0f};
+        static const float radii[] = {230.0f, 150.0f, 330.0f};
+        for (float r : radii) {
+            for (float off : offsets) {
+                float a = baseAng + parity * off;
+                float px = ux + std::cos(a) * r;
+                float pz = uz + std::sin(a) * r;
+                if (!isUnitOpenGround(px, pz, 55.0f, 42.0f)) continue;
+                if (pathCrossesWater(ux, uz, px, pz)) continue;
+                ox = px; oz = pz;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void rallyPointForUnit(const UnitInfo& u, float& x, float& z) const {
+        x = rally[0]; z = rally[2];
+        float a = float((u.id * 37) % 360) * PI / 180.0f;
+        float r = 105.0f + float((u.id / 7) % 3) * 45.0f;
+        float px = rally[0] + std::cos(a) * r;
+        float pz = rally[2] + std::sin(a) * r;
+        if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) { x = px; z = pz; }
     }
 
     void runArmy(int nMex, int nFactory, int nCombat) {
         if (nCombat <= 0) {
             attacking = false;
+            stuckUnits.clear();
             return;
+        }
+        if (frame % 1800 == 0 && !stuckUnits.empty()) {
+            for (auto sit = stuckUnits.begin(); sit != stuckUnits.end();) {
+                bool alive = false;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.id == sit->first && u.isCombat) { alive = true; break; }
+                }
+                if (alive) ++sit;
+                else sit = stuckUnits.erase(sit);
+            }
         }
         updateScoutTarget();
 
@@ -5131,6 +5299,56 @@ public:
                     continue;
                 }
             }
+            bool unitAirNow = false;
+            if (auto dit = defs.find(u.def); dit != defs.end()) unitAirNow = dit->second.isAir;
+
+            // Unstick stationary combat units that still hold a stale move/
+            // fight order on a cliff/water chokepoint. Skip units near enemies
+            // so active fights are not disturbed.
+            auto sit = stuckUnits.find(u.id);
+            if (sit == stuckUnits.end()) {
+                stuckUnits[u.id] = StuckUnitInfo{u.x, u.z, 0};
+            } else {
+                StuckUnitInfo& si = sit->second;
+                if (u.commands <= 0 || dist2D(u.x, u.z, si.x, si.z) > 28.0f) {
+                    si.x = u.x; si.z = u.z; si.stationaryTicks = 0;
+                } else if (!unitAirNow && u.role != UnitRole::Support) {
+                    bool nearEnemy = false;
+                    for (const EnemyInfo& e : enemies) {
+                        if (dist2D(e.x, e.z, u.x, u.z) < 900.0f) { nearEnemy = true; break; }
+                    }
+                    if (!nearEnemy) {
+                        si.stationaryTicks++;
+                        if (si.stationaryTicks >= 12) {
+                            float prefX = tx, prefZ = tz;
+                            if (dist2D(u.x, u.z, prefX, prefZ) < 100.0f) {
+                                prefX = rally[0]; prefZ = rally[2];
+                            }
+                            float rx = 0.0f, rz = 0.0f;
+                            if (findRecoveryWaypoint(u.x, u.z, prefX, prefZ, u.id, rx, rz)) {
+                                float ry = cb->Map_getElevationAt
+                                               ? cb->Map_getElevationAt(aiId, rx, rz) : u.y;
+                                issueFight(u.id, rx, ry, rz);
+                                if (frame - lastStuckLogFrame >= 300) {
+                                    lastStuckLogFrame = frame;
+                                    char sbuf[192];
+                                    std::snprintf(sbuf, sizeof(sbuf),
+                                                  "stuck recovery unit=%s#%d(%d) at (%.0f,%.0f) -> (%.0f,%.0f)",
+                                                  defName(u.def).c_str(), u.id, u.def, u.x, u.z, rx, rz);
+                                    log(sbuf);
+                                }
+                            }
+                            si.x = u.x; si.z = u.z; si.stationaryTicks = 0;
+                            continue;
+                        }
+                    } else {
+                        si.x = u.x; si.z = u.z; si.stationaryTicks = 0;
+                    }
+                } else {
+                    si.x = u.x; si.z = u.z; si.stationaryTicks = 0;
+                }
+            }
+
             if (raiding && std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end()) {
                 if (u.commands == 0 && dist2D(u.x, u.z, rtx, rtz) > 160.0f) {
                     issueFight(u.id, rtx, rty, rtz);
@@ -5149,8 +5367,13 @@ public:
                 if (stagingZone) {
                     if (!nearRally) {
                         // Newly produced reinforcement: walk to the rally point.
+                        // Spread destinations around the rally so a batch does
+                        // not stack on one waypoint.
+                        float rgx = rally[0], rgz = rally[2];
+                        rallyPointForUnit(u, rgx, rgz);
                         if (u.commands == 0 && dist2D(u.x, u.z, rally[0], rally[2]) > 160.0f) {
-                            issueFight(u.id, rally[0], rally[1], rally[2]);
+                            float rgy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rgx, rgz) : rally[1];
+                            issueFight(u.id, rgx, rgy, rgz);
                         }
                         continue;
                     }
@@ -5169,6 +5392,10 @@ public:
             if (!atTarget) {
                 // Gathering at the rally point; do not re-order units already there.
                 if (dist2D(u.x, u.z, rally[0], rally[2]) < 260.0f) continue;
+                float rgx = rally[0], rgz = rally[2];
+                rallyPointForUnit(u, rgx, rgz);
+                uTx = rgx; uTz = rgz;
+                uTy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rgx, rgz) : ty;
             } else if (dist2D(u.x, u.z, uTx, uTz) < 140.0f) {
                 continue;
             }
@@ -5263,6 +5490,13 @@ public:
             if (isCombatDefense(u) && u.def != aaDef && u.def != heavyAADef) nDefense++;
         }
 
+        if (!t2CompleteLogged && nAdvFactory >= 1) {
+            t2CompleteLogged = true;
+            char tbuf[128];
+            std::snprintf(tbuf, sizeof(tbuf), "t2 plan: lab complete at %.1fs (frame=%d)",
+                          float(frame) / 30.0f, frame);
+            log(tbuf);
+        }
         float mIncome = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
 
         assignBuilderTasks(nMex, nEnergy, nAdvEnergy, nFusion, nFactory, nAdvFactory, nGant,

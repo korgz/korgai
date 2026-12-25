@@ -88,6 +88,7 @@ struct World {
     float metalCurrent = 800.0f, energyCurrent = 900.0f;
     std::map<int, int> buildingOrdersByDef;
     int maxConcurrentExpensive = 0;
+    int factoryBuildFrames = 90;
     float minWind = 4.0f, maxWind = 10.0f; // average 7 -> solar preferred
     int humanTeam = -1;
     float humanAvoidX = -1.0f, humanAvoidZ = -1.0f;
@@ -112,6 +113,8 @@ struct World {
     int rejectedAlways = 0;
     int myTeam = 1;
     int buildOrders = 0, fightOrders = 0, chatCount = 0, badCommands = 0, reclaimOrders = 0;
+    int fightBusyFrames = 300;
+    int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
     int mexOrdersAtBlockedSpot = 0;
@@ -338,7 +341,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             // Factory production is handled through factoryQueue only; it does
             // not also create a ground-builder Order.
             g.factoryQueue.push_back({c->unitId, c->toBuildUnitDefId});
-            if (g.factoryQueue.size() == 1) g.factoryFinish[c->unitId] = g.frame + 90;
+            if (g.factoryQueue.size() == 1) g.factoryFinish[c->unitId] = g.frame + g.factoryBuildFrames;
         }
         if (c->toBuildUnitDefId == 3) g.labOrders++;
         g.buildOrdersByDef[c->toBuildUnitDefId]++;
@@ -415,8 +418,10 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             float dz = uit->second.z - c->toPos_posF3[2];
             float d = std::sqrt(dx * dx + dz * dz);
             if (d > g.maxFightDist) g.maxFightDist = d;
+            float th = worldElevation(c->toPos_posF3[0], c->toPos_posF3[2]);
+            if (th < 2.0f || (g.hillR > 0.0f && th > 60.0f)) g.badWaypointOrders++;
         }
-        uit->second.busyUntil = g.frame + 300;
+        uit->second.busyUntil = g.frame + g.fightBusyFrames;
         g.fightOrders++;
         return 0;
     }
@@ -490,7 +495,7 @@ void advanceWorld() {
         int factory = it->first;
         auto fit = g.factoryFinish.find(factory);
         if (fit == g.factoryFinish.end()) {
-            g.factoryFinish[factory] = g.frame + 90;
+            g.factoryFinish[factory] = g.frame + g.factoryBuildFrames;
             ++it;
         } else if (g.frame >= fit->second) {
             Unit nu;
@@ -1063,7 +1068,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.44/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.45/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2138,6 +2143,106 @@ int main() {
     bool ok31 = g.badCommands == 0 && nConv31 >= 1;
     std::printf("econv-name scenario: conv=%d bad=%d\n", nConv31, g.badCommands);
     ok = ok && ok31;
+
+    // Scenario 32: 7-minute T2 plan with realistic build durations. The T2
+    // lab must be ordered after the opening essentials and complete before
+    // the 7-minute mark (12600 frames at 30 fps).
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 55.0f; g.energyIncome = 300.0f;
+    g.buildFrames = 300;
+    g.buildFramesByDef[3] = 900;     // T1 lab 30 s
+    g.buildFramesByDef[24] = 600;    // air plant 20 s
+    g.buildFramesByDef[13] = 2700;   // T2 lab 90 s
+    g.factoryBuildFrames = 600;      // slower factory production (20 s/unit)
+    g.spots.clear();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 5; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 900.0f, 50.0f, 500.0f + r * 850.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(32, &cb) != 0) { std::printf("init32 failed\n"); return 1; }
+    SInitEvent initEvent32{32, &cb, false};
+    pevent(32, EVENT_INIT, &initEvent32);
+    runFrames(32, 420 * 30);
+    pevent(32, EVENT_RELEASE, &rel);
+    prelease(32);
+    int nT2Lab32 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 13) nT2Lab32++;
+    bool ok32 = g.badCommands == 0 && nT2Lab32 >= 1 &&
+                g.logText.find("t2 plan: lab ordered") != std::string::npos &&
+                g.logText.find("t2 plan: lab complete") != std::string::npos;
+    std::printf("fast-t2 scenario: t2labs=%d ordered=%d complete=%d bad=%d\n",
+                nT2Lab32,
+                int(g.logText.find("t2 plan: lab ordered") != std::string::npos),
+                int(g.logText.find("t2 plan: lab complete") != std::string::npos),
+                g.badCommands);
+    ok = ok && ok32;
+
+    // Scenario 33: factories near a hill/shoreline must keep a clear flat
+    // apron away from both, and rally/gather waypoints must not land in water
+    // or on the hill.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.hillX = 700.0f; g.hillZ = 300.0f; g.hillR = 220.0f; g.hillH = 350.0f;
+    g.hasWater = true; g.waterStartX = 950.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 300.0f, 50.0f, 300.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(33, &cb) != 0) { std::printf("init33 failed\n"); return 1; }
+    SInitEvent initEvent33{33, &cb, false};
+    pevent(33, EVENT_INIT, &initEvent33);
+    runFrames(33, 4200);
+    pevent(33, EVENT_RELEASE, &rel);
+    prelease(33);
+    int nLab33 = 0, nFactory33 = 0;
+    bool terrainOk33 = true;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d != 3 && d != 24 && d != 13) continue;
+        if (d == 3) nLab33++;
+        nFactory33++;
+        float fx = kv.second.x, fz = kv.second.z;
+        if (std::sqrt((fx - g.hillX) * (fx - g.hillX) + (fz - g.hillZ) * (fz - g.hillZ)) < 400.0f)
+            terrainOk33 = false;
+        if (fx > g.waterStartX - 180.0f) terrainOk33 = false;
+        for (int k = 0; k < 8; ++k) {
+            float a = 2.0f * 3.14159265f * float(k) / 8.0f;
+            float h = worldElevation(fx + std::cos(a) * 170.0f, fz + std::sin(a) * 170.0f);
+            if (h < 2.0f || (g.hillR > 0.0f && h > 60.0f)) terrainOk33 = false;
+        }
+    }
+    bool ok33 = g.badCommands == 0 && nLab33 >= 1 && nFactory33 >= 1 &&
+                terrainOk33 && g.badWaypointOrders == 0 &&
+                g.logText.find("base rally at") != std::string::npos;
+    std::printf("terrain-factory scenario: lab=%d factories=%d terrainOk=%d badWaypoints=%d bad=%d\n",
+                nLab33, nFactory33, int(terrainOk33), g.badWaypointOrders, g.badCommands);
+    ok = ok && ok33;
+
+    // Scenario 34: a combat unit holding a long stale order while stationary
+    // on rough ground must receive spaced lateral recovery waypoints on open
+    // ground instead of staying stuck forever.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 10.0f; g.energyIncome = 30.0f;
+    g.fightBusyFrames = 1800;
+    g.hillX = 900.0f; g.hillZ = 600.0f; g.hillR = 180.0f; g.hillH = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    g.units[20] = {20, 6, 650.0f, 50.0f, 600.0f, false, -1, 150.0f, 150.0f};
+    if (pinit(34, &cb) != 0) { std::printf("init34 failed\n"); return 1; }
+    SInitEvent initEvent34{34, &cb, false};
+    pevent(34, EVENT_INIT, &initEvent34);
+    runFrames(34, 1500);
+    pevent(34, EVENT_RELEASE, &rel);
+    prelease(34);
+    bool ok34 = g.badCommands == 0 && g.fightOrders >= 3 &&
+                g.badWaypointOrders == 0 &&
+                g.logText.find("stuck recovery") != std::string::npos;
+    std::printf("stuck-recovery scenario: fights=%d badWaypoints=%d log=%d bad=%d\n",
+                g.fightOrders, g.badWaypointOrders,
+                int(g.logText.find("stuck recovery") != std::string::npos), g.badCommands);
+    ok = ok && ok34;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.44**  
+Version: **0.1.45**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.44/` — built AI files
-- `dist/korgai-v0.1.44.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.45/` — built AI files
+- `dist/korgai-v0.1.45.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.44.zip` somewhere.
+2. Extract `dist/korgai-v0.1.45.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.44\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.45\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.44` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.44\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.45` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.45\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.44**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.45**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.44-0.1.44>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.45-0.1.45>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -823,9 +823,29 @@ first factory.
     `KorgAI: perf tick avgMs=... maxMs=... samples=...` to separate AI update
     cost from other engines/AIs/log I/O on the next real match.
 
+- v0.1.45 terrain-safe basing, waypoint unsticking and 7-minute T2 plan:
+  - Factories/large production buildings now require a flat open exit apron
+    (no water, no cliff/hill slope within the keepout ring) before placement;
+    fixes units piling against a hill/shoreline next to a bot lab.
+  - Base rally is chosen on open land toward the enemy (fallback rings around
+    home), threat detours are validated against water/slopes, produced units
+    spread around the rally, and stationary combat units holding a stale
+    order for 12 s get an open lateral recovery waypoint.
+  - T2 lab gate moved from 6:00 to 4:30 with compact opening requirements
+    (T1 lab, air plant, converter, adv solar, nano, 2 defenses+AA, 2+ army,
+    income >= 26), given priority over routine role work and logged as
+    `t2 plan: lab ordered/complete at ...s` so the next match can verify the
+    target; added fast-t2 mock scenario with realistic build/production times
+    asserting T2 completes before 7:00.
+  - Pending metal extractors silently yield to allied/other-team extractors or
+    any-faction hidden extractor nanoframes instead of logging failed-task
+    diagnostics for races on the same spot.
+  - Added 33rd terrain-factory/safe-rally mock scenario (hill + shoreline) and
+    34th stuck-recovery scenario; all 34 mock scenarios pass.
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs thirty-one fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs thirty-four fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
