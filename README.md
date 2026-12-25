@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.40**  
+Version: **0.1.42**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,20 +230,20 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.40/` — built AI files
-- `dist/korgai-v0.1.40.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.42/` — built AI files
+- `dist/korgai-v0.1.42.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.40.zip` somewhere.
+2. Extract `dist/korgai-v0.1.42.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
 the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.40\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.42\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -257,13 +257,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.40` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.40\` and turn off **Settings > Developer >
+Manual install: copy `dist\KorgAI\0.1.42` to
+`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.42\` and turn off **Settings > Developer >
 Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.40**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.42**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.40-0.1.40>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.42-0.1.42>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -769,9 +769,35 @@ first factory.
   - Added 29th mock scenario: allied hidden neutral extractor nanoframe on a
     metal spot must prevent duplicate extractor orders.
 
+- v0.1.41 base-centre build towers and more resource-focused workers:
+  - Nano-tower placement now computes the centroid of base factories, energy,
+    converters and extractors and scores candidate towers by how many key
+    economy/factory buildings fall inside their build range (390+ elmos);
+    clusters still cap at four mutually close towers. Towers no longer start
+    only at the home corner.
+  - Worker role pattern shifted toward economy work: 6 Extractor / 4 Power /
+    4 Converter / 2 Support (was 5/3/3/5); every role still falls through to
+    support/defence/tech when resource work is complete.
+  - Air mock scenario now asserts nano coverage: at least one nano tower
+    reaches a production factory and at least three reach energy/converter
+    buildings.
+
+- v0.1.42 construction resource cushion:
+  - Added a metal budget gate for new buildings after opening: committed cost of
+    unfinished own structures + pending build tasks may not exceed
+    `55% of current metal + 10 seconds of metal income`; the very first project
+    is always allowed so cheap/essential starts cannot deadlock.
+  - Added an energy-pressure gate: buildings costing >200 energy are deferred
+    when stored energy is below 8% (min 100) and income is not above usage.
+  - Active-site helpers (`tryHelpUnfinished`, e.g. gantry resume/assist) bypass
+    the gate so an existing project can always be finished.
+  - Added 30th mock scenario: low bank/income with many idle constructors may
+    start multiple expensive buildings sequentially, but never more than one
+    expensive building at a time (`maxConcurrent=1`).
+
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs twenty-nine fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs thirty fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

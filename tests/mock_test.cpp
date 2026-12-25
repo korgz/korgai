@@ -85,6 +85,9 @@ struct World {
     float home[3] = {200.0f, 10.0f, 200.0f};
     std::vector<float> spots = {260.0f, 50.0f, 240.0f, 420.0f, 50.0f, 360.0f, 520.0f, 50.0f, 520.0f, 1450.0f, 50.0f, 1000.0f};
     float metalIncome = 4.0f, energyIncome = 30.0f;
+    float metalCurrent = 800.0f, energyCurrent = 900.0f;
+    std::map<int, int> buildingOrdersByDef;
+    int maxConcurrentExpensive = 0;
     float minWind = 4.0f, maxWind = 10.0f; // average 7 -> solar preferred
     int humanTeam = -1;
     float humanAvoidX = -1.0f, humanAvoidZ = -1.0f;
@@ -313,6 +316,15 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
                     g.units[nf.id] = nf;
                 }
             }
+            {
+                int activeExp = 0;
+                for (const auto& o : g.orders) {
+                    if (o.factory || g.frame >= o.finishFrame) continue;
+                    auto od = g.defs.find(o.def);
+                    if (od != g.defs.end() && od->second.metal > 110.0f) activeExp++;
+                }
+                g.maxConcurrentExpensive = std::max(g.maxConcurrentExpensive, activeExp);
+            }
             if (g.spawnNeutralFrames) {
                 Unit nf;
                 nf.id = g.nextUnitId++;
@@ -330,6 +342,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         }
         if (c->toBuildUnitDefId == 3) g.labOrders++;
         g.buildOrdersByDef[c->toBuildUnitDefId]++;
+        if (!factory) g.buildingOrdersByDef[c->toBuildUnitDefId]++;
         g.buildOrders++;
         return 0;
     }
@@ -791,7 +804,7 @@ const char* fakeOptionValue(int, const char* key) {
     auto it = g.options.find(key);
     return it == g.options.end() ? nullptr : it->second.c_str();
 }
-float fakeEcoCurrent(int, int res) { return res == 0 ? 800.0f : 900.0f; }
+float fakeEcoCurrent(int, int res) { return res == 0 ? g.metalCurrent : g.energyCurrent; }
 float fakeEcoIncome(int, int res) { return res == 0 ? g.metalIncome : g.energyIncome; }
 float fakeEcoUsage(int, int res) { return res == 0 ? 0.0f : 10.0f; }
 float fakeEcoStorage(int, int res) { return res == 0 ? 1000.0f : 1000.0f; }
@@ -1050,7 +1063,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.40/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.42/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1209,6 +1222,20 @@ int main() {
     std::vector<std::pair<float, float>> nanoPos;
     for (auto& kv : g.units)
         if (kv.second.def == 16) nanoPos.push_back({kv.second.x, kv.second.z});
+    int nanoCoverFac = 0, nanoCoverEcon = 0;
+    for (auto& a : g.units) {
+        if (a.second.def != 16 && a.second.def != 61) continue;
+        bool fac = false, econ = false;
+        for (auto& b : g.units) {
+            int d = b.second.def;
+            if (std::sqrt((a.second.x-b.second.x)*(a.second.x-b.second.x) +
+                          (a.second.z-b.second.z)*(a.second.z-b.second.z)) > 400.0f) continue;
+            if (d == 3 || d == 13 || d == 21 || d == 24 || d == 39 || d == 40) fac = true;
+            if (d == 4 || d == 58 || d == 23 || d == 30 || d == 31 || d == 32) econ = true;
+        }
+        if (fac) nanoCoverFac++;
+        if (econ) nanoCoverEcon++;
+    }
     int maxNanoCluster = 0;
     for (const auto& a : nanoPos) {
         int c = 0;
@@ -1218,9 +1245,10 @@ int main() {
         }
         maxNanoCluster = std::max(maxNanoCluster, c);
     }
-    std::printf("air scenario: build=%d fight=%d reclaim=%d guard=%d repair=%d resurrect=%d stockpile=%d launch=%d bad=%d nanoCluster=%d factoryClear=%.0f t2NearLab=%.0f t2NearNano=%.0f heavyAA=%d advRadar=%d\n",
+    std::printf("air scenario: build=%d fight=%d reclaim=%d guard=%d repair=%d resurrect=%d stockpile=%d launch=%d bad=%d nanoCluster=%d nanoCoverFac=%d nanoCoverEcon=%d factoryClear=%.0f t2NearLab=%.0f t2NearNano=%.0f heavyAA=%d advRadar=%d\n",
                 g.buildOrders, g.fightOrders, g.reclaimOrders, g.guardOrders, g.repairOrders,
                 g.resurrectOrders, g.stockpileOrders, g.launchOrders, g.badCommands, maxNanoCluster,
+                nanoCoverFac, nanoCoverEcon,
                 minFactoryOther, t2LabDist, t2NanoDist, nHeavyAA, nAdvRadar);
     std::printf("air units: aaStatic=%d aaUnit=%d nano=%d advNano=%d advFactory=%d mix=%d gantry=%d t3=%d advEnergy=%d airFactory=%d airUnit=%d advMex=%d fusion=%d conv=%d jam=%d def=%d anti=%d nuke=%d lrpc=%d rez=%d t1Ctor=%d t2Ctor=%d exploiter=%d baseGuard=%d droneGuard=%d\n",
                 nAAStatic, nAAUnit, nNano, nAdvNano, nAdvFac, nMix, nGantry, nT3, nAdvEnergy, nAirFactory,
@@ -1234,7 +1262,8 @@ int main() {
                g.resurrectOrders >= 1 && g.stockpileOrders >= 1 && g.launchOrders >= 1 &&
                nT1Ctor >= 10 && nT2Ctor >= 10 && nExploiter == 0 && nArmfark == 0 &&
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
-               nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
+               nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 &&
+               nanoCoverFac >= 1 && nanoCoverEcon >= 3 && minFactoryOther >= 185.0f &&
                t2LabDist >= 0.0f && t2LabDist <= 1400.0f &&
                t2NanoDist >= 0.0f && t2NanoDist <= 450.0f;
     ok = ok && ok2;
@@ -2038,6 +2067,57 @@ int main() {
     std::printf("neutral-ally-mex scenario: mex=%d blockedOrders=%d bad=%d\n",
                 nMex29, g.mexOrdersAtBlockedSpot, g.badCommands);
     ok = ok && ok29;
+
+    // Scenario 30: resource cushion. With a low bank/income and all opening
+    // basics already present, idle builders must not start multiple expensive
+    // buildings simultaneously and drain metal needed by factories.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 80.0f;
+    g.metalCurrent = 30.0f; g.energyCurrent = 300.0f;
+    g.spots = {600.0f, 50.0f, 500.0f, 1000.0f, 50.0f, 600.0f,
+               1500.0f, 50.0f, 700.0f, 2000.0f, 50.0f, 900.0f,
+               2400.0f, 50.0f, 1100.0f, 2800.0f, 50.0f, 1400.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    int nid30 = 1000;
+    auto seed30 = [&](int def, float x, float z) {
+        Unit u;
+        u.id = nid30++;
+        u.def = def; u.x = x; u.z = z; u.team = 1;
+        u.health = g.defs[def].health; u.maxHealth = u.health;
+        g.units[u.id] = u;
+    };
+    for (int i = 0; i < 6; ++i) seed30(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+    seed30(3, 500.0f, 300.0f);      // T1 lab
+    for (int i = 0; i < 4; ++i) seed30(4, 700.0f + i * 80.0f, 300.0f); // 4 power
+    seed30(16, 800.0f, 400.0f);     // nano
+    seed30(31, 900.0f, 400.0f);     // converter
+    seed30(19, 700.0f, 500.0f);     // AA
+    seed30(7, 800.0f, 500.0f);      // LLT
+    seed30(7, 900.0f, 500.0f);      // LLT
+    seed30(19, 1000.0f, 500.0f);    // AA (4 defenses total)
+    seed30(24, 1100.0f, 300.0f);    // air plant
+    seed30(12, 1200.0f, 400.0f);    // radar
+    for (int i = 0; i < 8; ++i) seed30(15, 1300.0f + i * 40.0f, 500.0f); // army
+    for (int i = 0; i < 6; ++i) seed30(5, 900.0f + i * 50.0f, 700.0f);   // constructors
+    if (pinit(30, &cb) != 0) { std::printf("init30 failed\n"); return 1; }
+    SInitEvent initEvent30{30, &cb, false};
+    pevent(30, EVENT_INIT, &initEvent30);
+    runFrames(30, 360);
+    pevent(30, EVENT_RELEASE, &rel);
+    prelease(30);
+    int expensiveOrders30 = 0;
+    for (auto& kv : g.buildingOrdersByDef) {
+        auto dit = g.defs.find(kv.first);
+        if (dit != g.defs.end() && dit->second.metal > 110.0f)
+            expensiveOrders30 += kv.second;
+    }
+    bool ok30 = g.badCommands == 0 && expensiveOrders30 >= 1 &&
+                g.maxConcurrentExpensive <= 1;
+    std::printf("budget-cushion scenario: expensiveOrders=%d maxConcurrent=%d bad=%d\n",
+                expensiveOrders30, g.maxConcurrentExpensive, g.badCommands);
+    ok = ok && ok30;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
