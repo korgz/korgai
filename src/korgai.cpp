@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.28";
+static constexpr const char* KORGAI_VERSION = "0.1.29";
 
 enum class UnitRole {
     Other,
@@ -168,7 +168,7 @@ public:
     std::unordered_map<int, int> lastNukeLaunchFrame;
     std::unordered_map<int, int> recentFeatureOrders;
     std::unordered_map<int, int> failedSiteReclaimFrame;
-    int difficulty = 2; // 0=easy, 1=normal, 2=hard (default strongest)
+    int difficulty = 2; // fixed Superior difficulty (no difficulty option)
     int aggression = 1; // 0=defensive, 1=normal, 2=aggressive
     int factoryChoiceMode = -1; // -1=random, 0=bots, 1=vehicles
     bool preferVehicleFactory = false;
@@ -408,17 +408,9 @@ public:
         if (cb->Map_getMaxWind) maxWind = cb->Map_getMaxWind(aiId);
         avgWind = (minWind + maxWind) * 0.5f;
 
-        // Optional lobby AI options (data/AIOptions.lua). Missing callback or
-        // unset option keeps the balanced defaults.
+        // Optional lobby AI options (data/AIOptions.lua). Difficulty is fixed
+        // to Superior; stale difficulty option values from old configs are ignored.
         if (cb->SkirmishAI_OptionValues_getValueByKey) {
-            const char* d = cb->SkirmishAI_OptionValues_getValueByKey(aiId, "difficulty");
-            if (d) {
-                std::string dv = lower(d);
-                if (dv == "easy" || dv == "0") difficulty = 0;
-                else if (dv == "hard" || dv == "2" || dv == "hardest" || dv == "3") difficulty = 2;
-                else if (dv == "normal" || dv == "1") difficulty = 1;
-                else difficulty = 2; // unknown/missing values -> strongest default
-            }
             const char* a = cb->SkirmishAI_OptionValues_getValueByKey(aiId, "aggression");
             if (a) {
                 std::string av = lower(a);
@@ -440,9 +432,7 @@ public:
         // our first spawned unit on the first update (see discoverDefs).
         ready = true;
         {
-            std::string msg = "initialized options difficulty=" +
-                std::string(difficulty == 0 ? "easy" : (difficulty == 2 ? "hard" : "normal")) +
-                " aggression=" +
+            std::string msg = "initialized options difficulty=superior aggression=" +
                 std::string(aggression == 0 ? "defensive" : (aggression == 2 ? "aggressive" : "normal")) +
                 " factorytype=" +
                 std::string(factoryChoiceMode < 0 ? "auto" : (factoryChoiceMode == 1 ? "vehicles" : "bots")) +
@@ -479,12 +469,9 @@ public:
         return lower(d.name).rfind(factionPrefix, 0) == 0;
     }
 
-    // Difficulty affects decision thresholds (not resource cheats): hard sees
-    // effective income 30% higher for expansion/factory/support targets and
-    // commits to pushes slightly earlier. Hard is the default.
-    float difficultyIncomeMult() const {
-        return (difficulty == 0) ? 0.80f : ((difficulty == 2) ? 1.30f : 1.0f);
-    }
+    // Single fixed Superior difficulty: decisions use a 1.30x effective income
+    // estimate (no resource cheats) and commit to pushes slightly earlier.
+    float difficultyIncomeMult() const { return 1.30f; }
 
     // Compact role table used for production mix and threat response, not
     // hard build orders. Unknown factions/units fall back to stat-based roles.
@@ -4227,9 +4214,8 @@ public:
         // This replaces the old behaviour where every unit ran at the enemy
         // alone as soon as it left the factory (a trickle).
         int attackSize = 4 + nFactory * 2 + nMex / 4;
-        // Hard commits to pushes a bit earlier; easy gathers a larger group.
-        if (difficulty == 2) attackSize = std::max(2, (attackSize * 85) / 100);
-        else if (difficulty == 0) attackSize = (attackSize * 115) / 100;
+        // Superior commits to pushes a bit earlier.
+        attackSize = std::max(2, (attackSize * 85) / 100);
         if (aggression == 0) attackSize = (attackSize * 5) / 4;
         else if (aggression == 2) attackSize = std::max(2, (attackSize * 3) / 4);
         if (defend) {

@@ -925,7 +925,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.28/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.29/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -975,7 +975,7 @@ int main() {
     bool ownHome = g.logText.find("home=(200,200)") != std::string::npos;
     bool ok = g.buildOrders > 0 && g.reclaimOrders > 0 && g.badCommands == 0 &&
               nMex >= 1 && nEnergy >= 1 && nFactory >= 1 && nCombat >= 1 && nJeth == 0 && ownHome &&
-              g.logText.find("difficulty=hard") != std::string::npos &&
+              g.logText.find("difficulty=superior") != std::string::npos &&
               g.logText.find("diff=2") != std::string::npos;
 
     // Scenario 2: high income, enemy aircraft near base, damaged commander.
@@ -1228,7 +1228,7 @@ int main() {
     // Scenario 8: lobby options are parsed.
     g = World{};
     setupDefs();
-    g.options["difficulty"] = "hard";
+    g.options["difficulty"] = "easy"; // stale option must be ignored
     g.options["aggression"] = "aggressive";
     g.options["factorytype"] = "vehicles";
     g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
@@ -1239,7 +1239,7 @@ int main() {
     pevent(8, EVENT_RELEASE, &rel);
     prelease(8);
     bool ok8 = g.badCommands == 0 &&
-               g.logText.find("difficulty=hard aggression=aggressive factorytype=vehicles") != std::string::npos &&
+               g.logText.find("difficulty=superior aggression=aggressive factorytype=vehicles") != std::string::npos &&
                g.logText.find("diff=2 aggr=2") != std::string::npos;
     std::printf("options scenario: parsed=%d bad=%d\n", int(ok8), g.badCommands);
     ok = ok && ok8;
