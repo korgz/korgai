@@ -37,7 +37,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.29";
+static constexpr const char* KORGAI_VERSION = "0.1.30";
 
 enum class UnitRole {
     Other,
@@ -250,6 +250,9 @@ public:
     int producedCounter = 0;
     int taskRotation = 0;
     int supportRotation = 0;
+    enum class WorkerRole { Support, Extractor, Power, Converter };
+    std::unordered_map<int, WorkerRole> workerRoles;
+    unsigned int workerRoleCounter = 0;
     int raidCount = 0;
     int lastChatFrame = -10000;
     int lastEnergyFailFrame = -100000;
@@ -2033,7 +2036,9 @@ public:
             if (threat > 2600.0f) continue;
             float fromD = dist2D(fromX, fromZ, sx, sz);
             float score = fromD + std::min(4000.0f, threat * 1.5f);
-            if (preferIsland && !reachableByLand) score -= 8000.0f;
+            // Prefer nearby water-crossing/island spots, but never send a
+            // constructor across the map while closer land spots are open.
+            if (preferIsland && !reachableByLand) score = fromD * 0.60f + std::min(4000.0f, threat * 1.5f);
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -2508,6 +2513,45 @@ public:
         if (!threatDirection(tx, tz)) {
             tx = enemyBase[0];
             tz = enemyBase[2];
+        }
+    }
+
+    void ensureWorkerRoles() {
+        static const WorkerRole pattern[16] = {
+            WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter, WorkerRole::Extractor,
+            WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Power, WorkerRole::Converter,
+            WorkerRole::Extractor, WorkerRole::Support, WorkerRole::Extractor, WorkerRole::Power,
+            WorkerRole::Converter, WorkerRole::Extractor, WorkerRole::Support, WorkerRole::Extractor
+        };
+        std::vector<const UnitInfo*> fresh;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            bool isCom = contains(lower(defName(u.def)), "com");
+            if (!isCom && !isRealConstructorDef(u.def)) continue;
+            if (workerRoles.find(u.id) != workerRoles.end()) continue;
+            fresh.push_back(&u);
+        }
+        std::sort(fresh.begin(), fresh.end(), [](const UnitInfo* a, const UnitInfo* b) {
+            return a->id < b->id;
+        });
+        for (const UnitInfo* up : fresh) {
+            const UnitInfo& u = *up;
+            bool isCom = contains(lower(defName(u.def)), "com");
+            if (isCom) {
+                workerRoles[u.id] = WorkerRole::Support;
+                continue;
+            }
+            // Water/air-capable constructors are the only ones that can claim
+            // island/water-separated spots, so keep them on extractor duty.
+            bool waterMover = false;
+            auto dit = defs.find(u.def);
+            if (dit != defs.end()) {
+                const DefInfo& d = dit->second;
+                waterMover = d.isAir || d.maxWaterDepth >= 100.0f || isWaterOnlyDef(u.def);
+            }
+            if (hoverCtorDef >= 0 && u.def == hoverCtorDef) waterMover = true;
+            if (waterMover) workerRoles[u.id] = WorkerRole::Extractor;
+            else workerRoles[u.id] = pattern[(workerRoleCounter++) % 16];
         }
     }
 
@@ -3416,11 +3460,28 @@ public:
             return true;
         };
 
+        int openingPowerCount = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
+        bool openingDone = ((nFactory >= 1 && openingPowerCount >= 4) &&
+                            (nanoDef < 0 || (nNano + pendNano) >= 1) &&
+                            (aaDef < 0 || (nAA + pendAA) >= 1) &&
+                            (defenseDef < 0 || (nDefense + pendDef) >= 1) &&
+                            (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
+                            (airFactoryDef < 0 || (nAirFactory + pendAirFactory) >= 1) &&
+                            (radarDef < 0 || (nRadar + pendRadar) >= 1) &&
+                            ((defenseDef < 0 && aaDef < 0) ||
+                             (nDefense + pendDef + nAA + pendAA) >= 4) &&
+                            nMex >= 6) ||
+                           frame >= 4 * 60 * 30;
+        ensureWorkerRoles();
+
         std::vector<int> usedFeatures;
         std::vector<int> usedRepairs;
         for (int idx : idle) {
             const UnitInfo& b = ownUnits[idx];
             bool assigned = false;
+            int energyEff = nEnergy + 2 * nAdvEnergy + 4 * nFusion;
+            int earlyPowerTarget = 4;
+            int powerCeiling = std::max(desiredEnergy + 2, earlyPowerTarget + 2);
 
             // Resurrection bots look for wreckage first; if nothing is
             // resurrectable they fall through and act as ordinary builders.
@@ -3428,110 +3489,159 @@ public:
                 assigned = tryResurrect(b, usedFeatures);
             }
 
-            // Hardcoded early build sequence modelled on the opponent logs:
-            //   0) T1 land factory immediately
-            //   1) 2 solar bootstrap (no energy cost) then 4 cheap generators
-            //   2) nano tower, 1 AA + 1 defense, first converter
-            //   3) air plant, radar, third/fourth defensive tower
-            //   4) constructors claim nearby metal spots; T2 stays locked
-            //      until six minutes plus those basics and an army exist.
-            bool isCom = contains(lower(defName(b.def)), "com");
-            bool energyStalled = (nFactory == 0 && (frame - lastEnergyFailFrame) < 900);
-            int nBasicPower = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
+            if (!openingDone) {
+                // Hardcoded early build sequence modelled on the opponent logs:
+                //   0) T1 land factory immediately
+                //   1) 2 solar bootstrap (no energy cost) then 4 cheap generators
+                //   2) nano tower, 1 AA + 1 defense, first converter
+                //   3) air plant, radar, third/fourth defensive tower
+                //   4) constructors claim nearby metal spots; T2 stays locked
+                //      until six minutes plus those basics and an army exist.
+                bool isCom = contains(lower(defName(b.def)), "com");
+                bool energyStalled = (nFactory == 0 && (frame - lastEnergyFailFrame) < 900);
+                int nBasicPower = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
 
-            // 0) First T1 factory before anything else.
-            if (!assigned && (nFactory + pendFactory) < 1) {
-                assigned = tryFactory(b);
-                if (assigned) pendFactory++;
+                // 0) First T1 factory before anything else.
+                if (!assigned && (nFactory + pendFactory) < 1) {
+                    assigned = tryFactory(b);
+                    if (assigned) pendFactory++;
+                }
+                // Fallback if a factory placement is blocked/rejected: keep some
+                // power and one mex coming so the opening cannot deadlock.
+                if (!assigned && nFactory == 0 && (nEnergy + pendEnergy) < 1 && !energyStalled) {
+                    int use = (preferWind && windDef >= 0) ? windDef : solarDef;
+                    assigned = tryEnergy(b, use);
+                    if (!assigned && use != windDef && windDef >= 0) assigned = tryEnergy(b, windDef);
+                    if (assigned) pendEnergy++;
+                }
+                if (!assigned && nFactory == 0 && (nMex + pendMex) < 1) {
+                    assigned = tryMex(b);
+                    if (assigned) pendMex++;
+                }
+                // 1) After paying for the lab, two solar panels bootstrap energy
+                // without requiring energy (wind costs 175 energy each in BAR).
+                if (!assigned && (nFactory + pendFactory) >= 1 && nBasicPower < 2 && solarDef >= 0) {
+                    assigned = tryEnergy(b, solarDef);
+                    if (!assigned && windDef >= 0 && windDef != solarDef) assigned = tryEnergy(b, windDef);
+                    if (assigned) pendEnergy++;
+                }
+                if (!assigned && (nFactory + pendFactory) >= 1 && nBasicPower < 4) {
+                    assigned = tryEnergy(b);
+                    if (!assigned && solarDef >= 0 && solarDef != energyDef) assigned = tryEnergy(b, solarDef);
+                    if (assigned) pendEnergy++;
+                }
+                // 2) First nano tower must be built by a constructor (commanders
+                // cannot build nanotc in BAR). Do this before sending constructors
+                // off to metal spots, otherwise air/radar/nano support deadlocks.
+                if (!assigned && nFactory >= 1 && !isCom && nanoDef >= 0 &&
+                    (nNano + pendNano) < 1) {
+                    assigned = tryNano(b);
+                    if (assigned) pendNano++;
+                }
+                // Early mexes: commander/constructors grab nearby spots immediately.
+                if (!assigned && nFactory >= 1 && (nMex + pendMex) < 2 && nBasicPower >= 2) {
+                    assigned = tryMex(b);
+                    if (assigned) pendMex++;
+                }
+                if (!assigned && nFactory >= 1 && !isCom && (nMex + pendMex) < 6) {
+                    assigned = tryMex(b);
+                    if (assigned) pendMex++;
+                }
+                // Base AA and light defense.
+                if (!assigned && nFactory >= 1 && (nAA + pendAA) < 1) {
+                    assigned = tryAA(b);
+                    if (assigned) pendAA++;
+                }
+                if (!assigned && nFactory >= 1 && (nDefense + pendDef) < 1) {
+                    assigned = tryDefense(b);
+                    if (assigned) pendDef++;
+                }
+                if (!assigned && nFactory >= 1 && (nConverter + pendConverter) < 1 &&
+                    allowConverter) {
+                    assigned = tryConverter(b);
+                    if (assigned) pendConverter++;
+                }
+                // 3) Early air plant, 3rd tower, radar, 4th tower (independent of
+                // nano completion so the commander can keep building).
+                if (!assigned && nFactory >= 1 && airFactoryDef >= 0 &&
+                    (nAirFactory + pendAirFactory) < 1 && nBasicPower >= 4) {
+                    assigned = tryAirFactory(b);
+                    if (assigned) pendAirFactory++;
+                }
+                if (!assigned && nFactory >= 1 &&
+                    (nDefense + pendDef + nAA + pendAA) < 3) {
+                    if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
+                    else if (tryDefense(b)) { pendDef++; assigned = true; }
+                }
+                if (!assigned && nFactory >= 1 && radarDef >= 0 &&
+                    (nRadar + pendRadar) < 1) {
+                    assigned = tryRadar(b);
+                    if (assigned) pendRadar++;
+                }
+                if (!assigned && nFactory >= 1 &&
+                    (nDefense + pendDef + nAA + pendAA) < 4) {
+                    if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
+                    else if (tryDefense(b)) { pendDef++; assigned = true; }
+                }
+                // 4) Second nano once a constructor is free.
+                if (!assigned && nFactory >= 1 && nanoDef >= 0 &&
+                    (nNano + pendNano) < 2 && (nAirFactory + pendAirFactory) >= 1) {
+                    assigned = tryNano(b);
+                    if (assigned) pendNano++;
+                }
+                // Emergency power deficit still jumps the queue (e.g., attack or
+                // several simultaneous factories/converters).
+                bool needEarlyPower = (energyLow && (powerDeficit || (energyEff + pendEnergy) < powerCeiling));
+                if (!assigned && needEarlyPower) {
+                    assigned = tryEnergy(b);
+                    if (assigned) pendEnergy++;
+                }
             }
-            // Fallback if a factory placement is blocked/rejected: keep some
-            // power and one mex coming so the opening cannot deadlock.
-            if (!assigned && nFactory == 0 && (nEnergy + pendEnergy) < 1 && !energyStalled) {
-                int use = (preferWind && windDef >= 0) ? windDef : solarDef;
-                assigned = tryEnergy(b, use);
-                if (!assigned && use != windDef && windDef >= 0) assigned = tryEnergy(b, windDef);
-                if (assigned) pendEnergy++;
-            }
-            if (!assigned && nFactory == 0 && (nMex + pendMex) < 1) {
-                assigned = tryMex(b);
-                if (assigned) pendMex++;
-            }
-            // 1) After paying for the lab, two solar panels bootstrap energy
-            // without requiring energy (wind costs 175 energy each in BAR).
-            if (!assigned && (nFactory + pendFactory) >= 1 && nBasicPower < 2 && solarDef >= 0) {
-                assigned = tryEnergy(b, solarDef);
-                if (!assigned && windDef >= 0 && windDef != solarDef) assigned = tryEnergy(b, windDef);
-                if (assigned) pendEnergy++;
-            }
-            if (!assigned && (nFactory + pendFactory) >= 1 && nBasicPower < 4) {
-                assigned = tryEnergy(b);
-                if (!assigned && solarDef >= 0 && solarDef != energyDef) assigned = tryEnergy(b, solarDef);
-                if (assigned) pendEnergy++;
-            }
-            // Constructors claim early mexes in parallel with commander power.
-            if (!assigned && nFactory >= 1 && !isCom && (nMex + pendMex) < 6) {
-                assigned = tryMex(b);
-                if (assigned) pendMex++;
-            }
-            if (!assigned && nFactory >= 1 && (nMex + pendMex) < 2 && nBasicPower >= 2) {
-                assigned = tryMex(b);
-                if (assigned) pendMex++;
-            }
-            // 2) First nano tower, base AA and light defense.
-            if (!assigned && nFactory >= 1 && nanoDef >= 0 && (nNano + pendNano) < 1) {
-                assigned = tryNano(b);
-                if (assigned) pendNano++;
-            }
-            if (!assigned && nFactory >= 1 && (nAA + pendAA) < 1) {
-                assigned = tryAA(b);
-                if (assigned) pendAA++;
-            }
-            if (!assigned && nFactory >= 1 && (nDefense + pendDef) < 1) {
-                assigned = tryDefense(b);
-                if (assigned) pendDef++;
-            }
-            if (!assigned && nFactory >= 1 && (nConverter + pendConverter) < 1 &&
-                allowConverter) {
-                assigned = tryConverter(b);
-                if (assigned) pendConverter++;
-            }
-            // 3) Early air plant, 3rd tower, radar, 4th tower.
-            if (!assigned && nFactory >= 1 && airFactoryDef >= 0 &&
-                (nAirFactory + pendAirFactory) < 1 && nBasicPower >= 4 &&
-                (nNano + pendNano) >= 1) {
-                assigned = tryAirFactory(b);
-                if (assigned) pendAirFactory++;
-            }
-            if (!assigned && nFactory >= 1 &&
-                (nDefense + pendDef + nAA + pendAA) < 3) {
-                if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
-                else if (tryDefense(b)) { pendDef++; assigned = true; }
-            }
-            if (!assigned && nFactory >= 1 && radarDef >= 0 &&
-                (nRadar + pendRadar) < 1 && (nNano + pendNano) >= 1) {
-                assigned = tryRadar(b);
-                if (assigned) pendRadar++;
-            }
-            if (!assigned && nFactory >= 1 &&
-                (nDefense + pendDef + nAA + pendAA) < 4) {
-                if ((nAA + pendAA) < 2 && tryAA(b)) { pendAA++; assigned = true; }
-                else if (tryDefense(b)) { pendDef++; assigned = true; }
-            }
-            // 4) Second nano and more power once basics exist.
-            if (!assigned && nFactory >= 1 && nanoDef >= 0 &&
-                (nNano + pendNano) < 2 && (nAirFactory + pendAirFactory) >= 1) {
-                assigned = tryNano(b);
-                if (assigned) pendNano++;
-            }
-            // Emergency power deficit still jumps the queue (e.g., attack or
-            // several simultaneous factories/converters).
-            int energyEff = nEnergy + 2 * nAdvEnergy + 4 * nFusion;
-            int earlyPowerTarget = 4;
-            int powerCeiling = std::max(desiredEnergy + 2, earlyPowerTarget + 2);
-            bool needEarlyPower = (energyLow && (powerDeficit || (energyEff + pendEnergy) < powerCeiling));
-            if (!assigned && needEarlyPower) {
-                assigned = tryEnergy(b);
-                if (assigned) pendEnergy++;
+            // Dedicated worker roles after the basic opening is complete.
+            // Each constructor keeps its role all game: extractor workers take
+            // metal spots immediately, one power worker keeps generators
+            // coming, converter workers turn surplus energy into metal, and
+            // support workers/commander handle defence/tech/factories.
+            if (!assigned && openingDone) {
+                WorkerRole role = WorkerRole::Support;
+                auto rit = workerRoles.find(b.id);
+                if (rit != workerRoles.end()) role = rit->second;
+                if (role == WorkerRole::Extractor) {
+                    if (tryMex(b)) {
+                        pendMex++;
+                        assigned = true;
+                    } else if (tryMexUpgrade(b)) {
+                        assigned = true;
+                    }
+                } else if (role == WorkerRole::Power) {
+                    int totalPowerNow = nEnergy + pendEnergy;
+                    int currentEnergyEff = nEnergy + 2 * nAdvEnergy + 4 * nFusion;
+                    bool needPower = (totalPowerNow < 2 && solarDef >= 0) ||
+                                     totalPowerNow < 4 || energyLow || powerDeficit ||
+                                     (currentEnergyEff + pendEnergy) < desiredEnergy;
+                    if (needPower) {
+                        if (totalPowerNow < 2 && solarDef >= 0) {
+                            assigned = tryEnergy(b, solarDef);
+                            if (!assigned && windDef >= 0 && windDef != solarDef)
+                                assigned = tryEnergy(b, windDef);
+                        } else {
+                            assigned = tryEnergy(b);
+                        }
+                        if (assigned) pendEnergy++;
+                    } else if (!energyLow && (nAdvEnergy + pendAdvEnergy) < desiredAdvEnergy) {
+                        assigned = tryAdvEnergy(b);
+                        if (assigned) pendAdvEnergy++;
+                    }
+                } else if (role == WorkerRole::Converter) {
+                    if ((nConverter + pendConverter) < desiredConverters && allowConverter) {
+                        assigned = tryConverter(b);
+                        if (assigned) pendConverter++;
+                    } else if (energyLow || powerDeficit ||
+                               (nEnergy + 2 * nAdvEnergy + 4 * nFusion + pendEnergy) < desiredEnergy) {
+                        assigned = tryEnergy(b);
+                        if (assigned) pendEnergy++;
+                    }
+                }
             }
             // T2 is gated inside desiredAdvFactories (6 min + basics + army).
             if (!assigned && (nAdvFactory + pendAdvFactory) < desiredAdvFactories) {
@@ -3721,7 +3831,11 @@ public:
             if (has(id)) keys++;
         }
         int breadth = std::min(20, int(d.buildOptions.size()) / 2);
-        return keys * 10 + breadth;
+        // Amphibious construction vehicles have more build options but are
+        // slower, shorter-ranged and much more expensive in energy; prefer the
+        // normal land constructor for early expansion/power/build work.
+        int amphibiousPenalty = (d.maxWaterDepth >= 100.0f) ? 15 : 0;
+        return keys * 10 + breadth - amphibiousPenalty;
     }
 
     void getFactoryPlan(int facDef, int& ctorDef, std::vector<int>& combat) const {
@@ -3731,6 +3845,7 @@ public:
         if (it == defs.end()) return;
         int bestScore = -1;
         float bestCost = 1e30f;
+        bool bestAmphibious = false;
         for (int opt : it->second.buildOptions) {
             auto jt = defs.find(opt);
             if (jt == defs.end()) continue;
@@ -3739,11 +3854,23 @@ public:
             if (d.isBuilder && d.speed > 1.0f) {
                 if (!isRealConstructorDef(d.id)) continue;
                 int score = constructorScore(d);
-                if (score > bestScore ||
-                    (score == bestScore && d.costMetal < bestCost)) {
+                bool amphibious = d.maxWaterDepth >= 100.0f;
+                // Prefer the faster/cheaper land constructor when a factory
+                // offers both (e.g. armcv over armbeaver); amphibious builders
+                // are still selected when they are the only option.
+                bool better = ctorDef < 0;
+                if (!better) {
+                    if (!amphibious && bestAmphibious) better = true;
+                    else if (amphibious == bestAmphibious &&
+                             (score > bestScore ||
+                              (score == bestScore && d.costMetal < bestCost)))
+                        better = true;
+                }
+                if (better) {
                     ctorDef = d.id;
                     bestScore = score;
                     bestCost = d.costMetal;
+                    bestAmphibious = amphibious;
                 }
             } else if (!d.isBuilder && d.canAttack && d.speed > 1.0f) {
                 combat.push_back(d.id);
@@ -3896,12 +4023,12 @@ public:
         // the status counter included free assist drones/respawn turrets and
         // inflated this number, so factories never produced extra T2
         // constructors even in huge-income games.
-        int t1CtorTarget = std::clamp(1 + (mIncome >= 15.0f ? 1 : 0) +
+        int t1CtorTarget = std::clamp(2 + (mIncome >= 12.0f ? 1 : 0) +
+                                           (mIncome >= 20.0f ? 1 : 0) +
                                            (mIncome >= 30.0f ? 1 : 0) +
-                                           (mIncome >= 55.0f ? 1 : 0) +
-                                           (mIncome >= 90.0f ? 1 : 0) +
-                                           (mIncome >= 140.0f ? 1 : 0) +
-                                           (mIncome >= 220.0f ? 1 : 0), 1, 7);
+                                           (mIncome >= 45.0f ? 1 : 0) +
+                                           (mIncome >= 65.0f ? 1 : 0) +
+                                           (mIncome >= 95.0f ? 1 : 0), 2, 9);
         int t2CtorTarget = std::clamp(1 + (mIncome >= 25.0f ? 1 : 0) +
                                            (mIncome >= 55.0f ? 1 : 0) +
                                            (mIncome >= 100.0f ? 1 : 0) +
@@ -3935,7 +4062,8 @@ public:
             // instead of stopping at two, so expensive production never leaves
             // a big factory idle between ticks or after one unit finishes.
             int maxQueue = 4;
-            if (u.def == advFactoryDef || u.def == gantDef) maxQueue = 6;
+            if (u.def == factoryDef) maxQueue = 2; // alternate constructor/combat, no burial
+            else if (u.def == advFactoryDef || u.def == gantDef) maxQueue = 6;
             else if (u.def == airFactoryDef || u.def == advAirFactoryDef ||
                      u.def == navalFactoryDef || u.def == hoverFactoryDef) maxQueue = 5;
             if (u.commands >= maxQueue) continue;
