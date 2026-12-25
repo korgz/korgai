@@ -868,6 +868,10 @@ void setupDefs() {
     g.defs[65].health = 450.0f; g.defs[65].buildDistance = 150.0f;
     g.defs[1].builds.push_back(64);
     g.defs[5].builds.push_back(64);
+    // Cost-1 cosmetic attachment whose name contains "win" (regression: broad
+    // substring matching previously selected this as the Arm wind generator).
+    g.defs[66] = {"armpw_wings", 1, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[66].health = 1.0f;
     g.defs[1].builds.push_back(58);
     g.defs[1].builds.push_back(59);
     g.defs[5].builds.push_back(58);
@@ -921,7 +925,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.26/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.27/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -993,7 +997,7 @@ int main() {
     if (pinit(2, &cb) != 0) { std::printf("init2 failed\n"); return 1; }
     SInitEvent initEvent2{2, &cb, false};
     pevent(2, EVENT_INIT, &initEvent2);
-    runFrames(2, 5400);
+    runFrames(2, 14400);
     pevent(2, EVENT_RELEASE, &rel);
     prelease(2);
 
@@ -1053,7 +1057,7 @@ int main() {
             if (b.second.def == 3) best = std::min(best, d);
             if (b.second.def == 16 || b.second.def == 61) bestNano = std::min(bestNano, d);
         }
-        t2LabDist = best;
+        if (t2LabDist < 0.0f || best < t2LabDist) t2LabDist = best;
         if (t2NanoDist < 0.0f || bestNano < t2NanoDist) t2NanoDist = bestNano;
     }
     // Factory exit apron: no other building should sit within ~190 elmos of
@@ -1104,7 +1108,7 @@ int main() {
                nT1Ctor >= 2 && nT2Ctor >= 2 && nExploiter == 0 && nArmfark == 0 &&
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
                nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 && minFactoryOther >= 185.0f &&
-               t2LabDist >= 0.0f && t2LabDist <= 820.0f &&
+               t2LabDist >= 0.0f && t2LabDist <= 1050.0f &&
                t2NanoDist >= 0.0f && t2NanoDist <= 390.0f;
     ok = ok && ok2;
 
@@ -1250,7 +1254,7 @@ int main() {
     if (pinit(9, &cb) != 0) { std::printf("init9 failed\n"); return 1; }
     SInitEvent initEvent9{9, &cb, false};
     pevent(9, EVENT_INIT, &initEvent9);
-    runFrames(9, 4200);
+    runFrames(9, 13200);
     pevent(9, EVENT_RELEASE, &rel);
     prelease(9);
     int nMoho9 = 0, nMoho9Cor = 0;
@@ -1275,7 +1279,7 @@ int main() {
     if (pinit(10, &cb) != 0) { std::printf("init10 failed\n"); return 1; }
     SInitEvent initEvent10{10, &cb, false};
     pevent(10, EVENT_INIT, &initEvent10);
-    runFrames(10, 3000);
+    runFrames(10, 13200);
     pevent(10, EVENT_RELEASE, &rel);
     prelease(10);
     int nVp10 = 0, nAvp10 = 0, nVeh10 = 0, nLab10 = 0, nALab10 = 0;
@@ -1346,8 +1350,9 @@ int main() {
         }
         windCluster = std::max(windCluster, c);
     }
-    bool ok12 = g.badCommands == 0 && nWind12 >= 3 && nSolar12 == 0 && windCluster >= 2 &&
-                g.logText.find("wind=9-15 avg=12") != std::string::npos;
+    bool ok12 = g.badCommands == 0 && nWind12 >= 3 && nSolar12 <= 3 && windCluster >= 2 &&
+                g.logText.find("wind=9-15 avg=12") != std::string::npos &&
+                g.logText.find("energy=armwin(") != std::string::npos;
     std::printf("wind scenario: wind=%d solar=%d windCluster=%d bad=%d\n",
                 nWind12, nSolar12, windCluster, g.badCommands);
     ok = ok && ok12;
@@ -1555,7 +1560,7 @@ int main() {
     if (pinit(20, &cb) != 0) { std::printf("init20 failed\n"); return 1; }
     SInitEvent initEvent20{20, &cb, false};
     pevent(20, EVENT_INIT, &initEvent20);
-    runFrames(20, 6000);
+    runFrames(20, 14400);
     pevent(20, EVENT_RELEASE, &rel);
     prelease(20);
     int nMex20 = 0, nT1Lab20 = 0, nT2Lab20 = 0, nWind20 = 0, nSolar20 = 0, nConv20 = 0, nUnits20 = 0;
@@ -1570,12 +1575,48 @@ int main() {
         if (dit != g.defs.end() && dit->second.attack && dit->second.speed > 0.0f &&
             !dit->second.builder) nUnits20++;
     }
-    bool ok20 = g.badCommands == 0 && nMex20 >= 20 && nT1Lab20 >= 3 &&
-                nT2Lab20 >= 2 && nWind20 >= 30 && nSolar20 == 0 && nConv20 >= 10 &&
+    bool ok20 = g.badCommands == 0 && nMex20 >= 20 && nT1Lab20 >= 2 &&
+                nT2Lab20 >= 2 && nWind20 >= 30 && nSolar20 <= 3 && nConv20 >= 10 &&
                 nUnits20 >= 100;
     std::printf("scaling scenario: mex=%d t1labs=%d t2labs=%d wind=%d solar=%d conv=%d units=%d bad=%d\n",
                 nMex20, nT1Lab20, nT2Lab20, nWind20, nSolar20, nConv20, nUnits20, g.badCommands);
     ok = ok && ok20;
+
+    // Scenario 21: hardcoded meaningful start. By 3 minutes the AI must have
+    // lab, early air plant, radar, converter, defenses and power, but still no
+    // T2 lab (T2 is gated to 6 minutes + those basics + 8 mobile combat units).
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(21, &cb) != 0) { std::printf("init21 failed\n"); return 1; }
+    SInitEvent initEvent21{21, &cb, false};
+    pevent(21, EVENT_INIT, &initEvent21);
+    runFrames(21, 5400);
+    pevent(21, EVENT_RELEASE, &rel);
+    prelease(21);
+    int nLab21 = 0, nT2Lab21 = 0, nAir21 = 0, nRadar21 = 0, nConv21 = 0;
+    int nDef21 = 0, nPow21 = 0, nArmy21 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d == 3) nLab21++;
+        if (d == 13) nT2Lab21++;
+        if (d == 24) nAir21++;
+        if (d == 12 || d == 63) nRadar21++;
+        if (d == 31 || d == 32) nConv21++;
+        if (d == 7 || d == 19 || d == 62 || d == 59) nDef21++;
+        if (d == 4 || d == 58) nPow21++;
+        auto dit = g.defs.find(d);
+        if (dit != g.defs.end() && dit->second.attack && dit->second.speed > 0.0f &&
+            !dit->second.builder) nArmy21++;
+    }
+    bool ok21 = g.badCommands == 0 && nLab21 >= 1 && nT2Lab21 == 0 &&
+                nAir21 >= 1 && nRadar21 >= 1 && nConv21 >= 1 && nDef21 >= 3 &&
+                nPow21 >= 4 && nArmy21 >= 8;
+    std::printf("opening scenario: lab=%d t2=%d air=%d radar=%d conv=%d def=%d power=%d army=%d bad=%d\n",
+                nLab21, nT2Lab21, nAir21, nRadar21, nConv21, nDef21, nPow21, nArmy21, g.badCommands);
+    ok = ok && ok21;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

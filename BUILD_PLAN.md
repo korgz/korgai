@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.26
+Version: 0.1.27
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.26.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.27.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.26.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.26.zip
+   /home/oskars/opencode/korgai-v0.1.27.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -215,4 +215,8 @@ Package: `/home/oskars/opencode/korgai-v0.1.26.zip`
   air/amphibious builders take islands, scaled wind/converters much higher, delayed fusion/nuke/
   LRPC/gantry until late income, extended T2 nano-range placement to all nearby towers, and added
   a 20th mock regression scenario for mex/factory/wind/converter/unit scaling.
+- v0.1.27: fixed `contains("win")` selecting `armpw_wings` as Arm power generator (zero-power bug);
+  hardcoded opponent-style opening (lab first -> solar bootstrap -> 4 power -> nano -> mexes ->
+  defenses -> converter -> air plant -> radar -> second nano), locked T2 behind 6 minutes + basics +
+  army, delayed extra T1 labs to 140+ income, added Arm energy and opening regressions (21 scenarios).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
