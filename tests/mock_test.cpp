@@ -29,6 +29,7 @@ struct UnitDef {
     bool assist = false;
     float buildDistance = 0.0f;
     float metalMake = 0.0f;
+    float buildSpeed = 0.0f;
     float jammerRadius = 0.0f;
     float minWater = 0.0f;
     float maxWater = 0.0f;
@@ -647,6 +648,10 @@ bool fakeDefResurrect(int, int id) {
     auto it = g.defs.find(id);
     return it != g.defs.end() && it->second.resurrect;
 }
+float fakeDefBuildSpeed(int, int id) {
+    auto it = g.defs.find(id);
+    return it == g.defs.end() ? 0.0f : it->second.buildSpeed;
+}
 
 int fakeGetFriendlyUnits(int, int* out, int max) {
     int n = int(g.units.size() + g.allyUnits.size());
@@ -854,6 +859,7 @@ void fillCallback(SSkirmishAICallback& cb) {
     cb.UnitDef_isAbleToFly = fakeDefAir;
     cb.UnitDef_isAbleToAssist = fakeDefAssist;
     cb.UnitDef_getBuildDistance = fakeDefBuildDistance;
+    cb.UnitDef_getBuildSpeed = fakeDefBuildSpeed;
     cb.UnitDef_getXSize = fakeDefXSize;
     cb.UnitDef_getZSize = fakeDefZSize;
     cb.UnitDef_getMakesResource = fakeDefMakesResource;
@@ -943,10 +949,10 @@ void setupDefs() {
     g.defs[29].health = 300.0f;
     g.defs[30] = {"armfus", 1000, 0, 0, false, false, 0, 500.0f, 0, 0, 0, 0, {}};
     g.defs[30].health = 1200.0f;
-    g.defs[31] = {"armmakr", 150, 0, 0, false, false, 0, 0, 0, 10, 0, 0, {}};
-    g.defs[31].health = 200.0f; g.defs[31].metalMake = 1.5f;
-    g.defs[32] = {"armmmkr", 350, 0, 0, false, false, 0, 0, 0, 30, 0, 0, {}};
-    g.defs[32].health = 300.0f; g.defs[32].metalMake = 4.0f;
+    g.defs[31] = {"armmakr", 1, 1150, 0, false, false, 0, 0, 0, 70, 0, 0, {}};
+    g.defs[31].health = 200.0f; g.defs[31].metalMake = 1.0f;
+    g.defs[32] = {"armmmkr", 380, 21000, 0, false, false, 0, 0, 0, 600, 0, 0, {}};
+    g.defs[32].health = 300.0f; g.defs[32].metalMake = 10.0f;
     g.defs[33] = {"armjamt", 100, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
     g.defs[33].health = 250.0f; g.defs[33].jammerRadius = 600.0f;
     // Commander base-builder turret and assist drone (spawned by BAR Lua gadget).
@@ -1014,6 +1020,12 @@ void setupDefs() {
     g.defs[5].builds.push_back(59);
     g.features[500] = {500, 1, 1300.0f, 900.0f, true, 20.0f, 1.0f, -1};
     g.features[501] = {501, 2, 460.0f, 440.0f, false, 0.0f, 1.0f, 6};
+    // Representative build power for builder/plant defs.
+    for (int id : {1, 48}) g.defs[id].buildSpeed = 10.0f;
+    for (int id : {5, 25, 49}) g.defs[id].buildSpeed = 5.0f;
+    for (int id : {39, 47}) g.defs[id].buildSpeed = 10.0f;
+    for (int id : {3, 24, 51, 40, 64, 9, 70}) g.defs[id].buildSpeed = 5.0f;
+    for (int id : {13, 21, 46, 55}) g.defs[id].buildSpeed = (id == 21 ? 1.0f : 15.0f);
 }
 
 void addCortexDefs() {
@@ -1068,7 +1080,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.48/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.2.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2309,7 +2321,7 @@ int main() {
         maxRadarFacDist = std::max(maxRadarFacDist, nearestFacDist(r.first, r.second));
     bool ok35 = g.badCommands == 0 && nLandFac35 == 1 && nAirFac35 == 0 &&
                 nPower35 >= 4 && nConv35 >= 1 && nAA35 >= 1 && nDef35 >= 1 &&
-                nRadar35 == 1 && maxEconNearest <= 240.0f &&
+                nRadar35 == 1 && maxEconNearest <= 150.0f &&
                 maxAADist <= 650.0f && maxDefDist <= 650.0f &&
                 maxRadarFacDist <= 650.0f;
     std::printf("cluster-layout scenario: landFac=%d airFac=%d power=%d conv=%d aa=%d def=%d radar=%d econNear=%.0f aaDist=%.0f defDist=%.0f radarDist=%.0f bad=%d\n",
@@ -2353,6 +2365,65 @@ int main() {
                 int(g.logText.find("t2 plan: lab ordered at 270.0s") != std::string::npos),
                 int(g.logText.find("t2 plan: lab complete") != std::string::npos), g.badCommands);
     ok = ok && ok36;
+
+    // Scenario 37: factory nano floors. Starter T1 lab gets >=2 nanos in
+    // build reach and the T2 lab gets >=4 while/after being built; at income
+    // 60 only one air plant is added after T2, not a factory swarm.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(37, &cb) != 0) { std::printf("init37 failed\n"); return 1; }
+    SInitEvent initEvent37{37, &cb, false};
+    pevent(37, EVENT_INIT, &initEvent37);
+    runFrames(37, 420 * 30);
+    pevent(37, EVENT_RELEASE, &rel);
+    prelease(37);
+    int nT1Lab37 = 0, nT2Lab37 = 0, nAirFac37 = 0, nNanoT1 = 0, nNanoT2 = 0;
+    std::vector<std::pair<float, float>> nanos37;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 3) nT1Lab37++;
+        if (kv.second.def == 13) nT2Lab37++;
+        if (kv.second.def == 24) nAirFac37++;
+        if (kv.second.def == 16) nanos37.push_back({kv.second.x, kv.second.z});
+    }
+    for (auto& kv : g.units) {
+        if (kv.second.def != 3 && kv.second.def != 13) continue;
+        for (const auto& np : nanos37) {
+            float dx = kv.second.x - np.first, dz = kv.second.z - np.second;
+            if (dx * dx + dz * dz <= 380.0f * 380.0f) {
+                if (kv.second.def == 3) nNanoT1++;
+                else nNanoT2++;
+            }
+        }
+    }
+    bool ok37 = g.badCommands == 0 && nT1Lab37 >= 1 && nT2Lab37 >= 1 &&
+                nNanoT1 >= 2 && nNanoT2 >= 4 && nAirFac37 >= 1 && nAirFac37 <= 1;
+    std::printf("factory-nano scenario: t1labs=%d t2labs=%d airFac=%d nanoT1=%d nanoT2=%d bad=%d\n",
+                nT1Lab37, nT2Lab37, nAirFac37, nNanoT1, nNanoT2, g.badCommands);
+    ok = ok && ok37;
+
+    // Scenario 38: converter target follows actual surplus energy capacity.
+    // With 140 energy income, one basic 70-E/s converter unit covers the
+    // surplus; do not spam converters like the old income-scaled formula.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 45.0f; g.energyIncome = 140.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(38, &cb) != 0) { std::printf("init38 failed\n"); return 1; }
+    SInitEvent initEvent38{38, &cb, false};
+    pevent(38, EVENT_INIT, &initEvent38);
+    runFrames(38, 3600);
+    pevent(38, EVENT_RELEASE, &rel);
+    prelease(38);
+    int nConv38 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 31 || kv.second.def == 32) nConv38++;
+    bool ok38 = g.badCommands == 0 && nConv38 >= 1 && nConv38 <= 3 &&
+                g.logText.find("converter economics: basic cap=70") != std::string::npos;
+    std::printf("converter-surplus scenario: conv=%d bad=%d\n", nConv38, g.badCommands);
+    ok = ok && ok38;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
