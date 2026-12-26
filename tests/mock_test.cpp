@@ -115,6 +115,7 @@ struct World {
     int myTeam = 1;
     int buildOrders = 0, fightOrders = 0, chatCount = 0, badCommands = 0, reclaimOrders = 0;
     int fightBusyFrames = 300;
+    int attackUnitOrders = 0;
     int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
@@ -350,6 +351,16 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         g.buildOrders++;
         return 0;
     }
+    if (topic == COMMAND_UNIT_RECLAIM_UNIT) {
+        auto* c = static_cast<SReclaimUnitUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end() || g.units.find(c->toReclaimUnitId) == g.units.end()) {
+            g.badCommands++; return -1;
+        }
+        uit->second.busyUntil = g.frame + 90;
+        g.reclaimOrders++;
+        return 0;
+    }
     if (topic == COMMAND_UNIT_RECLAIM_FEATURE) {
         auto* c = static_cast<SReclaimFeatureUnitCommand*>(data);
         auto uit = g.units.find(c->unitId);
@@ -408,6 +419,17 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             uit->second.stockpile--;
             g.launchOrders++;
         }
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_ATTACK) {
+        auto* c = static_cast<SAttackUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end() || findAnyUnit(c->toAttackUnitId) == nullptr) {
+            g.badCommands++; return -1;
+        }
+        uit->second.busyUntil = g.frame + 300;
+        g.fightOrders++;
+        g.attackUnitOrders++;
         return 0;
     }
     if (topic == COMMAND_UNIT_FIGHT) {
@@ -1080,7 +1102,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.2.1/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.2.2/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2424,6 +2446,69 @@ int main() {
                 g.logText.find("converter economics: basic cap=70") != std::string::npos;
     std::printf("converter-surplus scenario: conv=%d bad=%d\n", nConv38, g.badCommands);
     ok = ok && ok38;
+
+    // Scenario 39: focus fire uses the attack-unit command on a visible
+    // priority target once a committed wave releases, instead of every unit
+    // walking to one generic point.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    for (int i = 0; i < 4; ++i) {
+        Unit u;
+        u.id = 200 + i; u.def = 6;
+        u.x = 830.0f + i * 20.0f; u.y = 50.0f; u.z = 610.0f;
+        u.maxHealth = 100.0f; u.health = 100.0f; u.team = 1;
+        g.units[u.id] = u;
+    }
+    Unit foe;
+    foe.id = 5100; foe.def = 6; foe.x = 5000.0f; foe.y = 50.0f; foe.z = 3000.0f;
+    foe.maxHealth = 100.0f; foe.health = 100.0f; foe.team = 2;
+    g.enemyUnits[5100] = foe;
+    if (pinit(39, &cb) != 0) { std::printf("init39 failed\n"); return 1; }
+    SInitEvent initEvent39{39, &cb, false};
+    pevent(39, EVENT_INIT, &initEvent39);
+    runFrames(39, 180);
+    pevent(39, EVENT_RELEASE, &rel);
+    prelease(39);
+    bool ok39 = g.badCommands == 0 && g.attackUnitOrders >= 1;
+    std::printf("focus-fire scenario: attackUnitOrders=%d bad=%d\n",
+                g.attackUnitOrders, g.badCommands);
+    ok = ok && ok39;
+
+    // Scenario 40: obsolete building reclaim. With enough replacement
+    // converters already standing, idle builders reclaim old basic converters.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 80.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spots = {600.0f, 50.0f, 500.0f, 1000.0f, 50.0f, 600.0f,
+               1500.0f, 50.0f, 700.0f, 2000.0f, 50.0f, 900.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    int nid40 = 1000;
+    auto seed40 = [&](int def, float x, float z) {
+        Unit u; u.id = nid40++; u.def = def; u.x = x; u.z = z;
+        u.health = g.defs[def].health; u.maxHealth = u.health; u.team = 1;
+        g.units[u.id] = u;
+    };
+    for (int i = 0; i < 4; ++i) seed40(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+    seed40(3, 500.0f, 300.0f);
+    for (int i = 0; i < 4; ++i) seed40(4, 700.0f + i * 70.0f, 300.0f);
+    seed40(16, 800.0f, 400.0f); seed40(19, 700.0f, 500.0f);
+    seed40(7, 800.0f, 500.0f); seed40(12, 1200.0f, 400.0f);
+    for (int i = 0; i < 8; ++i) seed40(31, 1000.0f + i * 40.0f, 700.0f);
+    for (int i = 0; i < 4; ++i) seed40(32, 1300.0f + i * 90.0f, 700.0f);
+    if (pinit(40, &cb) != 0) { std::printf("init40 failed\n"); return 1; }
+    SInitEvent initEvent40{40, &cb, false};
+    pevent(40, EVENT_INIT, &initEvent40);
+    runFrames(40, 180);
+    pevent(40, EVENT_RELEASE, &rel);
+    prelease(40);
+    bool ok40 = g.badCommands == 0 && g.reclaimOrders >= 1;
+    std::printf("obsolete-reclaim scenario: reclaimOrders=%d bad=%d\n",
+                g.reclaimOrders, g.badCommands);
+    ok = ok && ok40;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

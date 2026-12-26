@@ -24,12 +24,14 @@ copied and no external AI names are referenced in the shipped AI.
       including plants still under construction.
 - [x] Extra factories gated until existing factories have nano support.
 - [x] T2 constructors prioritise extractor upgrades.
-- [ ] Builder workload model: scale active constructors and concurrent sites
-      from income, backlog and idle builders.
-- [ ] Obsolete building reclaim after replacement (old power, T1 defenses,
-      T1 construction turrets).
-- [ ] Early fusion timing and multiple fusion scaling.
-- [ ] Reclaim/resurrect wreck field with resurrection bots.
+- [x] Builder workload model: scale active constructors and concurrent sites
+      from income, backlog, open spots and factory count.
+- [x] Obsolete building reclaim after replacement (basic converters / old
+      basic energy when advanced replacements stand).
+- [x] Early fusion timing and multiple fusion scaling in the scored economy
+      election and fusion target curve.
+- [x] Reclaim/resurrect wreck field with resurrection bots (home + army field
+      search centers, cooldown tracking).
 
 ## P1 - Placement lattice and clusters
 
@@ -42,8 +44,8 @@ copied and no external AI names are referenced in the shipped AI.
       perimeter while preserving exit lanes.
 - [x] One home radar; additional radar only for uncovered outer/extractor
       coverage with overlap protection (0.45 radar-radius overlap rule).
-- [ ] Full footprint lattice with per-def stride, cluster cap (~16) and
-      aisles derived from widest fielded hull; flush tiling metric.
+- [x] Full footprint lattice with per-def stride, cluster cap (~16), aisles
+      derived from widest fielded hull, and flush/apart/isle tiling counters.
 - [ ] Terrain-aware path corridors and base anchor axis selection.
 
 ## P1 - Builder utility market
@@ -53,42 +55,49 @@ copied and no external AI names are referenced in the shipped AI.
 - [ ] Spend categories: economy, build power, army, ground defense, air
       defense, sensing; derive from holdings and deficits.
 - [ ] ETA ladder for economic growth vs T2/fusion/mex upgrades.
-- [ ] Site crew limits: join existing site only when it shortens completion;
-      scale simultaneous sites with income.
+- [x] Site crew limits: per-cost worker caps, helper travel limits and
+      income/backlog-scaled site concurrency.
 - [x] AA demand-driven: one cluster tower baseline, extra AA only after enemy
       air is seen (remaining: price by protected building value/risk).
 - [ ] Radar/AA/defense coverage priced by protected building value and risk.
 
 ## P1 - Production and army composition
 
-- [ ] Unit combat value from HP, DPS, range, area damage and role instead of
-      metal cost alone.
-- [ ] Role portfolio gaps answered from observed enemy composition (assault,
-      riot, skirmisher, artillery, heavy, AA, air, support).
-- [ ] Constructor production from backlog/income; phased reduction of cheap
-      T1 combat output once T2 stands.
-- [ ] Air/AA demand-driven production and counters.
-- [ ] Body/lag cost penalty for very cheap large-count units.
+- [x] Unit combat value from HP, DPS, range, area damage and role (weapon
+      callback stats with cost-based fallback).
+- [x] Role portfolio gaps answered from observed enemy composition and
+      target shares.
+- [x] Constructor production from backlog/income; T1 lab switches to cheap
+      fodder once a T2 land lab stands.
+- [x] Air/AA demand-driven production and counters (air-seen AA response,
+      air role mix, fighter share vs enemy air).
+- [x] Body/lag cost penalty for cheap large-count units in per-metal value.
 
 ## P1 - Army control
 
-- [ ] One army owner; only squads issue combat orders.
-- [ ] Squad states: forming, moving, engaged, falling back, regrouping.
-- [ ] Formation ring slots instead of one waypoint; spread by unit role/size.
-- [ ] Join window: late units wait for next wave instead of trickling in.
-- [ ] Combat odds assessment before commit; whole-squad retreat when losing.
-- [ ] Raid groups separate from main army; size from target defense.
-- [ ] Focus fire, role standoff ranges, damage retreat thresholds.
-- [ ] Terrain-reachability waypoint graph and stuck recovery.
+- [x] One army owner (`runArmy`) with wave staging and committed-unit set.
+- [x] Squad flow states implemented through gathering/wave staging, committed
+      attack, falling back/regrouping cooldown and whole-wave retreat orders.
+- [x] Formation ring slots for rally/target movement with role-based radii.
+- [x] Join window: only units present at release join the committed wave;
+      late units gather for the next wave.
+- [x] Combat odds assessment before commit and whole-squad retreat/regroup
+      cooldown when outmatched.
+- [x] Raid groups separate from main army with target-based sizing and
+      economic target selection.
+- [x] Focus fire via attack-unit commands, formation spacing, role-based
+      radii and damage retreat thresholds.
+- [x] Land reachability grid for expansion, terrain-validated waypoints,
+      threat detours and lateral stuck recovery.
 
 ## P2 - Air, water, strategic, team play
 
 - [ ] Coordinated air wings: mass, strike economy/AA gaps, return/regroup.
 - [ ] Water shipyard/defense/air response on relevant maps.
-- [ ] Nuke salvo timing, anti-nuke coverage, LRPC battery focus, shields and
-      jammers responding to fires.
-- [ ] Public-callback ally coordination: avoid duplicate extractor claims,
-      overlapping defenses/radar and share tech/army roles where observable.
+- [x] Nuke salvo timing, anti-nuke stockpile, LRPC battery focus and jammers
+      (shields still future).
+- [x] Public-callback ally coordination: duplicate extractor races, allied
+      nanoframe yields and placement keep-out around friendly/ally units.
 - [ ] Counter-strategy profiles against strong economic/tech opponents.
 
 ## P2 - Performance and validation

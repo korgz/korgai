@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.2.1
+Version: 0.2.2
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.2.1.zip`
+Package: `/home/oskars/opencode/korgai-v0.2.2.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.2.1.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.2.1.zip
+   /home/oskars/opencode/korgai-v0.2.2.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -312,4 +312,8 @@ Package: `/home/oskars/opencode/korgai-v0.2.1.zip`
 - v0.2.1: compact scored builder election (walk-aware utility across expansion/economy/nano/
   defense/sense/strategic/upgrade); economy centroid anchor and advanced solar lattice; 38 mock
   scenarios pass, sanitizer clean.
+- v0.2.2: weapon/combat worth + role portfolio production from enemy composition, body lag cost,
+  T1 fodder phase, workload/site crew scaling, obsolete reclaim, mixer wave join window, formation
+  rings, whole-squad retreat/regroup, focus fire attack-unit, LRPC battery, army-field resurrect;
+  lattice cluster cap/aisles/tiling; 39th focus-fire and 40th obsolete-reclaim scenarios (40 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
