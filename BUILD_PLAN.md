@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.46
+Version: 0.1.47
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.46.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.47.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.46.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.46.zip
+   /home/oskars/opencode/korgai-v0.1.47.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -297,4 +297,6 @@ Package: `/home/oskars/opencode/korgai-v0.1.46.zip`
 - v0.1.46: Windows installer custom-path fixes (C:\Games\Beyond-All-Reason detection, path
   resolution for root/data/engine/AI\Skirmish, interactive prompt fallback, Install.bat pause);
   README manual-install layout clarified.
+- v0.1.47: installer payload discovery via recursive search / $PSScriptRoot, diagnostic listing
+  when missing, handles nested extraction folders; README zip-preview warning.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
