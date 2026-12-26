@@ -38,10 +38,11 @@ public:
     }
 
 private:
-    static std::int64_t key(int cx, int cz) {
-        return (std::int64_t(cx) << 32) ^ std::int64_t(std::uint32_t(cz));
+    static std::uint64_t key(int cx, int cz) {
+        return (std::uint64_t(std::uint32_t(cx)) << 32) |
+               std::uint64_t(std::uint32_t(cz));
     }
-    std::unordered_map<std::int64_t, std::vector<int>> buckets;
+    std::unordered_map<std::uint64_t, std::vector<int>> buckets;
 };
 
 } // namespace korgai
