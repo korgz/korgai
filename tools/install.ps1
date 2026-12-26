@@ -8,24 +8,96 @@ param(
 $ErrorActionPreference = "Stop"
 $Short = "KorgAI"
 $Version = ""
-$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Here = $PSScriptRoot
+if (-not $Here) { $Here = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $Here) { $Here = (Get-Location).Path }
 $Payload = $null
-# Discover the payload version from the extracted archive (or dist/ when run
-# straight from the source repo) instead of a hardcoded version string.
-foreach ($root in @((Join-Path $Here "KorgAI"), (Join-Path $Here "dist\KorgAI"))) {
-    if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
-    $candidates = @(Get-ChildItem -LiteralPath $root -Directory |
-        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "AIInfo.lua") } |
-        Sort-Object Name -Descending)
-    if ($candidates.Count -gt 0) {
-        $Version = $candidates[0].Name
-        $Payload = $candidates[0].FullName
-        break
+
+function Get-PayloadVersion([string]$aiInfoPath) {
+    $dirName = Split-Path -Leaf (Split-Path -Parent $aiInfoPath)
+    if ($dirName -match '^[0-9]+(\.[0-9]+)+$') { return $dirName }
+    try {
+        $txt = Get-Content -LiteralPath $aiInfoPath -Raw -ErrorAction Stop
+        if ($txt -match 'KorgAI v([0-9]+(?:\.[0-9]+)+)') { return $Matches[1] }
+        if ($txt -match "value\s*=\s*'([0-9]+(?:\.[0-9]+)+)'") { return $Matches[1] }
+    } catch {}
+    return $dirName
+}
+
+function Find-AIInfoFiles([string]$dir, [int]$depth) {
+    $results = @()
+    $hit = Join-Path $dir "AIInfo.lua"
+    if (Test-Path -LiteralPath $hit -PathType Leaf) { $results += $hit }
+    if ($depth -le 0) { return $results }
+    try {
+        $subs = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue)
+        foreach ($s in $subs) {
+            $results += Find-AIInfoFiles $s.FullName ($depth - 1)
+        }
+    } catch {}
+    return $results
+}
+
+function Select-BestPayload([string[]]$infoFiles) {
+    $best = $null
+    foreach ($f in $infoFiles) {
+        if (-not $f) { continue }
+        $payloadDir = Split-Path -Parent $f
+        if (-not (Test-Path -LiteralPath (Join-Path $payloadDir "SkirmishAI.dll") -PathType Leaf)) {
+            continue
+        }
+        $v = Get-PayloadVersion $f
+        $better = ($null -eq $best)
+        if (-not $better) {
+            try {
+                if ([version]$v -gt [version]$best.Version) { $better = $true }
+            } catch {}
+        }
+        if ($better) {
+            $best = [pscustomobject]@{ Version = $v; Payload = $payloadDir }
+        }
     }
+    return $best
+}
+
+# Discover the payload with its version from the extracted archive (or dist/
+# when run from the source repo). Looking recursively also tolerates a zip
+# that was extracted into an extra wrapper folder, or Install.bat being run
+# from inside the already-installed KorgAI directory.
+$directFiles = @()
+foreach ($root in @($Here, (Join-Path $Here "KorgAI"), (Join-Path $Here "dist\KorgAI"))) {
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+    $directFiles += Find-AIInfoFiles $root 2
+}
+$best = Select-BestPayload $directFiles
+if (-not $best) {
+    $allFiles = @()
+    $parentDir = Split-Path -Parent $Here
+    foreach ($root in @($Here, $parentDir)) {
+        if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
+            $allFiles += Find-AIInfoFiles $root 4
+        }
+    }
+    $best = Select-BestPayload $allFiles
+}
+if ($best) {
+    $Version = $best.Version
+    $Payload = $best.Payload
 }
 if (-not $Payload) {
-    Write-Host "  INSTALL FAILED: KorgAI payload folder (KorgAI\<version>\AIInfo.lua) is missing." -ForegroundColor Red
-    Write-Host "  Extract the whole zip, then run Install.bat from the extracted folder."
+    Write-Host ""
+    Write-Host "  INSTALL FAILED: KorgAI payload (KorgAI\<version>\AIInfo.lua + SkirmishAI.dll) is missing." -ForegroundColor Red
+    Write-Host "  Installer folder: $Here"
+    Write-Host "  Expected payload: $Here\KorgAI\<version>\AIInfo.lua"
+    Write-Host "  Extract the WHOLE zip first (do not run Install.bat from inside the zip preview),"
+    Write-Host "  then run Install.bat from the extracted korgai-v<version> folder."
+    try {
+        $items = @(Get-ChildItem -LiteralPath $Here -ErrorAction SilentlyContinue | Select-Object -First 12)
+        if ($items.Count -gt 0) {
+            Write-Host "  Found here:"
+            foreach ($it in $items) { Write-Host ("    " + $it.Name) }
+        }
+    } catch {}
     exit 1
 }
 
