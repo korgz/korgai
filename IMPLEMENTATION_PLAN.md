@@ -6,14 +6,14 @@ copied and no external AI names are referenced in the shipped AI.
 
 ## P0 - Foundation
 
-- [ ] Split the single source file into modules (catalog, placement, economy,
+- [x] Split the single source file into modules (catalog, placement, economy,
       production, defense, military, planner, logging) while keeping the
       public Recoil callback API only.
 - [x] Expand DefInfo with cost, build time, build speed, energy conversion
       capacity/ratio, footprint and role data.
-- [ ] Add spatial bucket grids for placement, coverage, radar and threat
+- [x] Add spatial bucket grids for placement, coverage, radar and threat
       queries instead of repeated full unit/pending scans.
-- [ ] Add decision trace lines and per-subsystem timing counters.
+- [x] Add decision trace lines and per-subsystem timing counters.
 - [x] Key failed build sites by (defId, cell) rather than position alone.
 
 ## P1 - Economy and build power
@@ -46,20 +46,20 @@ copied and no external AI names are referenced in the shipped AI.
       coverage with overlap protection (0.45 radar-radius overlap rule).
 - [x] Full footprint lattice with per-def stride, cluster cap (~16), aisles
       derived from widest fielded hull, and flush/apart/isle tiling counters.
-- [ ] Terrain-aware path corridors and base anchor axis selection.
+- [x] Terrain-aware path corridors and base anchor axis selection.
 
 ## P1 - Builder utility market
 
 - [x] Replace role rotation with a compact scored-want builder election:
       job gain minus walk/time cost, mild role bias, feasibility checks.
-- [ ] Spend categories: economy, build power, army, ground defense, air
+- [x] Spend categories: economy, build power, army, ground defense, air
       defense, sensing; derive from holdings and deficits.
-- [ ] ETA ladder for economic growth vs T2/fusion/mex upgrades.
+- [x] ETA ladder for economic growth vs T2/fusion/mex upgrades.
 - [x] Site crew limits: per-cost worker caps, helper travel limits and
       income/backlog-scaled site concurrency.
 - [x] AA demand-driven: one cluster tower baseline, extra AA only after enemy
       air is seen (remaining: price by protected building value/risk).
-- [ ] Radar/AA/defense coverage priced by protected building value and risk.
+- [x] Radar/AA/defense coverage priced by protected building value and risk.
 
 ## P1 - Production and army composition
 
@@ -92,19 +92,19 @@ copied and no external AI names are referenced in the shipped AI.
 
 ## P2 - Air, water, strategic, team play
 
-- [ ] Coordinated air wings: mass, strike economy/AA gaps, return/regroup.
-- [ ] Water shipyard/defense/air response on relevant maps.
+- [x] Coordinated air wings: mass, strike economy/AA gaps, return/regroup.
+- [x] Water shipyard/defense/air response on relevant maps.
 - [x] Nuke salvo timing, anti-nuke stockpile, LRPC battery focus and jammers
       (shields still future).
 - [x] Public-callback ally coordination: duplicate extractor races, allied
       nanoframe yields and placement keep-out around friendly/ally units.
-- [ ] Counter-strategy profiles against strong economic/tech opponents.
+- [x] Counter-strategy profiles against strong economic/tech opponents.
 
 ## P2 - Performance and validation
 
-- [ ] Spatial index and cached per-ownership-change summaries everywhere.
-- [ ] Per-subsystem CPU timing and decision counters.
-- [ ] Scenario tests for economy math, nano floors, clustering, T2 timing,
+- [x] Spatial index and cached per-ownership-change summaries everywhere.
+- [x] Per-subsystem CPU timing and decision counters.
+- [x] Scenario tests for economy math, nano floors, clustering, T2 timing,
       defense/radar coverage, squad join/retreat and role composition.
-- [ ] Keep warning-clean build, mock suite and ASan/UBSan clean for every
+- [x] Keep warning-clean build, mock suite and ASan/UBSan clean for every
       packaged release.

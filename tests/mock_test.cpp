@@ -1102,7 +1102,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.2.2/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.3.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2509,6 +2509,84 @@ int main() {
     std::printf("obsolete-reclaim scenario: reclaimOrders=%d bad=%d\n",
                 g.reclaimOrders, g.badCommands);
     ok = ok && ok40;
+
+    // Scenario 41: radar overlap/coverage and AA demand discipline. With one
+    // home radar and one far uncovered extractor, a second radar covers the
+    // outer extractor area (far from the home radar, never stacked at base).
+    // With no enemy air seen, AA stays at cluster baseline.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 140.0f; g.energyIncome = 300.0f;
+    g.spots = {600.0f, 50.0f, 500.0f, 1000.0f, 50.0f, 600.0f,
+               1500.0f, 50.0f, 700.0f, 2000.0f, 50.0f, 900.0f,
+               3000.0f, 50.0f, 2400.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    int nid41 = 1000;
+    auto seed41 = [&](int def, float x, float z) {
+        Unit u; u.id = nid41++; u.def = def; u.x = x; u.z = z;
+        u.health = g.defs[def].health; u.maxHealth = u.health; u.team = 1;
+        g.units[u.id] = u;
+    };
+    for (int i = 0; i < 5; ++i) seed41(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+    seed41(3, 500.0f, 300.0f);
+    for (int i = 0; i < 4; ++i) seed41(4, 700.0f + i * 70.0f, 300.0f);
+    seed41(16, 800.0f, 400.0f); seed41(19, 700.0f, 500.0f);
+    seed41(7, 800.0f, 500.0f); seed41(12, 900.0f, 700.0f);
+    seed41(31, 1000.0f, 450.0f);
+    if (pinit(41, &cb) != 0) { std::printf("init41 failed\n"); return 1; }
+    SInitEvent initEvent41{41, &cb, false};
+    pevent(41, EVENT_INIT, &initEvent41);
+    runFrames(41, 14400);
+    pevent(41, EVENT_RELEASE, &rel);
+    prelease(41);
+    std::vector<std::pair<float, float>> radars41, aa41;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 12 || kv.second.def == 63)
+            radars41.push_back({kv.second.x, kv.second.z});
+        if (kv.second.def == 19 || kv.second.def == 62)
+            aa41.push_back({kv.second.x, kv.second.z});
+    }
+    bool radarOk41 = radars41.size() >= 2;
+    float radarMin41 = 1e30f, radarMax41 = 0.0f;
+    for (size_t i = 0; i < radars41.size(); ++i)
+        for (size_t j = i + 1; j < radars41.size(); ++j) {
+            float d = std::sqrt((radars41[i].first - radars41[j].first) *
+                                (radars41[i].first - radars41[j].first) +
+                                (radars41[i].second - radars41[j].second) *
+                                (radars41[i].second - radars41[j].second));
+            radarMin41 = std::min(radarMin41, d);
+            radarMax41 = std::max(radarMax41, d);
+        }
+    if (!(radarMin41 >= 270.0f && radarMax41 >= 1000.0f)) radarOk41 = false;
+    bool ok41 = g.badCommands == 0 && radarOk41 && aa41.size() <= 3;
+    std::printf("radar-coverage scenario: radars=%zu minSep=%.0f spread=%.0f aa=%zu bad=%d\n",
+                radars41.size(), radarMin41, radarMax41, aa41.size(), g.badCommands);
+    ok = ok && ok41;
+
+    // Scenario 42: seeing enemy T2/heavy units raises tech urgency so the T2
+    // lab can be ordered from the earlier 3:00 gate.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    Unit enemyHeavy;
+    enemyHeavy.id = 5200; enemyHeavy.def = 22;
+    enemyHeavy.x = 4000.0f; enemyHeavy.y = 50.0f; enemyHeavy.z = 3200.0f;
+    enemyHeavy.maxHealth = 1800.0f; enemyHeavy.health = 1800.0f; enemyHeavy.team = 2;
+    g.enemyUnits[5200] = enemyHeavy;
+    if (pinit(42, &cb) != 0) { std::printf("init42 failed\n"); return 1; }
+    SInitEvent initEvent42{42, &cb, false};
+    pevent(42, EVENT_INIT, &initEvent42);
+    runFrames(42, 7200);
+    pevent(42, EVENT_RELEASE, &rel);
+    prelease(42);
+    bool techOrdered42 = g.logText.find("t2 plan: lab ordered at 180.0s") != std::string::npos;
+    bool ok42 = g.badCommands == 0 && techOrdered42;
+    std::printf("enemy-tech scenario: ordered180=%d bad=%d\n",
+                int(techOrdered42), g.badCommands);
+    ok = ok && ok42;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

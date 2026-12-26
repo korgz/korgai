@@ -24,6 +24,16 @@
 #include <unordered_set>
 #include <vector>
 
+#include "korgai_catalog.h"
+#include "korgai_placement.h"
+#include "korgai_economy.h"
+#include "korgai_production.h"
+#include "korgai_defense.h"
+#include "korgai_military.h"
+#include "korgai_grid.h"
+#include "korgai_perf.h"
+#include "korgai_planner.h"
+
 #ifdef _WIN32
 #define KORGAI_EXPORT extern "C" __declspec(dllexport)
 #else
@@ -39,122 +49,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.2.2";
-
-enum class UnitRole {
-    Other,
-    Raider,
-    Assault,
-    Skirmish,
-    Riot,
-    Artillery,
-    Bomber,
-    Heavy,
-    AntiAir,
-    Support,
-    Scout,
-};
-
-struct DefInfo {
-    int id = -1;
-    std::string name;
-    float costMetal = 0.0f;
-    float costEnergy = 0.0f;
-    float speed = 0.0f;
-    bool isBuilder = false;
-    bool canAttack = false;
-    bool isAir = false;
-    float extractsMetal = 0.0f;
-    float energyMake = 0.0f;
-    float energyUpkeep = 0.0f;
-    float windGen = 0.0f;
-    float metalMake = 0.0f;
-    float radarRadius = 0.0f;
-    float jammerRadius = 0.0f;
-    int xsize = 4;
-    int zsize = 4;
-    float weaponRange = 0.0f;
-    float dps = 0.0f;
-    float aaDps = 0.0f;
-    float aoe = 0.0f;
-    float health = 0.0f;
-    float buildTime = 0.0f;
-    float buildSpeed = 0.0f;
-    float converterCapacity = 0.0f;
-    float converterRatio = 0.0f;
-    float buildDistance = 0.0f;
-    float minWaterDepth = 0.0f;
-    float maxWaterDepth = 0.0f;
-    bool canAssist = false;
-    bool canResurrect = false;
-    bool antiAirOnly = false;
-    bool buildOptionsKnown = false;
-    bool stockpileKnown = false;
-    int stockpileDef = -1;
-    UnitRole role = UnitRole::Other;
-    std::vector<int> buildOptions;
-};
-
-struct UnitInfo {
-    int id = -1;
-    int def = -1;
-    float x = 0.0f, y = 0.0f, z = 0.0f;
-    bool beingBuilt = false;
-    bool stunned = false;
-    int commands = 0;
-    bool isFactory = false;
-    bool isMobileBuilder = false;
-    bool isExtractor = false;
-    bool isEnergy = false;
-    bool isCombat = false;
-    bool isDefense = false;
-    float health = 0.0f;
-    float maxHealth = 0.0f;
-    UnitRole role = UnitRole::Other;
-};
-
-struct Pending {
-    int defId = -1;
-    float x = 0.0f, z = 0.0f;
-    int frame = 0;
-    int spotIndex = -1;
-    int kind = 0; // 0=mex 1=energy 2=factory 3=defense
-    int builderId = -1;
-    // Diagnostics: last command state observed for the assigned builder.
-    int lastCmds = -1;
-    int lastCmdId = 0;
-    float lastCmdX = 0.0f, lastCmdZ = 0.0f;
-    int lastSeenFrame = -1;
-    bool loggedActive = false;
-};
-
-struct FailedSite {
-    int defId = -1;
-    float x = 0.0f;
-    float z = 0.0f;
-    int untilFrame = 0;
-};
-
-struct ActiveBuildingSite {
-    int defId = -1;
-    float x = 0.0f, z = 0.0f;
-};
-
-struct EnemyInfo {
-    int id = -1;
-    int def = -1;
-    float x = 0.0f, y = 0.0f, z = 0.0f;
-    float power = 10.0f;
-    bool isAir = false;
-    float health = 0.0f;
-    float maxHealth = 0.0f;
-    UnitRole role = UnitRole::Other;
-    bool isEconomy = false;
-    bool isConstructor = false;
-    bool isExtractor = false;
-    bool isNuke = false;
-    bool isAntiNuke = false;
-};
+static constexpr const char* KORGAI_VERSION = "0.3.0";
 
 class KorgAI {
 public:
@@ -240,6 +135,7 @@ public:
     int navalFactoryDef = -1;
     int hoverFactoryDef = -1;
     int hoverCtorDef = -1;
+    int shieldDef = -1;
     std::vector<int> combatDefs; // sorted cheap -> expensive
 
     std::vector<UnitInfo> ownUnits;
@@ -285,6 +181,16 @@ public:
     int lastLrpcFocusFrame = -100000;
     std::unordered_set<int> waveCommitted;
     std::unordered_map<int, int> obsoleteReclaimAt;
+    SpatialGrid ownUnitGrid;
+    mutable std::vector<int> gridScratch;
+    PerfSlices perfSlices;
+    DecisionCounters decisions;
+    SpendProfile spendProfile;
+    float baseAxisX = 1.0f, baseAxisZ = 0.0f;
+    int strategyMode = 0;
+    bool enemyTechSeen = false;
+    bool enemyEcoHeavy = false;
+    bool enemyTurtle = false;
     int latticeFlushCount = 0, latticeApartCount = 0, latticeIsleCount = 0;
     double perfSumMs = 0.0, perfMaxMs = 0.0;
     int perfSamples = 0;
@@ -787,6 +693,14 @@ public:
                     }
                 }
             }
+            if (cb->UnitDef_getShieldDef && cb->WeaponDef_isShield &&
+                cb->WeaponDef_Shield_getRadius) {
+                int sd = cb->UnitDef_getShieldDef(aiId, id);
+                if (sd >= 0 && cb->WeaponDef_isShield(aiId, sd)) {
+                    float sr = cb->WeaponDef_Shield_getRadius(aiId, sd);
+                    if (sr > 1.0f) d.shieldRadius = sr;
+                }
+            }
             d.health = cb->UnitDef_getHealth ? cb->UnitDef_getHealth(aiId, id) : 0.0f;
             d.buildTime = cb->UnitDef_getBuildTime ? cb->UnitDef_getBuildTime(aiId, id) : 0.0f;
             d.buildSpeed = cb->UnitDef_getBuildSpeed ? cb->UnitDef_getBuildSpeed(aiId, id) : 0.0f;
@@ -841,6 +755,7 @@ public:
         constructorDef = defenseDef = heavyDefenseDef = radarDef = advRadarDef = -1;
         aaDef = heavyAADef = nanoDef = advNanoDef = -1;
         antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = hoverFactoryDef = hoverCtorDef = -1;
+        shieldDef = -1;
         combatDefs.clear();
 
         // Metal extractor: property first, name fallback.
@@ -1344,6 +1259,15 @@ public:
             }
         }
 
+        // Shield generator: cheapest same-faction static building with a shield.
+        for (auto& kv : defs) {
+            const DefInfo& d = kv.second;
+            if (!sameFaction(d) || d.isBuilder || d.speed > 1.0f || d.costMetal <= 0.0f) continue;
+            if (d.shieldRadius <= 1.0f) continue;
+            if (isWaterOnlyDef(d.id)) continue;
+            if (shieldDef < 0 || d.costMetal < defs[shieldDef].costMetal) shieldDef = d.id;
+        }
+
         // Static jammer building (jammer radius from the unit def).
         for (auto& kv : defs) {
             const DefInfo& d = kv.second;
@@ -1624,6 +1548,9 @@ public:
             if (u.health <= 0.0f || u.health > u.maxHealth) u.health = u.maxHealth;
             ownUnits.push_back(u);
         }
+        ownUnitGrid.clear();
+        for (size_t i = 0; i < ownUnits.size(); ++i)
+            ownUnitGrid.add(int(i), ownUnits[i].x, ownUnits[i].z);
         // BAR hides under-construction nanoframes (and any extractor still in
         // its first 5%) from getFriendlyUnits as neutral units. Two allied AIs
         // otherwise both race to the same metal spot and their build orders
@@ -1740,10 +1667,17 @@ public:
             }
         }
         if (found) { rally[0] = bestX; rally[2] = bestZ; }
+        float bdx = enemyBase[0] - home[0];
+        float bdz = enemyBase[2] - home[2];
+        float blen = std::sqrt(bdx * bdx + bdz * bdz);
+        if (blen > 1.0f) {
+            baseAxisX = bdx / blen;
+            baseAxisZ = bdz / blen;
+        }
         rally[1] = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rally[0], rally[2]) : home[1];
         char rbuf[128];
-        std::snprintf(rbuf, sizeof(rbuf), "base rally at (%.0f,%.0f) fallback=%d",
-                      rally[0], rally[2], int(!found));
+        std::snprintf(rbuf, sizeof(rbuf), "base rally at (%.0f,%.0f) axis=(%.2f,%.2f) fallback=%d",
+                      rally[0], rally[2], baseAxisX, baseAxisZ, int(!found));
         log(rbuf);
     }
 
@@ -1843,9 +1777,11 @@ public:
     }
 
     bool structureExistsNear(int defId, float x, float z, float radius) const {
-        for (const UnitInfo& u : ownUnits) {
-            // Keep this radius below the minimum build-spot clearance so a
-            // neighbouring building of the same type cannot satisfy a pending task.
+        std::vector<int> ids;
+        ownUnitGrid.query(x, z, radius, ids);
+        for (int idx : ids) {
+            if (idx < 0 || idx >= int(ownUnits.size())) continue;
+            const UnitInfo& u = ownUnits[idx];
             if (u.def == defId && dist2D(u.x, u.z, x, z) < radius) return true;
         }
         return false;
@@ -2470,10 +2406,34 @@ public:
         return false;
     }
 
+    float protectedValueNear(float x, float z, float radius) const {
+        float value = 0.0f;
+        ownUnitGrid.query(x, z, radius, gridScratch);
+        for (int idx : gridScratch) {
+            if (idx < 0 || idx >= int(ownUnits.size())) continue;
+            const UnitInfo& u = ownUnits[idx];
+            if (u.beingBuilt || u.isMobileBuilder) continue;
+            if (dist2D(u.x, u.z, x, z) > radius) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end()) continue;
+            float w = 0.35f;
+            if (u.isFactory) w = 2.0f;
+            else if (u.isExtractor) w = 1.5f;
+            else if (u.isEnergy || (converterDef >= 0 && u.def == converterDef) ||
+                     (advEnergyDef >= 0 && u.def == advEnergyDef) ||
+                     (fusionDef >= 0 && u.def == fusionDef)) w = 1.2f;
+            value += dit->second.costMetal * w;
+        }
+        return value + threatAt(x, z) * 0.5f;
+    }
+
     bool buildCellFree(int defId, float x, float z, float useClear, float footprint,
                        float candidateRadius, bool waterDef, bool largeDef, bool mfgDef,
                        float failedSkip) const {
-        for (const UnitInfo& u : ownUnits) {
+        ownUnitGrid.query(x, z, std::max(550.0f, useClear + 120.0f), gridScratch);
+        for (int idx : gridScratch) {
+            if (idx < 0 || idx >= int(ownUnits.size())) continue;
+            const UnitInfo& u = ownUnits[idx];
             float need = useClear;
             if (largeDef && isLargeBuildingDef(u.def))
                 need = std::max(need, footprint + footprintHalfDiagonal(u.def) + 140.0f);
@@ -2488,7 +2448,10 @@ public:
             if (dist2D(p.x, p.z, x, z) < need) return false;
         }
         if (!mfgDef) {
-            for (const UnitInfo& u : ownUnits) {
+            ownUnitGrid.query(x, z, 620.0f, gridScratch);
+            for (int idx : gridScratch) {
+                if (idx < 0 || idx >= int(ownUnits.size())) continue;
+                const UnitInfo& u = ownUnits[idx];
                 if (!isManufacturingDef(u.def)) continue;
                 float need = manufacturingKeepout(u.def) + candidateRadius;
                 if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
@@ -2533,7 +2496,7 @@ public:
             float side = float(std::max(d.xsize, d.zsize)) * 8.0f;
             if (side > widest) widest = side;
         }
-        return std::clamp(widest * 2.0f, 64.0f, 300.0f);
+        return Placement::aisleFromHulls(widest);
     }
 
     bool findLatticeSpotAround(int defId, float anchorX, float anchorZ, float clearance,
@@ -2543,12 +2506,9 @@ public:
         auto dit = defs.find(defId);
         if (dit == defs.end()) return false;
         const DefInfo& dd = dit->second;
-        float sideElmo = float(std::max(dd.xsize, dd.zsize)) * 8.0f;
         float pitch = pitchOverride;
-        if (pitch <= 0.0f) {
-            float step = std::max(32.0f, sideElmo + 12.0f);
-            pitch = std::ceil(step / 16.0f) * 16.0f;
-        }
+        if (pitch <= 0.0f)
+            pitch = Placement::latticePitch(dd.xsize, dd.zsize, clearance);
         pitch = std::max(16.0f, pitch);
         float hx = float(dd.xsize) * 4.0f;
         float hz = float(dd.zsize) * 4.0f;
@@ -2583,11 +2543,15 @@ public:
             float aisle = latticeAisleWidth();
             float clusterSpan = 4.0f * pitch;
             clusterOffset = clusterSpan + aisle;
-            float dx = anchorX - home[0], dz = anchorZ - home[2];
-            float len = std::sqrt(dx * dx + dz * dz);
-            if (len < 1.0f) { dx = 1.0f; dz = 0.0f; len = 1.0f; }
-            baseX = anchorX + (dx / len) * clusterOffset;
-            baseZ = anchorZ + (dz / len) * clusterOffset;
+            // Seed new blocks away from the enemy-facing base axis first.
+            float dx = -baseAxisX, dz = -baseAxisZ;
+            if (std::fabs(dx) + std::fabs(dz) < 0.01f) { dx = 1.0f; dz = 0.0f; }
+            if ((sameDefNear / 16) % 2 == 1) {
+                float px = -dz, pz = dx;
+                dx = px; dz = pz;
+            }
+            baseX = anchorX + dx * clusterOffset;
+            baseZ = anchorZ + dz * clusterOffset;
             newCluster = true;
         }
         (void)newCluster;
@@ -3285,6 +3249,9 @@ public:
         for (const EnemyInfo& e : enemies) if (e.isNuke) enemyNukes++;
         float effIncome = std::max(0.0f, mIncome);
 
+        spendProfile = computeSpendProfile(mIncome, eIncome, eUsage, inDanger,
+                                           enemyAir > 0 || enemyAirNear > 0,
+                                           nMex, nFactory + nAirFactory);
         // Derived targets from real income/factory counts so production and
         // economy scale continuously instead of stopping at small fixed caps.
         // Actual production buildings and converter mix. Previously nFactory
@@ -3297,9 +3264,11 @@ public:
             else if (u.def == advConverterDef) nAdvConverter++;
         }
         int nCtors = 0, nArmyMobile = 0;
+        int nShield = 0, nShieldPending = pendingCount(21);
         for (const UnitInfo& u : ownUnits) {
             if (isConstructionUnit(u)) nCtors++;
             if (!u.beingBuilt && u.isCombat) nArmyMobile++;
+            if (shieldDef >= 0 && u.def == shieldDef) nShield++;
         }
 
         // Factory targets scale with real metal income. One T1 land lab at
@@ -3351,7 +3320,8 @@ public:
         // Fast T2 plan: keep the opening to one land factory, power, nano,
         // converter, extractors and defenses, then order the first T2 lab at
         // 4:30 with priority over extra eco/buildings.
-        bool t2Unlocked = frame >= 4 * 60 * 30 + 900 && effIncome >= 22.0f &&
+        int t2GateFrame = enemyTechSeen ? 3 * 60 * 30 : 4 * 60 * 30 + 900;
+        bool t2Unlocked = frame >= t2GateFrame && effIncome >= (enemyTechSeen ? 20.0f : 22.0f) &&
                           (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
                           (nanoDef < 0 || (nNano + pendNano) >= 1) &&
                           ((defenseDef < 0 && aaDef < 0) ||
@@ -3469,11 +3439,10 @@ public:
             availForConverters = std::max(0.0f, eIncome - eUsage);
         int desiredConvertersCap = 0;
         if (availForConverters > 0.0f) {
-            desiredConvertersCap = int(std::ceil(availForConverters / baseConvCap));
+            desiredConvertersCap = Economy::converterTarget(availForConverters, baseConvCap, 32);
             if (desiredConvertersCap == 1 && availForConverters < baseConvCap * 0.5f &&
                 (nBasicConverter + nAdvConverter) > 0)
                 desiredConvertersCap = 0;
-            desiredConvertersCap = std::min(desiredConvertersCap, 32);
         }
         bool allowConverter = desiredConvertersCap > 0 ||
                               ((nBasicConverter + nAdvConverter) < 2 && nProduction >= 1 &&
@@ -4356,6 +4325,33 @@ public:
             return true;
         };
 
+        auto tryShield = [&](const UnitInfo& builder) -> bool {
+            if (shieldDef < 0 || !canBuilderBuild(builder.def, shieldDef)) return false;
+            float x = 0, z = 0;
+            float facX = home[0], facZ = home[2];
+            bool haveFac = factoryClusterAnchor(facX, facZ);
+            bool found = haveFac &&
+                         findBuildSpotAround(facX, facZ, shieldDef, 120.0f, x, z,
+                                             140.0f, 700.0f, 60.0f, 90.0f);
+            if (!found) found = findBuildSpot(shieldDef, 120.0f, x, z, 160.0f, 1500.0f);
+            if (!found) return false;
+            if (!issueBuild(builder.id, shieldDef, x, z, false)) return false;
+            pending.push_back({shieldDef, x, z, frame, -1, 21, builder.id});
+            return true;
+        };
+
+        auto tryCoastalDefense = [&](const UnitInfo& builder) -> bool {
+            if (!hasWaterNear || nNavalFactory < 1 || defenseDef < 0 ||
+                !canBuilderBuild(builder.def, defenseDef)) return false;
+            float x = 0, z = 0;
+            if (!findBuildSpotAround(waterPoint[0], waterPoint[1], defenseDef, 95.0f,
+                                     x, z, 140.0f, 950.0f, 60.0f, 90.0f))
+                return false;
+            if (!issueBuild(builder.id, defenseDef, x, z, false)) return false;
+            pending.push_back({defenseDef, x, z, frame, -1, 3, builder.id});
+            return true;
+        };
+
         auto tryConverter = [&](const UnitInfo& builder) -> bool {
             if (converterDef < 0) return false;
             int useDef = converterDef;
@@ -4642,7 +4638,10 @@ public:
             }
 
             // Reclaim obsolete buildings once enough replacements stand.
-            if (!assigned && openingDone && tryReclaimObsolete(b)) assigned = true;
+            if (!assigned && openingDone && tryReclaimObsolete(b)) {
+                assigned = true;
+                decisions.hit(DecisionCounters::RECLAIM);
+            }
             int totalSpots = int(metalSpotsByHome.size());
             int desiredMex = std::min(totalSpots,
                                       6 + int(std::min(70.0f, std::max(0.0f, mIncome) * 1.2f)) +
@@ -4693,6 +4692,32 @@ public:
                 economyClusterAnchor(ecoX, ecoZ);
                 float facX = home[0], facZ = home[2];
                 factoryClusterAnchor(facX, facZ);
+                float protectedCore = protectedValueNear(facX, facZ, 620.0f);
+                float coverFactor = Defense::coverageValueFactor(
+                    protectedCore, threatAt(facX, facZ));
+                float energyToMetal = 0.0143f;
+                if (converterDef >= 0) {
+                    auto cdit = defs.find(converterDef);
+                    if (cdit != defs.end() && cdit->second.converterRatio > 0.0001f)
+                        energyToMetal = cdit->second.converterRatio;
+                }
+                auto defBuildSec = [&](int defId, float fallback) -> float {
+                    auto dit = defs.find(defId);
+                    if (dit == defs.end()) return fallback;
+                    float bp = dit->second.buildSpeed > 0.5f ? dit->second.buildSpeed : 4.0f;
+                    float bt = dit->second.buildTime;
+                    return bt > 1.0f ? std::min(180.0f, std::max(1.5f, bt / bp)) : fallback;
+                };
+                auto etaFactor = [&](float gainM, int defId, float fallbackBuild,
+                                     float walkSec) -> float {
+                    auto dit = defs.find(defId);
+                    if (dit == defs.end()) return 1.0f;
+                    float val = etaValue(gainM, dit->second.costMetal,
+                                         dit->second.costEnergy, energyToMetal,
+                                         defBuildSec(defId, fallbackBuild), walkSec,
+                                         mIncome);
+                    return std::clamp(val * 700.0f, 0.80f, 1.20f);
+                };
                 auto walkPenalty = [&](float tx, float tz) -> float {
                     return dist2D(b.x, b.z, tx, tz) * 0.025f;
                 };
@@ -4725,6 +4750,13 @@ public:
                 int lrpcGap = std::max(0, desiredLRPC - (nLRPC + pendLRPC));
                 int nukeGap = std::max(0, desiredNuke - (nNuke + pendNuke));
                 int antiGap = std::max(0, desiredAntinuke - (nAntinuke + pendAntinuke));
+                int enemyArty = 0;
+                for (const EnemyInfo& e : enemies)
+                    if (e.role == UnitRole::Artillery) enemyArty++;
+                bool wantShield = shieldDef >= 0 && nAdvFactory >= 1 &&
+                                  nShield + nShieldPending < 1 && mIncome >= 55.0f &&
+                                  (inDanger || enemyArty > 0 || strategyMode == 2);
+                bool wantCoastal = hasWaterNear && nNavalFactory >= 1 && defenseDef >= 0;
                 bool canUpgrade = advMexDef >= 0 && nAdvFactory >= 1 &&
                                   canBuilderBuild(b.def, advMexDef);
                 bool wantMex = nFactory >= 1 && nMex + pendMex < earlyMexTarget;
@@ -4738,43 +4770,75 @@ public:
                     float s = (powerDeficit ? 520.0f : 0.0f) +
                               (energyLow ? 180.0f : 0.0f) + energyGap * 22.0f +
                               (nEnergy + pendEnergy < 4 ? 120.0f : 0.0f);
-                    addJob(0, mkScore(s, ecoX, ecoZ, WorkerRole::Power));
+                    int edef = solarDef >= 0 ? solarDef : energyDef;
+                    float gainM = 0.20f;
+                    if (edef >= 0) {
+                        auto edit = defs.find(edef);
+                        if (edit != defs.end()) {
+                            float em = edit->second.energyMake;
+                            if (em <= 0.01f) em = std::max(0.0f, -edit->second.energyUpkeep);
+                            if (em <= 0.01f && edit->second.windGen > 0.01f)
+                                em = edit->second.windGen * avgWind;
+                            gainM = std::max(0.05f, em * energyToMetal);
+                        }
+                    }
+                    float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
+                                 std::max(1.0f, defs[b.def].speed);
+                    float ef = etaFactor(gainM, edef, 14.0f, walk);
+                    addJob(0, mkScore(s * ef * spendProfile.economy, ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (wantConverter) {
                     float s = 55.0f + float(convGap) * 38.0f +
                               (stableConvHave == 0 ? 80.0f : 0.0f);
-                    addJob(1, mkScore(s, ecoX, ecoZ, WorkerRole::Converter));
+                    float capGain = 0.5f;
+                    if (converterDef >= 0) {
+                        auto cdit = defs.find(converterDef);
+                        if (cdit != defs.end())
+                            capGain = cdit->second.converterCapacity *
+                                      cdit->second.converterRatio;
+                    }
+                    float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
+                                 std::max(1.0f, defs[b.def].speed);
+                    float ef = etaFactor(std::max(0.05f, capGain), converterDef, 18.0f, walk);
+                    addJob(1, mkScore(s * ef * spendProfile.economy,
+                                      ecoX, ecoZ, WorkerRole::Converter));
                 }
                 if (wantNano) {
                     float s = 45.0f + float(nanoDeficit) * 150.0f +
                               float(std::max(0, desiredNano - nanoHave)) * 18.0f;
-                    addJob(2, mkScore(s, facX, facZ, WorkerRole::Support));
+                    addJob(2, mkScore(s * spendProfile.buildPower, facX, facZ, WorkerRole::Support));
                 }
                 if (nFactory >= 1 && defGap > 0) {
                     float s = float(defGap) * 24.0f + (inDanger ? 260.0f : 0.0f) +
                               (farUnguarded > 0 ? 30.0f : 0.0f);
-                    addJob(3, mkScore(s, facX, facZ, WorkerRole::Support));
+                    addJob(3, mkScore(s * coverFactor * spendProfile.defense,
+                                      facX, facZ, WorkerRole::Support));
                 }
                 if (nFactory >= 1 && aaGap > 0) {
                     float s = float(aaGap) * 24.0f +
                               ((enemyAir > 0 || enemyAirNear > 0) ? 300.0f : 0.0f);
-                    addJob(4, mkScore(s, facX, facZ, WorkerRole::Support));
+                    addJob(4, mkScore(s * coverFactor * spendProfile.airDefense,
+                                      facX, facZ, WorkerRole::Support));
                 }
                 if (radarGap > 0) {
                     float s = float(radarGap) * 20.0f + (nRadar == 0 ? 90.0f : 0.0f);
-                    addJob(5, mkScore(s, facX, facZ, WorkerRole::Support));
+                    addJob(5, mkScore(s * coverFactor * spendProfile.sense,
+                                      facX, facZ, WorkerRole::Support));
                 }
                 if (jamGap > 0) {
                     float s = float(jamGap) * 18.0f;
-                    addJob(6, mkScore(s, facX, facZ, WorkerRole::Support));
+                    addJob(6, mkScore(s * coverFactor * spendProfile.sense,
+                                      facX, facZ, WorkerRole::Support));
                 }
                 if (advPowGap > 0) {
                     float s = 40.0f + float(advPowGap) * 24.0f;
-                    addJob(7, mkScore(s, ecoX, ecoZ, WorkerRole::Power));
+                    addJob(7, mkScore(s * spendProfile.economy,
+                                      ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (fusionGap > 0 && (nAdvEnergy + pendAdvEnergy) >= 1) {
                     float s = 55.0f + float(fusionGap) * 34.0f;
-                    addJob(8, mkScore(s, ecoX, ecoZ, WorkerRole::Power));
+                    addJob(8, mkScore(s * spendProfile.economy,
+                                      ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (antiGap > 0) {
                     float s = 35.0f + float(antiGap) * 24.0f;
@@ -4791,11 +4855,27 @@ public:
                 if (canUpgrade) {
                     addJob(12, mkScore(155.0f, home[0], home[2], WorkerRole::Extractor));
                 }
+                if (wantShield) {
+                    float s = 70.0f + (inDanger ? 220.0f : 0.0f) -
+                              walkPenalty(facX, facZ) * 40.0f;
+                    addJob(14, std::max(20.0f, s) * coverFactor * spendProfile.defense);
+                }
+                if (wantCoastal) {
+                    float s = 38.0f + (inDanger ? 80.0f : 0.0f) -
+                              walkPenalty(waterPoint[0], waterPoint[1]) * 80.0f;
+                    addJob(15, std::max(10.0f, s));
+                }
                 if (wantMex) {
                     bool belowGoal = (nMex + pendMex) < desiredMex;
                     float s = 65.0f + (belowGoal ? 75.0f : 0.0f) +
                               (totalSpots - nMex > 0 ? 25.0f : 0.0f);
-                    addJob(13, mkScore(s, home[0], home[2], WorkerRole::Extractor));
+                    float mfr = 0.6f;
+                    if (mexDef >= 0) mfr = std::max(0.15f, defs[mexDef].extractsMetal * 3.0f);
+                    float walk = dist2D(b.x, b.z, home[0], home[2]) /
+                                 std::max(1.0f, defs[b.def].speed);
+                    float ef = etaFactor(mfr, mexDef, 12.0f, walk);
+                    addJob(13, mkScore(s * ef * spendProfile.economy,
+                                       home[0], home[2], WorkerRole::Extractor));
                 }
                 std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& jb) {
                     if (a.score != jb.score) return a.score > jb.score;
@@ -4846,6 +4926,16 @@ public:
                     } else if (j.id == 13) {
                         assigned = tryMex(b);
                         if (assigned) pendMex++;
+                    } else if (j.id == 14) {
+                        assigned = tryShield(b);
+                    } else if (j.id == 15) {
+                        assigned = tryCoastalDefense(b);
+                        if (assigned) pendDef++;
+                    }
+                    if (assigned) {
+                        if (j.id == 14) decisions.hit(DecisionCounters::SHIELD);
+                        else if (j.id == 15) decisions.hit(DecisionCounters::COASTAL);
+                        else decisions.hit(j.id);
                     }
                 }
             }
@@ -5073,6 +5163,98 @@ public:
         return std::sqrt(hp * dps) * rangeFactor * aoeFactor;
     }
 
+    void updateStrategyProfile() {
+        int eco = 0, staticDefs = 0;
+        bool tech = false;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isEconomy) eco++;
+            auto dit = defs.find(e.def);
+            if (dit == defs.end()) continue;
+            const DefInfo& d = dit->second;
+            if (d.speed <= 1.0f && d.canAttack) staticDefs++;
+            if (!e.isEconomy && d.costMetal >= 350.0f && e.role != UnitRole::Other)
+                tech = true;
+            if (d.costMetal >= 450.0f && d.canAttack) tech = true;
+        }
+        enemyTechSeen = tech;
+        enemyEcoHeavy = (eco >= 5);
+        enemyTurtle = (staticDefs >= 4);
+        strategyMode = enemyTechSeen ? 2 : (enemyTurtle ? 3 : (enemyEcoHeavy ? 1 : 0));
+    }
+
+    // Coarse land-grid corridor search used when the direct line crosses water
+    // or map void: BFS on landReach and return a nearby reachable waypoint.
+    bool findLandCorridorWaypoint(float fromX, float fromZ, float toX, float toZ,
+                                  float& ox, float& oz) const {
+        if (landReach.empty() || landStep <= 0.0f) return false;
+        if (!pathCrossesWater(fromX, fromZ, toX, toZ)) return false;
+        int sx = std::clamp(int(fromX / landStep), 0, landCols - 1);
+        int sz = std::clamp(int(fromZ / landStep), 0, landRows - 1);
+        int tx = std::clamp(int(toX / landStep), 0, landCols - 1);
+        int tz = std::clamp(int(toZ / landStep), 0, landRows - 1);
+        int start = sz * landCols + sx;
+        if (!landReach[size_t(start)]) {
+            // Snap start to nearest reachable cell.
+            bool found = false;
+            for (int dz = -2; dz <= 2 && !found; ++dz)
+                for (int dx = -2; dx <= 2 && !found; ++dx) {
+                    int cx = sx + dx, cz = sz + dz;
+                    if (cx < 0 || cz < 0 || cx >= landCols || cz >= landRows) continue;
+                    int ci = cz * landCols + cx;
+                    if (landReach[size_t(ci)]) { start = ci; found = true; }
+                }
+            if (!found) return false;
+        }
+        int targetCell = -1;
+        for (int ring = 0; ring <= 4 && targetCell < 0; ++ring) {
+            for (int dz = -ring; dz <= ring && targetCell < 0; ++dz)
+                for (int dx = -ring; dx <= ring; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;
+                    int cx = tx + dx, cz = tz + dz;
+                    if (cx < 0 || cz < 0 || cx >= landCols || cz >= landRows) continue;
+                    int ci = cz * landCols + cx;
+                    if (landReach[size_t(ci)]) { targetCell = ci; break; }
+                }
+        }
+        if (targetCell < 0) return false;
+        if (start == targetCell) return false;
+        std::vector<int> parent(landReach.size(), -1);
+        std::vector<int> queue;
+        queue.reserve(256);
+        parent[size_t(start)] = start;
+        queue.push_back(start);
+        const int dxs[4] = {1, -1, 0, 0};
+        const int dzs[4] = {0, 0, 1, -1};
+        bool reached = false;
+        for (size_t head = 0; head < queue.size() && !reached; ++head) {
+            int cur = queue[head];
+            int cx = cur % landCols, cz = cur / landCols;
+            for (int k = 0; k < 4; ++k) {
+                int nx = cx + dxs[k], nz = cz + dzs[k];
+                if (nx < 0 || nz < 0 || nx >= landCols || nz >= landRows) continue;
+                int ni = nz * landCols + nx;
+                if (parent[size_t(ni)] >= 0 || !landReach[size_t(ni)]) continue;
+                parent[size_t(ni)] = cur;
+                if (ni == targetCell) { reached = true; break; }
+                queue.push_back(ni);
+            }
+        }
+        if (!reached) return false;
+        std::vector<int> path;
+        for (int c = targetCell; c != start; c = parent[size_t(c)]) {
+            path.push_back(c);
+            if (c < 0 || int(path.size()) > landCols * landRows) return false;
+        }
+        // Pick a step ~7 cells ahead from start, or the target if closer.
+        int idx = std::max(0, int(path.size()) - 7);
+        int c = path[size_t(idx)];
+        float wx = (float(c % landCols) + 0.5f) * landStep;
+        float wz = (float(c / landCols) + 0.5f) * landStep;
+        if (!isUnitOpenGround(wx, wz, 80.0f, 50.0f)) return false;
+        ox = wx; oz = wz;
+        return true;
+    }
+
     void runFactories(int nFactory, int nConstructors, float mIncome) {
         (void)nFactory;
         (void)nConstructors;
@@ -5165,10 +5347,10 @@ public:
         openSpots = std::max(0, openSpots);
         int incomeTarget = 2 + int(std::max(0.0f, mIncome) / 8.0f) + int(frame / 1800);
         int workloadTarget = 4 + activeSites * 2 + std::min(6, openSpots / 3) +
-                             std::min(10, int(std::max(0.0f, mIncome) / 30.0f)) +
-                             (nFactory >= 1 ? 1 : 0);
+                             std::min(14, int(std::max(0.0f, mIncome) / 20.0f)) +
+                             std::min(12, std::max(0, nFactory) * 2);
         int totalBuilderTarget = std::clamp(
-            std::min(incomeTarget, std::max(8, workloadTarget)), 2, 48);
+            std::min(incomeTarget, std::max(10, workloadTarget)), 2, 48);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
@@ -5342,19 +5524,9 @@ public:
                         int r = std::clamp(int(e.role), 0, 15);
                         enemyRole[r] += std::max(10.0f, e.power);
                     }
-                    float targetW[16] = {0.0f};
-                    auto setW = [&](UnitRole rr, float w) {
-                        targetW[std::clamp(int(rr), 0, 15)] = w;
-                    };
-                    setW(UnitRole::Raider, 1.25f);
-                    setW(UnitRole::Assault, 1.35f);
-                    setW(UnitRole::Skirmish, 1.1f);
-                    setW(UnitRole::Riot, 0.75f);
-                    setW(UnitRole::Artillery, 0.95f);
-                    setW(UnitRole::Heavy, 0.8f);
-                    setW(UnitRole::AntiAir, airSeen ? 1.5f : 0.0f);
-                    setW(UnitRole::Bomber, airFac ? 1.0f : 0.15f);
-                    setW(UnitRole::Scout, 0.05f);
+                    Production::RoleWeights rw = Production::baseRoleWeights(airSeen, airFac);
+                    float targetW[16];
+                    for (int r = 0; r < 16; ++r) targetW[r] = rw.w[size_t(r)];
                     if (enemyRole[int(UnitRole::Heavy)] > 0 ||
                         enemyRole[int(UnitRole::Assault)] > 0) {
                         targetW[int(UnitRole::Artillery)] += 0.7f;
@@ -5376,6 +5548,12 @@ public:
                     }
                     if (enemyRole[int(UnitRole::Bomber)] > 0) {
                         targetW[int(UnitRole::AntiAir)] += 1.25f;
+                    }
+                    if (strategyMode == 3) {
+                        targetW[int(UnitRole::Artillery)] += 0.55f;
+                        targetW[int(UnitRole::Heavy)] += 0.35f;
+                    } else if (strategyMode == 1) {
+                        targetW[int(UnitRole::Raider)] += 0.45f;
                     }
                     if (airFac) {
                         for (int r = 0; r < RCOUNT; ++r) {
@@ -5681,9 +5859,18 @@ public:
             else if (dit->second.role == UnitRole::Heavy || dit->second.role == UnitRole::Assault)
                 roleR = baseR * 0.65f;
         }
-        float a = float((u.id * 53) % 360) * PI / 180.0f;
-        float px = cx + std::cos(a) * roleR;
-        float pz = cz + std::sin(a) * roleR;
+        bool rear = false, front = false;
+        if (dit != defs.end()) {
+            rear = dit->second.role == UnitRole::Artillery ||
+                   dit->second.role == UnitRole::Skirmish || dit->second.isAir;
+            front = dit->second.role == UnitRole::Heavy ||
+                    dit->second.role == UnitRole::Assault;
+        }
+        float dx = 0.0f, dz = 0.0f;
+        Military::formationOffset(u.id, baseR, rear, front, dx, dz);
+        (void)roleR;
+        float px = cx + dx;
+        float pz = cz + dz;
         if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) { x = px; z = pz; }
     }
 
@@ -5842,6 +6029,7 @@ public:
         if (!defend && !scouting && attacking &&
             nCombat >= std::max(attackSize + 2, 8)) {
             int maxRaids = std::clamp(nCombat / 12, 1, 8);
+            if (enemyEcoHeavy) maxRaids = std::min(10, maxRaids + 2);
             if (nCombat - maxRaids < attackSize) maxRaids = std::max(0, nCombat - attackSize);
             if (maxRaids > 0) {
                 std::vector<const UnitInfo*> candidates;
@@ -6149,6 +6337,13 @@ public:
                 mx = fx; mz = fz;
                 my = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, mx, mz) : uTy;
             }
+            if (!unitAir && pathCrossesWater(u.x, u.z, mx, mz)) {
+                float wx = 0.0f, wz = 0.0f;
+                if (findLandCorridorWaypoint(u.x, u.z, mx, mz, wx, wz)) {
+                    mx = wx; mz = wz;
+                    my = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, mx, mz) : uTy;
+                }
+            }
             if (attacking && !defend && !unitAir) {
                 float dxp = 0.0f, dzp = 0.0f;
                 if (threatDetour(u.x, u.z, mx, mz, dxp, dzp)) {
@@ -6202,6 +6397,7 @@ public:
         collectEnemies();
         if (!enemies.empty()) lastEnemySeenFrame = frame;
         updateThreatGrid();
+        updateStrategyProfile();
         cleanupPending();
 
         int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0;
@@ -6248,6 +6444,7 @@ public:
         }
         float mIncome = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
 
+        auto sliceStart = std::chrono::steady_clock::now();
         assignBuilderTasks(nMex, nEnergy, nAdvEnergy, nFusion, nFactory, nAdvFactory, nGant,
                            nAirFactory, nAdvAirFactory,
                            nDefense, nAA, nRadar, nNano, nConverter, nJammer,
@@ -6258,11 +6455,31 @@ public:
                            pendingCount(10), pendingCount(11), pendingCount(13),
                            pendingCount(14), pendingCount(15),
                            pendingCount(17), pendingCount(18), pendingCount(19), pendingCount(16));
+        {
+            auto t1 = std::chrono::steady_clock::now();
+            perfSlices.assignMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
+            sliceStart = t1;
+        }
         runFactories(nFactoryTotal, nConstructors, mIncome * difficultyIncomeMult());
+        {
+            auto t1 = std::chrono::steady_clock::now();
+            perfSlices.factoriesMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
+            sliceStart = t1;
+        }
         runNanoAssist();
         runStrategic();
         runResourceShare();
+        {
+            auto t1 = std::chrono::steady_clock::now();
+            perfSlices.otherMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
+            sliceStart = t1;
+        }
         runArmy(nMex, nFactoryTotal, nCombat);
+        {
+            auto t1 = std::chrono::steady_clock::now();
+            perfSlices.armyMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
+            sliceStart = t1;
+        }
 
         if (frame - lastChatFrame > 2700) {
             lastChatFrame = frame;
@@ -6290,13 +6507,24 @@ public:
             }
             log(buf);
             if (perfSamples > 0) {
-                char pbuf[128];
+                char pbuf[192];
                 std::snprintf(pbuf, sizeof(pbuf),
                               "perf tick avgMs=%.2f maxMs=%.2f samples=%d",
                               perfSumMs / double(perfSamples), perfMaxMs, perfSamples);
                 log(pbuf);
                 perfSumMs = 0.0; perfMaxMs = 0.0; perfSamples = 0;
             }
+            if (perfSlices.total() > 0.0) {
+                char sbuf[320];
+                std::snprintf(sbuf, sizeof(sbuf),
+                              "perf slice assignMs=%.2f facMs=%.2f armyMs=%.2f otherMs=%.2f strategy=%d %s",
+                              perfSlices.assignMs, perfSlices.factoriesMs, perfSlices.armyMs,
+                              perfSlices.otherMs, strategyMode, spendProfile.summary().c_str());
+                log(sbuf);
+                perfSlices.reset();
+            }
+            log(decisions.summary());
+            decisions.reset();
         }
     }
 };
