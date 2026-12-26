@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.3.0**  
+Version: **0.3.1**  
 Short name: **KorgAI**
 
 ## What it does
@@ -231,13 +231,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.3.0/` — built AI files
-- `dist/korgai-v0.3.0.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.3.1/` — built AI files
+- `dist/korgai-v0.3.1.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.3.0.zip` somewhere.
+2. Extract `dist/korgai-v0.3.1.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -245,7 +245,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.3.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.3.1\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -270,22 +270,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.3.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.3.1` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
 <BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.47\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.3.0` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.3.1` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.3.0\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.3.1\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.3.0**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.3.1**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.3.0-0.3.0>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.3.1-0.3.1>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -924,6 +924,27 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.3.1 8v8 mixed-lobby log pass:
+  - Diagnosed the v0.3.0 log: T2 was healthy (lab complete 4:23) and income peaked at 273/s,
+    but the army metal-value cap (~7k) left factories idle while the bank filled; the base was
+    then wiped by an air/assault wave with only 9 AA and 10 turrets, and its 0.3.0 gantry/LRPC/
+    nuke stayed at 0 because first strategic projects were rejected by the construction cushion.
+  - Army target now scales from income (42x/s), enemy combat value, danger and bank storage
+    pressure, with advanced factories queued before T1 fodder and live-combat count limits.
+  - Turret cover scales with mex/production spread (cap 24); AA scales with production spread
+    and enemy air (cap 28) and is placed around factory/economy/outer-extractor anchors instead
+    of stacking on one approach; shields scale up to 3.
+  - First fusion (two), gantry, LRPC, nuke silo, anti-nuke and shield ignore the construction
+    cushion; gantry placement scans 4200 elmos with relaxed clearance; failed strategic
+    placement retries are throttled so all idle builders do not repeat the search every tick.
+  - Slope-aware land reachability rejects cliff/steep steps (no more 2–5 km doomed mex walks);
+    failed build sites are updated and blacklisted longer; new mex/upgrade tasks skip allied
+    neutral extractor nanoframes; scavenger assist drone no longer selected as resurrector.
+  - Startup defnames now print advFactory/gantry/fusion/air/advAir/advNano/shield; status adds
+    shield and pending gantry/LRPC/nuke/antinuke/shield/fusion/mex2 counts.
+  - Added 43rd army-storage, 44th AA-spread, 45th strategic-budget and 46th cliff-mex mock
+    scenarios; all 46 pass.
+
 - v0.3.0 completes the staged plan:
   - Modularized the source into subsystem headers (catalog, placement lattice,
     economy, production roles, defense coverage, military formation, spatial
@@ -961,7 +982,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs forty-two fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs forty-six fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

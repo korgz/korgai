@@ -106,6 +106,7 @@ struct World {
     int shareOrders = 0;
     float hillX = 0.0f, hillZ = 0.0f, hillR = 0.0f, hillH = 0.0f;
     int hillOrders = 0;
+    float cliffX = -1.0f, cliffLow = 50.0f, cliffHigh = 260.0f;
     float pondX = 1200.0f, pondZ = 700.0f, pondR = 150.0f;
     float maxFightDist = 0.0f;
     int rejectBuildDefOnce = -1;
@@ -132,6 +133,8 @@ struct World {
 World g;
 
 float worldElevation(float x, float z) {
+    if (g.cliffX >= 0.0f)
+        return (x > g.cliffX) ? g.cliffHigh : g.cliffLow;
     if (g.hillR > 0.0f) {
         float dx = x - g.hillX, dz = z - g.hillZ;
         float d = std::sqrt(dx * dx + dz * dz);
@@ -1102,7 +1105,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.3.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.3.1/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2587,6 +2590,172 @@ int main() {
     std::printf("enemy-tech scenario: ordered180=%d bad=%d\n",
                 int(techOrdered42), g.badCommands);
     ok = ok && ok42;
+
+    // Scenario 43: high income with a nearly full metal bank must keep
+    // factories producing beyond the old mIncome*18 cap instead of floating
+    // metal while a small army sits idle.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 300.0f; g.energyIncome = 3000.0f;
+    g.metalCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid43 = 1000;
+        auto seed43 = [&](int def, float x, float z) {
+            Unit u; u.id = nid43++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        for (int i = 0; i < 2; ++i) seed43(3, 420.0f + i * 80.0f, 320.0f);
+        for (int i = 0; i < 2; ++i) seed43(13, 620.0f + i * 80.0f, 320.0f);
+        for (int i = 0; i < 2; ++i) seed43(24, 820.0f + i * 80.0f, 420.0f);
+        for (int i = 0; i < 12; ++i) seed43(16, 500.0f + (i % 6) * 60.0f, 460.0f + (i / 6) * 60.0f);
+        for (int i = 0; i < 2; ++i) seed43(30, 1000.0f + i * 120.0f, 600.0f);
+        for (int i = 0; i < 10; ++i) seed43(23, 1100.0f + (i % 5) * 70.0f, 700.0f + (i / 5) * 70.0f);
+        for (int i = 0; i < 30; ++i) seed43(39, 300.0f + (i % 6) * 45.0f, 700.0f + (i / 6) * 45.0f);
+    }
+    if (pinit(43, &cb) != 0) { std::printf("init43 failed\n"); return 1; }
+    SInitEvent initEvent43{43, &cb, false};
+    pevent(43, EVENT_INIT, &initEvent43);
+    runFrames(43, 2200);
+    pevent(43, EVENT_RELEASE, &rel);
+    prelease(43);
+    float armyValue43 = 0.0f;
+    int armyCount43 = 0;
+    for (auto& kv : g.units) {
+        auto dit = g.defs.find(kv.second.def);
+        if (dit == g.defs.end() || !dit->second.attack || dit->second.builder) continue;
+        if (dit->second.speed <= 0.0f) continue;
+        armyValue43 += dit->second.metal;
+        armyCount43++;
+    }
+    bool ok43 = g.badCommands == 0 && armyValue43 >= 8000.0f && armyCount43 >= 25;
+    std::printf("army-storage scenario: value=%.0f count=%d bad=%d\n",
+                armyValue43, armyCount43, g.badCommands);
+    ok = ok && ok43;
+
+    // Scenario 44: enemy aircraft near a spread-out base must raise the AA
+    // target above the old 9-tower cap and place towers near outer anchors.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 220.0f; g.energyIncome = 2000.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid44 = 1000;
+        auto seed44 = [&](int def, float x, float z) {
+            Unit u; u.id = nid44++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed44(3, 420.0f, 320.0f);
+        seed44(13, 650.0f, 340.0f);
+        seed44(24, 880.0f, 460.0f);
+        seed44(13, 1650.0f, 950.0f);
+        seed44(2, 2600.0f, 1800.0f);
+        seed44(2, 3200.0f, 2300.0f);
+        for (int i = 0; i < 10; ++i) seed44(16, 500.0f + (i % 5) * 60.0f, 470.0f + (i / 5) * 60.0f);
+        for (int i = 0; i < 2; ++i) seed44(30, 1050.0f + i * 120.0f, 650.0f);
+        for (int i = 0; i < 8; ++i) seed44(23, 1150.0f + (i % 4) * 70.0f, 760.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 10; ++i) seed44(39, 300.0f + (i % 5) * 45.0f, 700.0f + (i / 5) * 45.0f);
+        for (int i = 0; i < 4; ++i) {
+            Unit air;
+            air.id = 4600 + i; air.def = 26;
+            air.x = 1150.0f + i * 60.0f; air.z = 850.0f + (i % 2) * 50.0f;
+            air.maxHealth = g.defs[26].health; air.health = air.maxHealth; air.team = 2;
+            g.enemyUnits[air.id] = air;
+        }
+    }
+    if (pinit(44, &cb) != 0) { std::printf("init44 failed\n"); return 1; }
+    SInitEvent initEvent44{44, &cb, false};
+    pevent(44, EVENT_INIT, &initEvent44);
+    runFrames(44, 3600);
+    pevent(44, EVENT_RELEASE, &rel);
+    prelease(44);
+    int aaCount44 = 0;
+    float maxAADist44 = 0.0f;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 19 && kv.second.def != 62) continue;
+        aaCount44++;
+        float d = std::sqrt((kv.second.x - 200.0f) * (kv.second.x - 200.0f) +
+                            (kv.second.z - 200.0f) * (kv.second.z - 200.0f));
+        maxAADist44 = std::max(maxAADist44, d);
+    }
+    bool ok44 = g.badCommands == 0 && aaCount44 >= 10 && maxAADist44 >= 600.0f;
+    std::printf("aa-spread scenario: aa=%d maxDist=%.0f bad=%d\n",
+                aaCount44, maxAADist44, g.badCommands);
+    ok = ok && ok44;
+
+    // Scenario 45: once fusion/nano/income gates are met, the first gantry,
+    // nuke silo and LRPC must start even when the conservative construction
+    // cushion would reject a >2400-metal project (they previously never left 0).
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 5000.0f;
+    g.metalIncome = 200.0f; g.energyIncome = 3000.0f;
+    g.metalCurrent = 800.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid45 = 1000;
+        auto seed45 = [&](int def, float x, float z, bool beingBuilt = false) {
+            Unit u; u.id = nid45++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            u.beingBuilt = beingBuilt;
+            g.units[u.id] = u;
+        };
+        seed45(3, 420.0f, 330.0f);
+        seed45(13, 650.0f, 340.0f);
+        for (int i = 0; i < 4; ++i) seed45(2, 360.0f + i * 90.0f, 280.0f + (i % 2) * 80.0f);
+        for (int i = 0; i < 4; ++i) seed45(4, 480.0f + i * 70.0f, 500.0f);
+        for (int i = 0; i < 32; ++i)
+            seed45(31, 1200.0f + (i % 8) * 70.0f, 900.0f + (i / 8) * 70.0f);
+        for (int i = 0; i < 2; ++i) seed45(30, 800.0f + i * 110.0f, 450.0f);
+        for (int i = 0; i < 16; ++i) seed45(16, 500.0f + (i % 6) * 55.0f, 560.0f + (i / 6) * 55.0f);
+        for (int i = 0; i < 14; ++i) seed45(23, 1000.0f + (i % 5) * 70.0f, 620.0f + (i / 5) * 70.0f);
+        for (int i = 0; i < 10; ++i) seed45(7, 560.0f + i * 50.0f, 680.0f);
+        seed45(23, 1250.0f, 680.0f, true); // committed project keeps cushion active
+        for (int i = 0; i < 20; ++i)
+            seed45(39, 300.0f + (i % 5) * 45.0f, 750.0f + (i / 5) * 45.0f);
+    }
+    if (pinit(45, &cb) != 0) { std::printf("init45 failed\n"); return 1; }
+    SInitEvent initEvent45{45, &cb, false};
+    pevent(45, EVENT_INIT, &initEvent45);
+    runFrames(45, 900);
+    pevent(45, EVENT_RELEASE, &rel);
+    prelease(45);
+    int gantryOrders45 = g.buildOrdersByDef[21];
+    int nukeOrders45 = g.buildOrdersByDef[37];
+    int lrpcOrders45 = g.buildOrdersByDef[38];
+    bool ok45 = g.badCommands == 0 && gantryOrders45 >= 1 &&
+                nukeOrders45 >= 1 && lrpcOrders45 >= 1;
+    std::printf("strategic-budget scenario: gantry=%d nuke=%d lrpc=%d bad=%d\n",
+                gantryOrders45, nukeOrders45, lrpcOrders45, g.badCommands);
+    ok = ok && ok45;
+
+    // Scenario 46: a metal spot beyond a cliff face is walkable only by air,
+    // so land constructors must not walk across the map to it (slope-aware
+    // land reachability, not just elevation >= 2).
+    g = World{};
+    setupDefs();
+    g.mapW = 1800.0f; g.mapH = 1200.0f;
+    g.cliffX = 600.0f; g.cliffLow = 50.0f; g.cliffHigh = 260.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 300.0f;
+    g.spots = {400.0f, 50.0f, 300.0f, 1200.0f, 260.0f, 300.0f};
+    g.blockedMexX = 1200.0f; g.blockedMexZ = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    g.units[1000] = {1000, 2, 400.0f, 50.0f, 300.0f, false, -1, 100.0f, 100.0f};
+    g.units[1001] = {1001, 5, 260.0f, 50.0f, 260.0f, false, -1, 100.0f, 100.0f};
+    if (pinit(46, &cb) != 0) { std::printf("init46 failed\n"); return 1; }
+    SInitEvent initEvent46{46, &cb, false};
+    pevent(46, EVENT_INIT, &initEvent46);
+    runFrames(46, 900);
+    pevent(46, EVENT_RELEASE, &rel);
+    prelease(46);
+    bool ok46 = g.badCommands == 0 && g.mexOrdersAtBlockedSpot == 0;
+    std::printf("cliff-mex scenario: farMexOrders=%d bad=%d\n",
+                g.mexOrdersAtBlockedSpot, g.badCommands);
+    ok = ok && ok46;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

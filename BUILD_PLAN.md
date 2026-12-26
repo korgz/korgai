@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.3.0
+Version: 0.3.1
 Project: `korgai/`
-Package: `dist/korgai-v0.3.0.zip`
+Package: `dist/korgai-v0.3.1.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `dist/korgai-v0.3.0.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.3.0.zip
+   dist/korgai-v0.3.1.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -320,4 +320,13 @@ Package: `dist/korgai-v0.3.0.zip`
   profiles; enemy-tech/turtle/eco counter strategy; coverage-weighted defense/radar; coastal
   defense and shield generator support; terrain corridor BFS and base axis; per-subsystem perf
   slices and decision counters; 41st radar-coverage and 42nd enemy-tech scenarios (42 total).
+- v0.3.1: 8v8 log-driven pass: army metal-value target now scales from income/storage pressure
+  and enemy value with advanced factory priority (fixes floating a full bank while ~100 units sit
+  idle); defense/AA targets scale with base spread and air threat plus a multi-anchor AA coverage
+  placer (no 9-tower cap or single-cluster stacking); first fusion/gantry/LRPC/nuke/anti-nuke/shield
+  bypass the construction cushion, gantry placement searches 4200 elmos/relaxed clearance, and
+  strategic placement retries are throttled; slope-aware land reachability stops cross-cliff mex
+  walks, failed sites are updated/blacklisted longer, neutral-ally extractor upgrades are skipped,
+  scavenger assist drone no longer chosen as resurrector; status/pending/defnames diagnostics
+  extended; 43rd army-storage, 44th AA-spread, 45th strategic-budget and 46th cliff-mex scenarios.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
