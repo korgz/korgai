@@ -36,36 +36,101 @@ if (-not (Test-Path -LiteralPath (Join-Path $Payload "AIInfo.lua"))) {
     Fail "KorgAI files are missing. Extract the whole zip and run Install.bat again."
 }
 
-if (-not $BarRoot) {
-    if ($env:BAR_DATA -and (Test-Path -LiteralPath (Join-Path $env:BAR_DATA "engine"))) {
-        $BarRoot = Split-Path -Parent $env:BAR_DATA
-    } elseif ($env:BAR_ROOT) {
-        $BarRoot = $env:BAR_ROOT
-    } else {
-        $candidates = @(
-            (Join-Path $env:LOCALAPPDATA "Programs\Beyond-All-Reason"),
-            (Join-Path $env:ProgramFiles "Beyond-All-Reason")
-        )
-        if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} "Beyond-All-Reason") }
-        foreach ($c in $candidates) {
-            if ($c -and (Test-Path -LiteralPath (Join-Path $c "data\engine") -PathType Container)) {
-                $BarRoot = $c
-                break
-            }
+function Resolve-BarDataPath([string]$p) {
+    if (-not $p) { return $null }
+    $p = $p.Trim().Trim([char]'"')
+    if (-not $p) { return $null }
+    if (-not (Test-Path -LiteralPath $p -PathType Container)) { return $null }
+    $full = (Resolve-Path -LiteralPath $p).Path.TrimEnd([char[]]@('\', '/'))
+    # The data folder itself.
+    if (Test-Path -LiteralPath (Join-Path $full "engine") -PathType Container) { return $full }
+    # The BAR install root (contains data\engine).
+    $sub = Join-Path $full "data"
+    if (Test-Path -LiteralPath (Join-Path $sub "engine") -PathType Container) { return $sub }
+    # A path deeper inside the install (engine, AI\Skirmish, etc).
+    $cur = $full
+    for ($i = 0; $i -lt 7 -and $cur; $i++) {
+        if (Test-Path -LiteralPath (Join-Path $cur "engine") -PathType Container) { return $cur }
+        $parent = Split-Path -Parent $cur
+        if (-not $parent -or $parent -eq $cur) { break }
+        $cur = $parent
+    }
+    return $null
+}
+
+function Find-BarDataPath {
+    $candidates = @()
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Beyond-All-Reason") }
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Beyond-All-Reason") }
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} "Beyond-All-Reason") }
+    $drives = @()
+    try {
+        $drives = @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.Root })
+    } catch { $drives = @() }
+    if ($drives.Count -eq 0 -and $env:SystemDrive) {
+        $drives = @($env:SystemDrive + "\")
+    }
+    foreach ($dr in $drives) {
+        if (-not $dr) { continue }
+        $root = $dr.TrimEnd([char]'\') + "\"
+        $candidates += (Join-Path $root "Games\Beyond-All-Reason")
+        $candidates += (Join-Path $root "Beyond-All-Reason")
+        $candidates += (Join-Path $root "Program Files\Beyond-All-Reason")
+        $games = Join-Path $root "Games"
+        if (Test-Path -LiteralPath $games -PathType Container) {
+            try {
+                Get-ChildItem -LiteralPath $games -Directory -ErrorAction SilentlyContinue |
+                    ForEach-Object { $candidates += (Join-Path $_.FullName "Beyond-All-Reason") }
+            } catch {}
         }
     }
+    $seen = @{}
+    foreach ($c in $candidates) {
+        if (-not $c) { continue }
+        $key = $c.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $found = Resolve-BarDataPath $c
+        if ($found) { return $found }
+    }
+    return $null
 }
-if (-not $BarRoot) { Fail "Could not find BAR automatically. Pass -BarRoot 'C:\path\to\Beyond-All-Reason'." }
 
-# Accept either the install root (contains data) or the data folder itself.
-$data = $null
-foreach ($d in @($BarRoot, (Join-Path $BarRoot "data"))) {
-    if (Test-Path -LiteralPath (Join-Path $d "engine") -PathType Container) {
-        $data = (Resolve-Path -LiteralPath $d).Path
-        break
+# If the user passed an engine folder directly, remember which engine to use.
+if ($BarRoot) {
+    $trimmed = $BarRoot.Trim().Trim([char]'"').TrimEnd([char[]]@('\', '/'))
+    $parent = Split-Path -Parent $trimmed
+    if ($parent -and ((Split-Path -Leaf $parent) -ieq "engine") -and -not $Engine) {
+        $Engine = Split-Path -Leaf $trimmed
+        $BarRoot = $parent
     }
 }
-if (-not $data) { Fail "No 'data\engine' found under $BarRoot." }
+
+$data = $null
+if ($BarRoot) {
+    $data = Resolve-BarDataPath $BarRoot
+    if (-not $data) {
+        Fail "No 'data\engine' found under '$BarRoot'. Pass the BAR folder (e.g. C:\Games\Beyond-All-Reason)."
+    }
+} else {
+    if ($env:BAR_DATA) { $data = Resolve-BarDataPath $env:BAR_DATA }
+    if (-not $data -and $env:BAR_ROOT) { $data = Resolve-BarDataPath $env:BAR_ROOT }
+    if (-not $data) { $data = Find-BarDataPath }
+    $interactive = $false
+    try {
+        $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+    } catch { $interactive = $false }
+    if (-not $data -and $interactive) {
+        Write-Host ""
+        Write-Host "  BAR was not found in the default folders." -ForegroundColor Yellow
+        $entered = Read-Host "  Enter the Beyond All Reason folder (e.g. C:\Games\Beyond-All-Reason), or press Enter to cancel"
+        if ($entered) { $data = Resolve-BarDataPath $entered }
+    }
+    if (-not $data) {
+        Fail "Could not find BAR automatically. Run: Install.bat `"C:\Games\Beyond-All-Reason`" (or pass -BarRoot)."
+    }
+}
 
 $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
     $_.ProcessName -match '^(spring|spring-headless|spring-dedicated|Beyond-All-Reason)$'

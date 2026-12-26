@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.45
+Version: 0.1.46
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.45.zip`
+Package: `/home/oskars/opencode/korgai-v0.1.46.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.45.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.45.zip
+   /home/oskars/opencode/korgai-v0.1.46.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -294,4 +294,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.45.zip`
   stationary combat-unit recovery waypoints; 7-minute T2 plan (4:30 gate, priority over role
   work, ordered/complete logs); silent yield on allied extractor races; 33rd terrain-factory
   and 34th stuck-recovery mock scenarios (34 total).
+- v0.1.46: Windows installer custom-path fixes (C:\Games\Beyond-All-Reason detection, path
+  resolution for root/data/engine/AI\Skirmish, interactive prompt fallback, Install.bat pause);
+  README manual-install layout clarified.
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

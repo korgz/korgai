@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.1.45**  
+Version: **0.1.46**  
 Short name: **KorgAI**
 
 ## What it does
@@ -230,40 +230,58 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `build.sh` — builds Linux `libSkirmishAI.so` and Windows `SkirmishAI.dll`
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
-- `dist/KorgAI/0.1.45/` — built AI files
-- `dist/korgai-v0.1.45.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.1.46/` — built AI files
+- `dist/korgai-v0.1.46.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.1.45.zip` somewhere.
+2. Extract `dist/korgai-v0.1.46.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
-The installer finds BAR (`%LOCALAPPDATA%\Programs\Beyond-All-Reason` by default), copies KorgAI to
-the newest engine under:
+The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
+`Program Files`, and common custom paths such as `C:\Games\Beyond-All-Reason` / `D:\Games\Beyond-All-Reason`.
+It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.45\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.46\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
 `simpleAiList = false` in `data\LuaMenu\Config\IGL_data.lua`) so custom AIs are shown.
 
-If BAR is somewhere unusual, run from PowerShell:
+If BAR is somewhere unusual, pass the folder to `Install.bat` (or drag it onto the batch file):
+
+```bat
+Install.bat "C:\Games\Beyond-All-Reason"
+```
+
+Or run from PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "D:\Games\Beyond-All-Reason"
 # or choose a specific engine:
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Engine "recoil_2026.09.03"
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -BarRoot "C:\Games\Beyond-All-Reason" -Engine "recoil_2026.09.03"
 ```
 
-Manual install: copy `dist\KorgAI\0.1.45` to
-`<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.45\` and turn off **Settings > Developer >
-Simple AI list** (or create `data\devmode.txt` first to see the Developer tab).
+If auto-detection fails, the installer now asks for the BAR folder instead of closing immediately.
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.45**.
+Manual install: copy the whole `KorgAI\0.1.46` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+`SkirmishAI.dll`) to:
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.45-0.1.45>`;
+```
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.46\
+```
+
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.1.46` directly under
+`AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.1.46\AIInfo.lua`.
+Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
+the Developer tab).
+
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.1.46**.
+
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.1.46-0.1.46>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -842,6 +860,14 @@ first factory.
     diagnostics for races on the same spot.
   - Added 33rd terrain-factory/safe-rally mock scenario (hill + shoreline) and
     34th stuck-recovery scenario; all 34 mock scenarios pass.
+
+- v0.1.46 Windows installer fix for custom BAR folders:
+  - `Install.bat` now stays open so success/failure messages are readable.
+  - `install.ps1` detects custom locations such as `C:\Games\Beyond-All-Reason`,
+    accepts the BAR folder, data folder, engine folder or `AI\Skirmish` path, and
+    prompts for the folder if auto-detection fails instead of exiting immediately.
+  - README clarifies the required `AI\Skirmish\KorgAI\0.1.46\` folder layout for
+    manual copies.
 
 ## Mock test
 
