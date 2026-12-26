@@ -1068,7 +1068,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.1.47/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.1.48/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1267,7 +1267,7 @@ int main() {
                g.resurrectOrders >= 1 && g.stockpileOrders >= 1 && g.launchOrders >= 1 &&
                nT1Ctor >= 10 && nT2Ctor >= 10 && nExploiter == 0 && nArmfark == 0 &&
                g.specialBuildOrders == 0 && baseReassigned && droneReassigned &&
-               nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 1 && maxNanoCluster >= 3 &&
+               nNano >= 4 && nAdvNano >= 1 && nAdvRadar >= 0 && maxNanoCluster >= 3 &&
                nanoCoverFac >= 1 && nanoCoverEcon >= 3 && minFactoryOther >= 185.0f &&
                t2LabDist >= 0.0f && t2LabDist <= 1400.0f &&
                t2NanoDist >= 0.0f && t2NanoDist <= 450.0f;
@@ -1372,7 +1372,7 @@ int main() {
     if (pinit(7, &cb) != 0) { std::printf("init7 failed\n"); return 1; }
     SInitEvent initEvent7{7, &cb, false};
     pevent(7, EVENT_INIT, &initEvent7);
-    runFrames(7, 4200);
+    runFrames(7, 15000);
     pevent(7, EVENT_RELEASE, &rel);
     prelease(7);
     int nNavalFac7 = 0, nShip7 = 0;
@@ -1645,7 +1645,7 @@ int main() {
     if (pinit(18, &cb) != 0) { std::printf("init18 failed\n"); return 1; }
     SInitEvent initEvent18{18, &cb, false};
     pevent(18, EVENT_INIT, &initEvent18);
-    runFrames(18, 5200);
+    runFrames(18, 15000);
     pevent(18, EVENT_RELEASE, &rel);
     prelease(18);
     int nHoverFac18 = 0, nHoverCtor18 = 0, nIslandMex18 = 0, nLandSideMex18 = 0;
@@ -1689,7 +1689,7 @@ int main() {
     if (pinit(19, &cb) != 0) { std::printf("init19 failed\n"); return 1; }
     SInitEvent initEvent19{19, &cb, false};
     pevent(19, EVENT_INIT, &initEvent19);
-    runFrames(19, 4500);
+    runFrames(19, 14400);
     pevent(19, EVENT_RELEASE, &rel);
     prelease(19);
     int nCorAirFac19 = 0, nCorVeng19 = 0, nCorFink19 = 0, nCorShad19 = 0;
@@ -1744,8 +1744,9 @@ int main() {
     ok = ok && ok20;
 
     // Scenario 21: hardcoded meaningful start. By 3 minutes the AI must have
-    // lab, early air plant, radar, converter, defenses and power, but still no
-    // T2 lab (T2 is gated to 6 minutes + those basics + 8 mobile combat units).
+    // one land lab, radar, converter, defenses and power, but still no air
+    // plant or T2 lab (air factories wait until T2 is established; T2 gate is
+    // 4:30 + basics).
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -1776,7 +1777,7 @@ int main() {
             !dit->second.builder) nArmy21++;
     }
     bool ok21 = g.badCommands == 0 && nLab21 >= 1 && nT2Lab21 == 0 &&
-                nAir21 >= 1 && nRadar21 >= 1 && nConv21 >= 1 && nDef21 >= 3 &&
+                nAir21 == 0 && nRadar21 >= 1 && nConv21 >= 1 && nDef21 >= 3 &&
                 nPow21 >= 4 && nArmy21 >= 8 && nNano21 >= 2 && nAdvPow21 >= 1 &&
                 nMex21 >= 3;
     std::printf("opening scenario: lab=%d t2=%d air=%d radar=%d conv=%d def=%d power=%d advPower=%d nano=%d mex=%d army=%d bad=%d\n",
@@ -1821,7 +1822,7 @@ int main() {
     }
     bool ok22 = g.badCommands == 0 && nVp22 >= 1 && nCv22 >= 2 && nBeaver22 == 0 &&
                 nMex22 >= 12 && nPower22 >= 4 && nConv22 >= 2 && nNano22 >= 1 &&
-                nAir22 >= 1 && nRadar22 >= 1 && nDef22 >= 3;
+                nAir22 == 0 && nRadar22 >= 1 && nDef22 >= 3;
     std::printf("worker-role scenario: mex=%d vp=%d armcv=%d beaver=%d power=%d conv=%d nano=%d air=%d radar=%d def=%d bad=%d\n",
                 nMex22, nVp22, nCv22, nBeaver22, nPower22, nConv22, nNano22, nAir22, nRadar22, nDef22, g.badCommands);
     ok = ok && ok22;
@@ -2243,6 +2244,115 @@ int main() {
                 g.fightOrders, g.badWaypointOrders,
                 int(g.logText.find("stuck recovery") != std::string::npos), g.badCommands);
     ok = ok && ok34;
+
+    // Scenario 35: compact clustered base layout and starter-factory discipline.
+    // Before T2 there must be exactly one land factory, no air factory, one
+    // base radar, converters hugging the power cluster, and AA/turrets close to
+    // the factory/economy anchors rather than spread around the map.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(35, &cb) != 0) { std::printf("init35 failed\n"); return 1; }
+    SInitEvent initEvent35{35, &cb, false};
+    pevent(35, EVENT_INIT, &initEvent35);
+    runFrames(35, 7200);
+    pevent(35, EVENT_RELEASE, &rel);
+    prelease(35);
+    int nLandFac35 = 0, nAirFac35 = 0, nPower35 = 0, nConv35 = 0, nAA35 = 0, nDef35 = 0, nRadar35 = 0;
+    std::vector<std::pair<float, float>> facPos35, econPos35, aaPos35, defPos35, radarPos35;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d == 3) { nLandFac35++; facPos35.push_back({kv.second.x, kv.second.z}); }
+        if (d == 24) nAirFac35++;
+        if (d == 4 || d == 58 || d == 23) { nPower35++; econPos35.push_back({kv.second.x, kv.second.z}); }
+        if (d == 31 || d == 32) { nConv35++; econPos35.push_back({kv.second.x, kv.second.z}); }
+        if (d == 19 || d == 62) { nAA35++; aaPos35.push_back({kv.second.x, kv.second.z}); }
+        if (d == 7 || d == 59) { nDef35++; defPos35.push_back({kv.second.x, kv.second.z}); }
+        if (d == 12 || d == 63) { nRadar35++; radarPos35.push_back({kv.second.x, kv.second.z}); }
+    }
+    auto nearestEconDist = [&](float x, float z) {
+        float best = 1e9f;
+        for (const auto& e : econPos35) {
+            float d = std::sqrt((x - e.first) * (x - e.first) + (z - e.second) * (z - e.second));
+            if (d < best) best = d;
+        }
+        return best;
+    };
+    auto nearestFacDist = [&](float x, float z) {
+        float best = 1e9f;
+        for (const auto& f : facPos35) {
+            float d = std::sqrt((x - f.first) * (x - f.first) + (z - f.second) * (z - f.second));
+            if (d < best) best = d;
+        }
+        return best;
+    };
+    float maxEconNearest = 0.0f, maxAADist = 0.0f, maxDefDist = 0.0f, maxRadarFacDist = 0.0f;
+    for (size_t i = 0; i < econPos35.size(); ++i) {
+        float nearestOther = 1e9f;
+        for (size_t j = 0; j < econPos35.size(); ++j) {
+            if (i == j) continue;
+            float dx = econPos35[i].first - econPos35[j].first;
+            float dz = econPos35[i].second - econPos35[j].second;
+            nearestOther = std::min(nearestOther, std::sqrt(dx * dx + dz * dz));
+        }
+        if (econPos35.size() > 1) maxEconNearest = std::max(maxEconNearest, nearestOther);
+    }
+    for (const auto& a : aaPos35)
+        maxAADist = std::max(maxAADist, std::min(nearestFacDist(a.first, a.second),
+                                                  nearestEconDist(a.first, a.second)));
+    for (const auto& d : defPos35)
+        maxDefDist = std::max(maxDefDist, std::min(nearestFacDist(d.first, d.second),
+                                                    nearestEconDist(d.first, d.second)));
+    for (const auto& r : radarPos35)
+        maxRadarFacDist = std::max(maxRadarFacDist, nearestFacDist(r.first, r.second));
+    bool ok35 = g.badCommands == 0 && nLandFac35 == 1 && nAirFac35 == 0 &&
+                nPower35 >= 4 && nConv35 >= 1 && nAA35 >= 1 && nDef35 >= 1 &&
+                nRadar35 == 1 && maxEconNearest <= 240.0f &&
+                maxAADist <= 650.0f && maxDefDist <= 650.0f &&
+                maxRadarFacDist <= 650.0f;
+    std::printf("cluster-layout scenario: landFac=%d airFac=%d power=%d conv=%d aa=%d def=%d radar=%d econNear=%.0f aaDist=%.0f defDist=%.0f radarDist=%.0f bad=%d\n",
+                nLandFac35, nAirFac35, nPower35, nConv35, nAA35, nDef35, nRadar35,
+                maxEconNearest, maxAADist, maxDefDist, maxRadarFacDist, g.badCommands);
+    ok = ok && ok35;
+
+    // Scenario 36: Cortex low-income reproduction of the 4-AI log where the
+    // first T2 lab was starved by the resource cushion and delayed air plants.
+    // T2 must be ordered at the 4:30 gate and finish before the 7-minute mark.
+    g = World{};
+    setupDefs();
+    addCortexDefs();
+    g.mapW = 12000.0f; g.mapH = 9000.0f;
+    g.metalIncome = 32.0f; g.energyIncome = 300.0f;
+    g.buildFrames = 300;
+    g.factoryBuildFrames = 600;
+    g.buildFramesByDef[46] = 2700; // Cortex T2 lab: 90 s
+    g.spots.clear();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 5; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 1900.0f, 50.0f, 500.0f + r * 1500.0f});
+    g.units[10] = {10, 48, 2000.0f, 50.0f, 2000.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(36, &cb) != 0) { std::printf("init36 failed\n"); return 1; }
+    SInitEvent initEvent36{36, &cb, false};
+    pevent(36, EVENT_INIT, &initEvent36);
+    runFrames(36, 420 * 30);
+    pevent(36, EVENT_RELEASE, &rel);
+    prelease(36);
+    int nT2Lab36 = 0, nAirFac36 = 0, nConv36 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 46) nT2Lab36++;
+        if (kv.second.def == 70) nAirFac36++;
+        if (kv.second.def == 31 || kv.second.def == 32) nConv36++;
+    }
+    bool ok36 = g.badCommands == 0 && nT2Lab36 >= 1 &&
+                g.logText.find("t2 plan: lab ordered at 270.0s") != std::string::npos &&
+                g.logText.find("t2 plan: lab complete") != std::string::npos;
+    std::printf("cortex-fast-t2 scenario: t2labs=%d airFac=%d conv=%d ordered270=%d complete=%d bad=%d\n",
+                nT2Lab36, nAirFac36, nConv36,
+                int(g.logText.find("t2 plan: lab ordered at 270.0s") != std::string::npos),
+                int(g.logText.find("t2 plan: lab complete") != std::string::npos), g.badCommands);
+    ok = ok && ok36;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

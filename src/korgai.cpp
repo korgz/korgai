@@ -38,7 +38,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.47";
+static constexpr const char* KORGAI_VERSION = "0.1.48";
 
 enum class UnitRole {
     Other,
@@ -2522,6 +2522,60 @@ public:
         return findBuildSpotAround(home[0], home[2], defId, clearance, outX, outZ, startR, maxR);
     }
 
+    // Compact base layout anchors: later factories/turrets/AA pack around the
+    // first factory, while generators/converters/AA pack around the nearest
+    // economy building instead of scattering across the whole base radius.
+    bool factoryClusterAnchor(float& ax, float& az) const {
+        const UnitInfo* best = nullptr;
+        float bestD = 1e30f;
+        for (const UnitInfo& u : ownUnits) {
+            if (!isManufacturingDef(u.def) || u.def == navalFactoryDef) continue;
+            if (u.beingBuilt) continue;
+            float d = dist2D(u.x, u.z, home[0], home[2]);
+            if (d < bestD) { bestD = d; best = &u; }
+        }
+        if (best) { ax = best->x; az = best->z; return true; }
+        bool foundPending = false;
+        float px = 0.0f, pz = 0.0f;
+        bestD = 1e30f;
+        for (const Pending& q : pending) {
+            if (!isManufacturingDef(q.defId) || q.defId == navalFactoryDef) continue;
+            float d = dist2D(q.x, q.z, home[0], home[2]);
+            if (d < bestD) { bestD = d; px = q.x; pz = q.z; foundPending = true; }
+        }
+        if (foundPending) { ax = px; az = pz; return true; }
+        ax = home[0]; az = home[2];
+        return false;
+    }
+
+    bool economyClusterAnchor(float& ax, float& az) const {
+        bool found = false;
+        float bestD = 1e30f, bx = home[0], bz = home[2];
+        auto isEcoDef = [&](int defId) {
+            return (converterDef >= 0 && defId == converterDef) ||
+                   (advConverterDef >= 0 && defId == advConverterDef) ||
+                   (advEnergyDef >= 0 && defId == advEnergyDef) ||
+                   (fusionDef >= 0 && defId == fusionDef) ||
+                   (energyDef >= 0 && defId == energyDef) ||
+                   (solarDef >= 0 && defId == solarDef) ||
+                   (windDef >= 0 && defId == windDef);
+        };
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            if (!(u.isEnergy || isEcoDef(u.def))) continue;
+            float d = dist2D(u.x, u.z, home[0], home[2]);
+            if (d < bestD) { bestD = d; bx = u.x; bz = u.z; found = true; }
+        }
+        for (const Pending& q : pending) {
+            bool eco = (q.kind == 1 || q.kind == 9 || q.kind == 13 || q.kind == 14);
+            if (!eco) continue;
+            float d = dist2D(q.x, q.z, home[0], home[2]);
+            if (d < bestD) { bestD = d; bx = q.x; bz = q.z; found = true; }
+        }
+        ax = bx; az = bz;
+        return found;
+    }
+
     bool isCommanderUnit(int unitId) const {
         for (const UnitInfo& u : ownUnits) {
             if (u.id != unitId) continue;
@@ -2959,29 +3013,30 @@ public:
         // Factory targets scale with real metal income. One T1 land lab at
         // start; add production lines much earlier than before (the opponent
         // logs show 2-4 production buildings per faction by 10-14 min).
-        int desiredFactories = 1 + (effIncome >= 180.0f ? 1 : 0) +
-                               (effIncome >= 450.0f ? 1 : 0) +
-                               (effIncome >= 900.0f ? 1 : 0);
-        // 7-minute T2 plan: after the compact opening (lab, power, nano,
-        // converter, air plant, radar, adv-solar and two defenses) start the
-        // first T2 lab around 4:30-5:00 instead of waiting for the old 6:00
-        // gate. With nano support the lab then finishes comfortably before
-        // 7:00. Extra T2 labs still require fusion/nano scale-up.
-        bool t2Unlocked = frame >= 4 * 60 * 30 + 900 && effIncome >= 26.0f &&
-                          (airFactoryDef < 0 || nAirFactory >= 1) &&
+        // One starter land factory until T2 is established; extra factories
+        // only scale once the T2 lab exists and resources support them.
+        int desiredFactories = 1;
+        if (nAdvFactory >= 1) {
+            desiredFactories += (effIncome >= 220.0f ? 1 : 0) +
+                                (effIncome >= 500.0f ? 1 : 0) +
+                                (effIncome >= 950.0f ? 1 : 0);
+        }
+        // Fast T2 plan: keep the opening to one land factory, power, nano,
+        // converter, extractors and defenses, then order the first T2 lab at
+        // 4:30 with priority over extra eco/buildings.
+        bool t2Unlocked = frame >= 4 * 60 * 30 + 900 && effIncome >= 22.0f &&
                           (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
-                          (advEnergyDef < 0 || (nAdvEnergy + pendAdvEnergy) >= 1) &&
                           (nanoDef < 0 || (nNano + pendNano) >= 1) &&
-                          ((defenseDef < 0 && aaDef < 0) || (nDefense + nAA) >= 2) &&
-                          nArmyMobile >= 2;
+                          ((defenseDef < 0 && aaDef < 0) ||
+                           (nDefense + pendDef + nAA + pendAA) >= 2);
         int desiredAdvFactories = 0;
         if (advFactoryDef >= 0 && nFactory >= 1 && effIncome >= 18.0f && t2Unlocked) {
             desiredAdvFactories = 1;
             // Extra T2 labs are expensive; only add them once fusion power
             // and a working nano-tower base exist.
-            if (nFusion >= 1 && nNano >= 6 && effIncome >= 130.0f) desiredAdvFactories = 2;
-            if (nFusion >= 2 && nNano >= 12 && effIncome >= 240.0f) desiredAdvFactories = 3;
-            if (nFusion >= 4 && nNano >= 20 && effIncome >= 420.0f) desiredAdvFactories = 4;
+            if (nFusion >= 1 && nNano >= 6 && effIncome >= 150.0f) desiredAdvFactories = 2;
+            if (nFusion >= 2 && nNano >= 12 && effIncome >= 260.0f) desiredAdvFactories = 3;
+            if (nFusion >= 4 && nNano >= 20 && effIncome >= 450.0f) desiredAdvFactories = 4;
         }
         // Scale energy with the real load: cheap wind turbines are strongest
         // on high-wind maps, while converters need many turbines' worth of
@@ -3004,14 +3059,16 @@ public:
             }
             if (!covered) farUnguarded++;
         }
-        int desiredDefense = (nFactory >= 1)
-                                 ? 3 + std::min(8, nMex / 3) +
-                                       std::min(5, int(std::max(0.0f, mIncome) / 40.0f)) +
-                                       std::min(4, int(std::max(0.0f, mIncome) / 130.0f)) +
-                                       (farUnguarded > 0 ? 1 + farUnguarded / 4 : 0) +
-                                       (inDanger ? 2 : 0)
-                                 : 0;
-        desiredDefense = std::min(desiredDefense, 18);
+        int desiredDefense = 0;
+        if (nFactory >= 1) {
+            desiredDefense = 2 + std::min(4, nMex / 4) +
+                             (mIncome >= 55.0f ? 1 : 0) +
+                             (mIncome >= 120.0f ? 1 : 0) +
+                             (mIncome >= 260.0f ? 1 : 0) +
+                             (farUnguarded > 0 ? 1 : 0) +
+                             (inDanger ? 2 : 0);
+            desiredDefense = std::min(desiredDefense, 10);
+        }
         int desiredAdvEnergy = 0;
         if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= 22.0f) {
             int a = 1;
@@ -3031,14 +3088,16 @@ public:
             if (nFusion >= 5 && nNano >= 24 && effIncome >= 480.0f) desiredGant = 3;
         }
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
-        int desiredAirFactory = (airFactoryDef >= 0 && nFactory >= 1 && effIncome >= airFactoryIncome)
-                                    ? std::min(3, 1 + (effIncome >= 130.0f ? 1 : 0) +
-                                                     (effIncome >= 300.0f ? 1 : 0))
-                                    : 0;
+        int desiredAirFactory = 0;
+        if (airFactoryDef >= 0 && nFactory >= 1 && nAdvFactory >= 1 &&
+            effIncome >= airFactoryIncome) {
+            desiredAirFactory = std::min(3, 1 + (effIncome >= 220.0f ? 1 : 0) +
+                                              (effIncome >= 420.0f ? 1 : 0));
+        }
         float advAirIncome = (enemyAir > 0 || enemyAirNear > 0) ? 30.0f : 45.0f;
-        int desiredAdvAirFactory = (advAirFactoryDef >= 0 && nAirFactory >= 1 &&
-                                    effIncome >= advAirIncome)
-                                       ? std::min(2, 1 + (effIncome >= 170.0f ? 1 : 0))
+        int desiredAdvAirFactory = (advAirFactoryDef >= 0 && nAdvFactory >= 1 &&
+                                    nAirFactory >= 1 && effIncome >= advAirIncome)
+                                       ? std::min(2, 1 + (effIncome >= 220.0f ? 1 : 0))
                                        : 0;
         // Fusion is a huge commitment (thousands of metal/energy); on windy
         // maps cheap turbines scale first. Match opponent first-fusion timing
@@ -3057,12 +3116,12 @@ public:
             }
         }
         int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nProduction >= 1 &&
-                                   effIncome >= 65.0f)
-                                      ? std::min(3, 1 + (effIncome >= 190.0f ? 1 : 0) +
-                                                     (effIncome >= 360.0f ? 1 : 0))
+                                   nAdvFactory >= 1 && effIncome >= 65.0f)
+                                      ? std::min(3, 1 + (effIncome >= 220.0f ? 1 : 0) +
+                                                     (effIncome >= 420.0f ? 1 : 0))
                                       : 0;
         int desiredHoverFactory = (hoverFactoryDef >= 0 && hoverCtorDef >= 0 && hasWaterNear &&
-                                   nFactory >= 1 && effIncome >= 25.0f) ? 1 : 0;
+                                   nFactory >= 1 && nAdvFactory >= 1 && effIncome >= 25.0f) ? 1 : 0;
         int nHoverFactory = 0;
         if (hoverFactoryDef >= 0)
             for (const UnitInfo& u : ownUnits) if (u.def == hoverFactoryDef) nHoverFactory++;
@@ -3097,35 +3156,33 @@ public:
         }
         int desiredAA = 0;
         if (nFactory >= 1) {
-            // Strong air defense: scale with base size, income and visible air;
-            // enemy bomber waves wiped bases when only 2-4 AA towers existed.
-            desiredAA = 2 + std::min(16, nMex / 4) +
-                        std::min(12, int(std::max(0.0f, mIncome) / 35.0f));
-            if (enemyAirNear > 0 || enemyAir > 0)
-                desiredAA += 2 + std::min(6, (enemyAir * 2 + enemyAirNear) / 3);
-            desiredAA = std::min(desiredAA, 14);
+            desiredAA = 1 + std::min(4, nMex / 5) +
+                        (mIncome >= 80.0f ? 1 : 0) +
+                        (mIncome >= 200.0f ? 1 : 0) +
+                        (enemyAirNear > 0 || enemyAir > 0
+                             ? 2 + std::min(4, (enemyAir * 2 + enemyAirNear) / 3)
+                             : 0);
+            desiredAA = std::min(desiredAA, 10);
         }
         // Build-power towers: scale with real production buildings and income
         // but avoid the old overbuild of 10+ nanos while still on one lab.
         int desiredNano = 0;
         if (nanoDef >= 0 && nFactory >= 1 && mIncome >= 5.0f) {
-            // Opponent logs run 20-45 construction turrets by 10-14 min.
-            desiredNano = 4 + std::min(10, nProduction * 2) +
-                          (mIncome >= 18.0f ? 1 : 0) + (mIncome >= 30.0f ? 1 : 0) +
-                          (mIncome >= 45.0f ? 1 : 0) + (mIncome >= 65.0f ? 1 : 0) +
-                          (mIncome >= 90.0f ? 1 : 0) + (mIncome >= 120.0f ? 1 : 0) +
-                          (mIncome >= 155.0f ? 1 : 0) + (mIncome >= 195.0f ? 1 : 0) +
-                          (mIncome >= 245.0f ? 1 : 0) + (mIncome >= 305.0f ? 1 : 0) +
-                          (mIncome >= 380.0f ? 1 : 0) + (mIncome >= 470.0f ? 1 : 0) +
-                          (mIncome >= 580.0f ? 1 : 0) +
-                          std::min(20, int(std::max(0.0f, mIncome) / 22.0f));
-            if (nAdvFactory >= 1 && mIncome >= 25.0f) desiredNano += 1;
+            // Keep the early base compact: 2-4 towers around the labs/economy
+            // are enough before T2; scale moderately afterwards.
+            desiredNano = 2 + std::min(4, nProduction) +
+                          (nAdvFactory >= 1 ? 2 : 0) +
+                          (mIncome >= 45.0f ? 1 : 0) +
+                          (mIncome >= 90.0f ? 1 : 0) +
+                          (mIncome >= 160.0f ? 1 : 0) +
+                          (mIncome >= 300.0f ? 2 : 0) +
+                          (mIncome >= 500.0f ? 3 : 0);
             if (nFusion >= 1) desiredNano += 2;
             if (nFusion >= 3) desiredNano += 2;
             if (nGant + nLRPC >= 1 && mIncome >= 120.0f) desiredNano += 1;
             if (pendNuke > 0) desiredNano += 1;
             if (nNuke > 0) desiredNano += 2;
-            desiredNano = std::min(desiredNano, 40);
+            desiredNano = std::min(desiredNano, 24);
         }
         int nAdvNano = 0, pendAdvNano = 0;
         if (advNanoDef >= 0) {
@@ -3136,9 +3193,11 @@ public:
         int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 70.0f)
                                  ? std::min(12, 1 + int(std::max(0.0f, mIncome - 70.0f) / 55.0f))
                                  : 0;
+        // One base radar is enough early; additional radars cover far outer
+        // extractors only (never stack three radars on the same base spot).
         int radarTarget = (radarDef >= 0 && nProduction >= 1)
-                              ? std::min(12, 2 + (nFactory >= 2 ? 1 : 0) + nMex / 6 +
-                                                 std::min(8, int(std::max(0.0f, mIncome) / 35.0f)))
+                              ? std::min(3, 1 + (nAdvFactory >= 1 && effIncome >= 140.0f ? 1 : 0) +
+                                                 (effIncome >= 420.0f ? 1 : 0))
                               : 0;
         int desiredConverters = allowConverter
                                     ? std::min(32, 3 + nProduction * 2 +
@@ -3150,6 +3209,19 @@ public:
                                       (mIncome >= 160.0f ? 1 : 0) + (mIncome >= 320.0f ? 1 : 0)
                                 : 0;
         desiredJammer = std::min(desiredJammer, 4);
+
+        // Before the first T2 lab exists/ordered keep the base compact and
+        // avoid overbuilding eco/turrets/nanos that crowd the starter factory
+        // and delay tech. Scale once T2 is established.
+        if ((nAdvFactory + pendAdvFactory) < 1) {
+            desiredEnergy = std::min(desiredEnergy, 10);
+            desiredAdvEnergy = std::min(desiredAdvEnergy, 4);
+            desiredDefense = std::min(desiredDefense, 4);
+            desiredAA = std::min(desiredAA, 3);
+            desiredNano = std::min(desiredNano, 4);
+            desiredConverters = std::min(desiredConverters, 6);
+            desiredJammer = std::min(desiredJammer, 1);
+        }
 
         auto tryMex = [&](const UnitInfo& builder) -> bool {
             if (mexDef < 0 || !canBuilderBuild(builder.def, mexDef)) return false;
@@ -3234,9 +3306,17 @@ public:
                 return findBuildSpotAround(cx, cz, buildDef, tightClear, x, z,
                                            tightClear, maxR, 32.0f, 48.0f);
             };
-            bool found = tryAt(home[0], home[2], 1200.0f);
+            float ecoX = home[0], ecoZ = home[2];
+            bool haveEco = economyClusterAnchor(ecoX, ecoZ);
+            bool found = false;
+            if (haveEco) {
+                found = tryAt(ecoX, ecoZ, 620.0f);
+                if (!found) found = tryAt(home[0], home[2], 1000.0f);
+            } else {
+                found = tryAt(home[0], home[2], 950.0f);
+            }
             if (!found) {
-                // Pack against an existing/planned energy building nearest home.
+                // Pack against existing/planned energy buildings nearest home.
                 std::vector<std::pair<float, float>> anchors;
                 for (const UnitInfo& u : ownUnits) {
                     if ((u.def == buildDef || u.def == energyDef || u.def == solarDef ||
@@ -3253,7 +3333,7 @@ public:
                 int tried = 0;
                 for (const auto& a : anchors) {
                     if (tried++ >= 8) break;
-                    if (tryAt(a.first, a.second, 800.0f)) { found = true; break; }
+                    if (tryAt(a.first, a.second, 620.0f)) { found = true; break; }
                 }
             }
             if (!found) return false;
@@ -3335,7 +3415,13 @@ public:
             if (factoryDef < 0 || !canBuilderBuild(builder.def, factoryDef)) return false;
             float x = 0, z = 0;
             bool found = false;
+            float facX = home[0], facZ = home[2];
+            bool haveFac = factoryClusterAnchor(facX, facZ);
             for (float clearance : {240.0f, 220.0f, 200.0f}) {
+                if (haveFac && findBuildSpotAround(facX, facZ, factoryDef, clearance, x, z,
+                                                    clearance, 700.0f, 80.0f, 90.0f)) {
+                    found = true; break;
+                }
                 if (findBuildSpot(factoryDef, clearance, x, z)) { found = true; break; }
             }
             if (!found) return false;
@@ -3382,7 +3468,7 @@ public:
                 if (found) break;
                 for (float clearance : {260.0f, 230.0f, 210.0f, 190.0f}) {
                     if (findBuildSpotAround(na.first, na.second, advFactoryDef, clearance,
-                                            x, z, clearance, 390.0f)) {
+                                            x, z, clearance, 620.0f, 80.0f, 90.0f)) {
                         found = true; break;
                     }
                 }
@@ -3401,7 +3487,10 @@ public:
                 }
             }
             if (!found) return false;
-            if (!issueBuild(builder.id, advFactoryDef, x, z, false)) return false;
+            // The first T2 lab is the tech priority and must not be starved
+            // by the resource cushion while generators/converters are queued.
+            bool firstT2 = (nAdvFactory == 0 && pendAdvFactory == 0);
+            if (!issueBuild(builder.id, advFactoryDef, x, z, false, firstT2)) return false;
             pending.push_back({advFactoryDef, x, z, frame, -1, 5, builder.id});
             return true;
         };
@@ -3425,7 +3514,13 @@ public:
             if (airFactoryDef < 0 || !canBuilderBuild(builder.def, airFactoryDef)) return false;
             float x = 0, z = 0;
             bool found = false;
+            float facX = home[0], facZ = home[2];
+            bool haveFac = factoryClusterAnchor(facX, facZ);
             for (float clearance : {250.0f, 220.0f, 200.0f}) {
+                if (haveFac && findBuildSpotAround(facX, facZ, airFactoryDef, clearance, x, z,
+                                                    clearance, 750.0f, 80.0f, 90.0f)) {
+                    found = true; break;
+                }
                 if (findBuildSpot(airFactoryDef, clearance, x, z)) { found = true; break; }
             }
             if (!found) return false;
@@ -3490,13 +3585,28 @@ public:
                 canBuilderBuild(builder.def, heavyDefenseDef)) {
                 towerDef = heavyDefenseDef;
             }
-            // The first laser towers form a base defence ring around home so
-            // raids/air drops meet fire before reaching the labs/economy.
-            if (nDefense < 2) {
-                for (float startR : {180.0f, 260.0f, 340.0f}) {
+            // Cluster base defenses around the factory and economy anchors
+            // first: turrets right beside the lab and power/converters.
+            if (nDefense < 4) {
+                float anchorsX[3] = {home[0], home[0], home[0]};
+                float anchorsZ[3] = {home[2], home[2], home[2]};
+                bool haveFac = factoryClusterAnchor(anchorsX[0], anchorsZ[0]);
+                bool haveEco = economyClusterAnchor(anchorsX[1], anchorsZ[1]);
+                int tries = 0;
+                if (haveFac) { anchorsX[tries] = anchorsX[0]; anchorsZ[tries] = anchorsZ[0]; ++tries; }
+                if (haveEco) { anchorsX[tries] = anchorsX[1]; anchorsZ[tries] = anchorsZ[1]; ++tries; }
+                if (tries == 1) {
+                    anchorsX[1] = home[0]; anchorsZ[1] = home[2]; tries = 2;
+                } else if (tries == 0) {
+                    anchorsX[0] = home[0]; anchorsZ[0] = home[2]; tries = 1;
+                }
+                // Alternate factory/economy anchors by current tower count.
+                int startIdx = (nDefense + nAA) % tries;
+                for (int k = 0; k < tries; ++k) {
+                    int ai = (startIdx + k) % tries;
                     float x = 0, z = 0;
-                    if (findBuildSpotAround(home[0], home[2], towerDef, 95.0f, x, z,
-                                            startR, 1050.0f)) {
+                    if (findBuildSpotAround(anchorsX[ai], anchorsZ[ai], towerDef, 95.0f, x, z,
+                                            120.0f, 560.0f, 60.0f, 90.0f)) {
                         if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
                         pending.push_back({towerDef, x, z, frame, -1, 3, builder.id});
                         return true;
@@ -3505,7 +3615,7 @@ public:
             }
             // First cover outer extractors: build a turret beside a far
             // extractor that has no friendly defence within 900 elmos.
-            if (!inDanger) {
+            if (!inDanger && nDefense >= 3) {
                 const UnitInfo* outer = nullptr;
                 float bestD = 1e30f;
                 for (const UnitInfo& u : ownUnits) {
@@ -3577,9 +3687,28 @@ public:
                 canBuilderBuild(builder.def, heavyAADef)) {
                 towerDef = heavyAADef;
             }
-            // First AA towers cover the base itself; later ones move toward
-            // the enemy approach/visible aircraft.
-            if (nAA < 2) {
+            // AA coverage clusters around the factory and the power/converters
+            // cluster; only fall back to the wider approach when both are full.
+            if (nAA < 4) {
+                float facX = home[0], facZ = home[2];
+                float ecoX = home[0], ecoZ = home[2];
+                bool haveFac = factoryClusterAnchor(facX, facZ);
+                bool haveEco = economyClusterAnchor(ecoX, ecoZ);
+                bool tryFacFirst = haveFac && (!haveEco || ((nAA + nDefense) % 2 == 0));
+                for (int order = 0; order < 2; ++order) {
+                    bool useFac = (order == 0) ? tryFacFirst : !tryFacFirst;
+                    bool have = useFac ? haveFac : haveEco;
+                    if (!have) continue;
+                    float ax = useFac ? facX : ecoX;
+                    float az = useFac ? facZ : ecoZ;
+                    float x = 0, z = 0;
+                    if (findBuildSpotAround(ax, az, towerDef, 85.0f, x, z,
+                                            105.0f, 500.0f, 55.0f, 80.0f)) {
+                        if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
+                        pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
+                        return true;
+                    }
+                }
                 for (float startR : {170.0f, 240.0f, 320.0f}) {
                     float x = 0, z = 0;
                     if (findBuildSpotAround(home[0], home[2], towerDef, 85.0f, x, z,
@@ -3779,11 +3908,13 @@ public:
         auto tryRadar = [&](const UnitInfo& builder) -> bool {
             if (radarDef < 0 || !canBuilderBuild(builder.def, radarDef)) return false;
             int radarTowerDef = radarDef;
-            if (advRadarDef >= 0 && (nRadar + pendRadar) >= 2 && mIncome >= 50.0f &&
+            if (advRadarDef >= 0 && (nRadar + pendRadar) >= 1 && mIncome >= 50.0f &&
                 canBuilderBuild(builder.def, advRadarDef))
                 radarTowerDef = advRadarDef;
-            // Wider radar network: additional radars cover outer extractors.
+            // Additional radars ONLY cover far outer extractors; if none are
+            // uncovered, do not stack another radar next to the base radar.
             if (nRadar >= 1) {
+                bool placedOuter = false;
                 const UnitInfo* outer = nullptr;
                 float bestD = 1e30f;
                 for (const UnitInfo& u : ownUnits) {
@@ -3804,13 +3935,21 @@ public:
                     if (findBuildSpotAround(outer->x, outer->z, radarTowerDef, 100.0f, x, z, 120.0f, 700.0f)) {
                         if (issueBuild(builder.id, radarTowerDef, x, z, false)) {
                             pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
+                            placedOuter = true;
                             return true;
                         }
                     }
                 }
+                if (!placedOuter) return false;
             }
             float x = 0, z = 0;
-            if (!findBuildSpot(radarTowerDef, 100.0f, x, z, 220.0f, 2400.0f)) return false;
+            float facX = home[0], facZ = home[2];
+            bool haveFac = factoryClusterAnchor(facX, facZ);
+            bool foundRadar = haveFac &&
+                              findBuildSpotAround(facX, facZ, radarTowerDef, 100.0f, x, z,
+                                                  120.0f, 560.0f, 60.0f, 90.0f);
+            if (!foundRadar && !findBuildSpot(radarTowerDef, 100.0f, x, z, 140.0f, 1200.0f))
+                return false;
             if (!issueBuild(builder.id, radarTowerDef, x, z, false)) return false;
             pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
             return true;
@@ -3831,7 +3970,17 @@ public:
                 else return false;
             }
             float x = 0, z = 0;
-            if (!findBuildSpot(useDef, useDef == advConverterDef ? 100.0f : 76.0f, x, z, 90.0f, 3000.0f)) return false;
+            float ecoX = home[0], ecoZ = home[2];
+            bool haveEco = economyClusterAnchor(ecoX, ecoZ);
+            float tight = (useDef == advConverterDef) ? 90.0f : 52.0f;
+            bool found = haveEco &&
+                         findBuildSpotAround(ecoX, ecoZ, useDef, tight, x, z,
+                                             tight, 520.0f, 32.0f, 48.0f);
+            if (!found) {
+                found = findBuildSpotAround(home[0], home[2], useDef, tight, x, z,
+                                            tight, 900.0f, 40.0f, 60.0f);
+            }
+            if (!found) return false;
             if (!issueBuild(builder.id, useDef, x, z, false)) return false;
             pending.push_back({useDef, x, z, frame, -1, 14, builder.id});
             return true;
@@ -3866,14 +4015,10 @@ public:
         int openingPowerCount = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
         bool openingDone = ((nFactory >= 1 && openingPowerCount >= 4) &&
                             (nanoDef < 0 || (nNano + pendNano) >= 1) &&
-                            (aaDef < 0 || (nAA + pendAA) >= 1) &&
-                            (defenseDef < 0 || (nDefense + pendDef) >= 1) &&
                             (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
-                            (airFactoryDef < 0 || (nAirFactory + pendAirFactory) >= 1) &&
-                            (radarDef < 0 || (nRadar + pendRadar) >= 1) &&
                             ((defenseDef < 0 && aaDef < 0) ||
-                             (nDefense + pendDef + nAA + pendAA) >= 4) &&
-                            nMex >= 6) ||
+                             (nDefense + pendDef + nAA + pendAA) >= 2) &&
+                            nMex >= 4) ||
                            frame >= 4 * 60 * 30;
         openingComplete = openingDone;
         ensureWorkerRoles();
@@ -4025,31 +4170,18 @@ public:
                     assigned = tryEnergy(b);
                     if (assigned) pendEnergy++;
                 }
-                // Second production building (air plant) only once resources
-                // support it: mex >= 4, 4 power, nano, converter, 2 defenses,
-                // and real income (~24 effective metal/s). Opponent timing:
-                // 2.76-3.83 min; this avoids the old 1.6 min overbuild stall.
-                bool secondFactoryReady = nBasicPower >= 4 &&
-                    (nMex + pendMex) >= 4 &&
-                    (nNano + pendNano) >= 1 &&
-                    (nConverter + pendConverter) >= 1 &&
-                    nDefsNow >= 2 && mIncome >= 24.0f;
-                if (!assigned && nFactory >= 1 && secondFactoryReady &&
-                    airFactoryDef >= 0 && (nAirFactory + pendAirFactory) < 1) {
-                    assigned = tryAirFactory(b);
-                    if (assigned) pendAirFactory++;
-                }
-                // Second nano tower after the air plant is underway.
+                // No second/air factory before T2: keep the starter land lab
+                // and push tech. Air/extra factories come after the T2 lab.
+                // Second nano tower and first advanced solar still support
+                // the base before the T2 lab.
                 if (!assigned && nFactory >= 1 && !isCom && nanoDef >= 0 &&
-                    (nNano + pendNano) < 2 && (nAirFactory + pendAirFactory) >= 1) {
+                    (nNano + pendNano) < 2 && nDefsNow >= 2) {
                     assigned = tryNano(b);
                     if (assigned) pendNano++;
                 }
-                // First advanced solar (~3.6-4.1 min in opponent logs).
                 if (!assigned && nFactory >= 1 && advEnergyDef >= 0 &&
-                    (nAdvEnergy + pendAdvEnergy) < 1 &&
-                    (nAirFactory + pendAirFactory) >= 1 && nBasicPower >= 4 &&
-                    mIncome >= 24.0f) {
+                    (nAdvEnergy + pendAdvEnergy) < 1 && nBasicPower >= 4 &&
+                    mIncome >= 20.0f) {
                     assigned = tryAdvEnergy(b);
                     if (assigned) pendAdvEnergy++;
                 }
@@ -4672,7 +4804,9 @@ public:
                 // slots with constructors (even if one is already active)
                 // instead of alternating with combat. This matches the
                 // opponent worker ramp and prevents early expansion stalls.
-                if (projectedBuilders < totalBuilderTarget && have < target) {
+                bool specialWaterCtor = (u.def == hoverFactoryDef && have < target);
+                if ((projectedBuilders < totalBuilderTarget || specialWaterCtor) &&
+                    have < target) {
                     toBuild = facCtor;
                     ctorHave[facCtor] = have + 1;
                     projectedBuilders++;
@@ -4693,6 +4827,10 @@ public:
             float facArmyCap = armyValueTarget;
             if (u.def == advFactoryDef || u.def == gantDef || u.def == advAirFactoryDef)
                 facArmyCap *= 2.5f;
+            else if (u.def == airFactoryDef)
+                facArmyCap *= 1.8f;
+            else if (u.def == navalFactoryDef || u.def == hoverFactoryDef)
+                facArmyCap *= 2.0f;
             if (toBuild < 0 && armyValue < facArmyCap && !facCombat.empty()) {
                 auto cheapestWithRole = [&](UnitRole want) -> int {
                     int best = -1;
