@@ -33,8 +33,9 @@ copied and no external AI names are referenced in the shipped AI.
 
 ## P1 - Placement lattice and clusters
 
-- [x] Grid/block placement for grouped economy buildings, defenses and radar
-      anchored to existing structures instead of pure radial spreading.
+- [x] Grid/block placement for grouped economy buildings (including advanced
+      solar), defenses and radar anchored to existing structures instead of
+      pure radial spreading; economy anchor uses cluster centroid.
 - [x] Economy block: power generators packed together with converters and an
       AA tower inside the cluster.
 - [x] Factory block: starter/T2 lab with turrets and AA close to the factory
@@ -47,8 +48,8 @@ copied and no external AI names are referenced in the shipped AI.
 
 ## P1 - Builder utility market
 
-- [ ] Replace role rotation with a compact scored-want election:
-      metal cost + build seconds + walk seconds + risk vs gain.
+- [x] Replace role rotation with a compact scored-want builder election:
+      job gain minus walk/time cost, mild role bias, feasibility checks.
 - [ ] Spend categories: economy, build power, army, ground defense, air
       defense, sensing; derive from holdings and deficits.
 - [ ] ETA ladder for economic growth vs T2/fusion/mex upgrades.

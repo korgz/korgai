@@ -5,7 +5,7 @@ import shutil
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 STAGE = ROOT / "dist" / "package" / f"korgai-v{VERSION}"
 
 if STAGE.exists():

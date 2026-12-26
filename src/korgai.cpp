@@ -38,7 +38,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.2.0";
+static constexpr const char* KORGAI_VERSION = "0.2.1";
 
 enum class UnitRole {
     Other,
@@ -2644,8 +2644,6 @@ public:
     }
 
     bool economyClusterAnchor(float& ax, float& az) const {
-        bool found = false;
-        float bestD = 1e30f, bx = home[0], bz = home[2];
         auto isEcoDef = [&](int defId) {
             return (converterDef >= 0 && defId == converterDef) ||
                    (advConverterDef >= 0 && defId == advConverterDef) ||
@@ -2655,20 +2653,25 @@ public:
                    (solarDef >= 0 && defId == solarDef) ||
                    (windDef >= 0 && defId == windDef);
         };
+        float sumX = 0.0f, sumZ = 0.0f;
+        int count = 0;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt) continue;
             if (!(u.isEnergy || isEcoDef(u.def))) continue;
-            float d = dist2D(u.x, u.z, home[0], home[2]);
-            if (d < bestD) { bestD = d; bx = u.x; bz = u.z; found = true; }
+            sumX += u.x; sumZ += u.z; ++count;
         }
         for (const Pending& q : pending) {
             bool eco = (q.kind == 1 || q.kind == 9 || q.kind == 13 || q.kind == 14);
             if (!eco) continue;
-            float d = dist2D(q.x, q.z, home[0], home[2]);
-            if (d < bestD) { bestD = d; bx = q.x; bz = q.z; found = true; }
+            sumX += q.x; sumZ += q.z; ++count;
         }
-        ax = bx; az = bz;
-        return found;
+        if (count > 0) {
+            ax = sumX / float(count);
+            az = sumZ / float(count);
+            return true;
+        }
+        ax = home[0]; az = home[2];
+        return false;
     }
 
     bool radarSiteCovered(float x, float z, float overlap = 0.45f) const {
@@ -3516,7 +3519,16 @@ public:
         auto tryAdvEnergy = [&](const UnitInfo& builder) -> bool {
             if (advEnergyDef < 0 || !canBuilderBuild(builder.def, advEnergyDef)) return false;
             float x = 0, z = 0;
-            if (!findBuildSpot(advEnergyDef, 105.0f, x, z)) return false;
+            float ecoX = home[0], ecoZ = home[2];
+            bool haveEco = economyClusterAnchor(ecoX, ecoZ);
+            bool found = haveEco &&
+                         findLatticeSpotAround(advEnergyDef, ecoX, ecoZ, 105.0f, x, z,
+                                               620.0f, 112.0f);
+            if (!found && haveEco)
+                found = findBuildSpotAround(ecoX, ecoZ, advEnergyDef, 105.0f, x, z,
+                                            105.0f, 620.0f, 60.0f, 90.0f);
+            if (!found) found = findBuildSpot(advEnergyDef, 105.0f, x, z);
+            if (!found) return false;
             if (!issueBuild(builder.id, advEnergyDef, x, z, false)) return false;
             pending.push_back({advEnergyDef, x, z, frame, -1, 9, builder.id});
             return true;
@@ -4296,12 +4308,6 @@ public:
         for (int idx : idle) {
             const UnitInfo& b = ownUnits[idx];
             bool assigned = false;
-            WorkerRole builderRole = WorkerRole::Support;
-            if (auto rit = workerRoles.find(b.id); rit != workerRoles.end())
-                builderRole = rit->second;
-            int energyEff = nEnergy + 2 * nAdvEnergy + 4 * nFusion;
-            int earlyPowerTarget = 4;
-            int powerCeiling = std::max(desiredEnergy + 2, earlyPowerTarget + 2);
 
             // Resurrection bots look for wreckage first; if nothing is
             // resurrectable they fall through and act as ordinary builders.
@@ -4453,97 +4459,16 @@ public:
                 canBuilderBuild(b.def, advMexDef)) {
                 assigned = tryMexUpgrade(b);
             }
-            // Dedicated worker roles after the basic opening is complete.
-            // Each constructor keeps its role all game: extractor workers take
-            // metal spots immediately, one power worker keeps generators
-            // coming, converter workers turn surplus energy into metal, and
-            // support workers/commander handle defence/tech/factories.
-            if (!assigned && openingDone) {
-                WorkerRole role = WorkerRole::Support;
-                auto rit = workerRoles.find(b.id);
-                if (rit != workerRoles.end()) role = rit->second;
-                if (role == WorkerRole::Extractor) {
-                    bool canUpgrade = advMexDef >= 0 && nAdvFactory >= 1 &&
-                                      canBuilderBuild(b.def, advMexDef);
-                    // T2 extractors alternate taking new spots and upgrading
-                    // existing T1 mexes to Moho (4x metal per spot).
-                    if (canUpgrade && ((frame / 30 + b.id) % 2 == 0)) {
-                        if (tryMexUpgrade(b)) assigned = true;
-                    }
-                    if (!assigned && tryMex(b)) {
-                        pendMex++;
-                        assigned = true;
-                    } else if (!assigned && canUpgrade && tryMexUpgrade(b)) {
-                        assigned = true;
-                    }
-                } else if (role == WorkerRole::Power) {
-                    int totalPowerNow = nEnergy + pendEnergy;
-                    int capBasic = std::min(44, desiredEnergy + 14);
-                    int advHave = nAdvEnergy + pendAdvEnergy;
-                    int fusHave = nFusion + pendFusion;
-                    if (totalPowerNow < 2 && solarDef >= 0) {
-                        assigned = tryEnergy(b, solarDef);
-                        if (!assigned && windDef >= 0 && windDef != solarDef)
-                            assigned = tryEnergy(b, windDef);
-                        if (assigned) pendEnergy++;
-                    } else if (totalPowerNow < 6) {
-                        assigned = tryEnergy(b);
-                        if (!assigned && solarDef >= 0 && solarDef != energyDef)
-                            assigned = tryEnergy(b, solarDef);
-                        if (assigned) pendEnergy++;
-                    }
-                    // Sequence mirrors the opponent logs: a few cheap basics ->
-                    // compact advanced solar -> fusion reactors early -> more
-                    // advanced/basic power as demand grows. Do not refuse
-                    // advanced power just because current use is high.
-                    if (!assigned && fusHave < desiredFusion && advHave >= 2) {
-                        assigned = tryFusion(b);
-                        if (assigned) pendFusion++;
-                    }
-                    if (!assigned && advHave < desiredAdvEnergy) {
-                        assigned = tryAdvEnergy(b);
-                        if (assigned) pendAdvEnergy++;
-                    }
-                    if (!assigned && fusHave < desiredFusion && advHave >= 1) {
-                        assigned = tryFusion(b);
-                        if (assigned) pendFusion++;
-                    }
-                    if (!assigned && totalPowerNow < desiredEnergy) {
-                        assigned = tryEnergy(b);
-                        if (!assigned && solarDef >= 0 && solarDef != energyDef)
-                            assigned = tryEnergy(b, solarDef);
-                        if (assigned) pendEnergy++;
-                    }
-                    if (!assigned && totalPowerNow < capBasic &&
-                        (energyLow || powerDeficit || totalPowerNow < desiredEnergy + 4)) {
-                        assigned = tryEnergy(b);
-                        if (assigned) pendEnergy++;
-                    }
-                } else if (role == WorkerRole::Converter) {
-                    if ((nConverter + pendConverter) < desiredConverters && allowConverter) {
-                        assigned = tryConverter(b);
-                        if (assigned) pendConverter++;
-                    } else if (energyLow || powerDeficit ||
-                               (nEnergy + 2 * nAdvEnergy + 4 * nFusion + pendEnergy) < desiredEnergy) {
-                        assigned = tryEnergy(b);
-                        if (assigned) pendEnergy++;
-                    }
-                }
-            }
-            // Early expansion: grab metal spots aggressively. The opponent
-            // logs hold 30-60 spots by mid-game; our old cap of ~14 let their
-            // income outscale ours several times over.
+
             int totalSpots = int(metalSpotsByHome.size());
             int desiredMex = std::min(totalSpots,
                                       6 + int(std::min(70.0f, std::max(0.0f, mIncome) * 1.2f)) +
                                           nCtors * 2 + int(frame / 1800));
             int earlyMexTarget = std::min(desiredMex, 26);
-            bool allowExpandTask = (!openingDone || builderRole == WorkerRole::Extractor);
-            if (!assigned && allowExpandTask && nFactory >= 1 &&
-                (nMex + pendMex) < earlyMexTarget) {
-                assigned = tryMex(b);
-                if (assigned) pendMex++;
-            }
+
+            // Production buildings are strategic capacity rather than routine
+            // support: keep them ahead of the priced support election once
+            // their target is unlocked and nano-supported.
             if (!assigned && (nFactory + pendFactory) < desiredFactories) {
                 assigned = tryFactory(b);
                 if (assigned) pendFactory++;
@@ -4559,110 +4484,6 @@ public:
                 assigned = tryNavalFactory(b);
                 if (assigned) pendNavalFactory++;
             }
-            // Continue expanding metal extractors with builders, but alternate
-            // expansion with support tasks so neither can starve the other.
-            auto doSupport = [&]() -> bool {
-                // Strategic T2 buildings and Moho upgrades alternate priority
-                // per support assignment so neither can starve the other.
-                auto tryStrategic = [&]() -> bool {
-                    if ((nAntinuke + pendAntinuke) < desiredAntinuke) {
-                        if (tryAntinuke(b)) { pendAntinuke++; return true; }
-                    }
-                    if ((nFusion + pendFusion) < desiredFusion) {
-                        if (tryFusion(b)) { pendFusion++; return true; }
-                    }
-                    if ((nLRPC + pendLRPC) < desiredLRPC) {
-                        if (tryLRPC(b)) { pendLRPC++; return true; }
-                    }
-                    if ((nNuke + pendNuke) < desiredNuke) {
-                        if (tryNuke(b)) { pendNuke++; return true; }
-                    }
-                    return false;
-                };
-                auto tryEco = [&]() -> bool {
-                    // True power deficit: cheap zero-energy-cost solar/wind
-                    // generators first (advanced power has large energy costs).
-                    if (energyLow && (powerDeficit || (energyEff + pendEnergy) < powerCeiling)) {
-                        if (tryEnergy(b)) { pendEnergy++; return true; }
-                    }
-                    // Power-to-metal converters in numbers, then advanced power.
-                    if ((nEnergy + nAdvEnergy + nFusion) > 0 && allowConverter &&
-                        (nConverter + pendConverter) < desiredConverters) {
-                        if (tryConverter(b)) { pendConverter++; return true; }
-                    }
-                    bool needBasicEnergy = (energyEff + pendEnergy) < desiredEnergy;
-                    if (preferWind && needBasicEnergy) {
-                        if (tryEnergy(b)) { pendEnergy++; return true; }
-                    }
-                    if (!energyLow && (nAdvEnergy + pendAdvEnergy) < desiredAdvEnergy) {
-                        if (tryAdvEnergy(b)) { pendAdvEnergy++; return true; }
-                    }
-                    if (!preferWind && needBasicEnergy) {
-                        if (tryEnergy(b)) { pendEnergy++; return true; }
-                    }
-                    return false;
-                };
-                auto tryNanoWanted = [&]() -> bool {
-                    bool wantNormal = (nNano + pendNano) < desiredNano ||
-                                      (nNano + pendNano < 40 && factoryNanoDeficit() > 0);
-                    bool wantAdv = advNanoDef >= 0 &&
-                                   (nAdvNano + pendAdvNano) < desiredAdvNano &&
-                                   (nAdvFactory >= 1 && mIncome >= 35.0f);
-                    bool canAdv = wantAdv && canBuilderBuild(b.def, advNanoDef);
-                    if ((wantNormal || canAdv) && tryNano(b)) { pendNano++; return true; }
-                    return false;
-                };
-                auto tryBaseDefWanted = [&]() -> bool {
-                    if ((nAA + pendAA) < desiredAA && tryAA(b)) { pendAA++; return true; }
-                    if ((nDefense + pendDef) < desiredDefense && tryDefense(b)) { pendDef++; return true; }
-                    return false;
-                };
-                auto trySenseWanted = [&]() -> bool {
-                    bool wantRadar = (nRadar + pendRadar) < radarTarget;
-                    bool wantJammer = (nJammer + pendJammer) < desiredJammer;
-                    // Keep a few jammers mixed in while radar coverage scales:
-                    // build a jammer when radar leads it by 3:1, then radar.
-                    if (wantJammer && (!wantRadar ||
-                        (nJammer + pendJammer) * 3 < (nRadar + pendRadar))) {
-                        if (tryJammer(b)) { pendJammer++; return true; }
-                    }
-                    if (wantRadar && tryRadar(b)) { pendRadar++; return true; }
-                    if (wantJammer && tryJammer(b)) { pendJammer++; return true; }
-                    return false;
-                };
-                // Rotate fairly across all support categories. Previously a
-                // fixed chain let one permanently-unmet target (e.g. nanos,
-                // AA or energy) consume every builder and starve radar,
-                // converters, strategic buildings and Moho upgrades.
-                static const int supportSlots[8] = {0, 1, 2, 1, 4, 3, 5, 4};
-                int startSlot = supportRotation++ % 8;
-                for (int k = 0; k < 8; ++k) {
-                    int phase = supportSlots[(startSlot + k) % 8];
-                    if (phase == 0) {
-                        // Support workers must not disappear into endless eco
-                        // tasks; Power/Converter roles own energy/makers.
-                        if (builderRole != WorkerRole::Support && tryEco()) return true;
-                    } else if (phase == 1) {
-                        if (tryNanoWanted()) return true;
-                    } else if (phase == 2) {
-                        if (tryBaseDefWanted()) return true;
-                    } else if (phase == 3) {
-                        if (tryStrategic()) return true;
-                    } else if (phase == 4) {
-                        if (tryMexUpgrade(b)) return true;
-                    } else {
-                        if (trySenseWanted()) return true;
-                    }
-                }
-                return false;
-            };
-            auto doExpand = [&]() -> bool {
-                if (tryMex(b)) { pendMex++; return true; }
-                return false;
-            };
-
-            // T3 gantry is a major tech investment: start it once affordable,
-            // before optional energy/nano spending can starve it forever.
             if (!assigned && (nGant + pendGant) < desiredGant) {
                 assigned = tryGantry(b);
                 if (assigned) pendGant++;
@@ -4671,22 +4492,178 @@ public:
                 assigned = tryAdvAirFactory(b);
                 if (assigned) pendAdvAirFactory++;
             }
-            // Only one task may be assigned to a builder per decision tick.
-            // Previously these calls ran unconditionally and overwrote the
-            // opening energy/factory task with a mex/converter order (so the
-            // commander never built solar or a bot lab and left several stale
-            // pending tasks behind).
-            if (!assigned) {
-                int rot = taskRotation++;
-                bool belowMexGoal = (nMex + pendMex) < desiredMex;
-                bool tryExpansionFirst = allowExpandTask &&
-                    (belowMexGoal ? ((rot % 4) != 0) : ((rot % 2) == 0));
-                if (tryExpansionFirst) {
-                    assigned = doExpand();
-                    if (!assigned) assigned = doSupport();
-                } else {
-                    assigned = doSupport();
-                    if (!assigned && allowExpandTask) assigned = doExpand();
+
+            // Compact builder market: each idle builder evaluates feasible
+            // jobs with gain/cost-style scores including walk distance and a
+            // mild role preference, then executes the best one. No single
+            // category can starve another and every idle builder picks the
+            // job that fits where it is standing.
+            if (!assigned && openingDone) {
+                WorkerRole role = WorkerRole::Support;
+                if (auto rit = workerRoles.find(b.id); rit != workerRoles.end())
+                    role = rit->second;
+                auto roleBias = [&](WorkerRole want) -> float {
+                    if (role == want) return 1.35f;
+                    return (role == WorkerRole::Support) ? 1.0f : 0.88f;
+                };
+                float ecoX = home[0], ecoZ = home[2];
+                economyClusterAnchor(ecoX, ecoZ);
+                float facX = home[0], facZ = home[2];
+                factoryClusterAnchor(facX, facZ);
+                auto walkPenalty = [&](float tx, float tz) -> float {
+                    return dist2D(b.x, b.z, tx, tz) * 0.025f;
+                };
+                auto mkScore = [&](float base, float anchorX, float anchorZ,
+                                   WorkerRole want) -> float {
+                    return (base - walkPenalty(anchorX, anchorZ)) * roleBias(want);
+                };
+
+                float energyGap = std::max(0.0f, float(desiredEnergy - (nEnergy + pendEnergy)));
+                bool needEnergy = (nFactory >= 1) &&
+                    (energyLow || powerDeficit || energyGap > 0.0f);
+                bool canBasicEnergy = needEnergy && solarDef >= 0;
+
+                int stableConvHave = nConverter + pendConverter;
+                bool wantConverter = allowConverter && stableConvHave < desiredConverters;
+                int convGap = std::max(0, desiredConverters - stableConvHave);
+
+                int nanoHave = nNano + pendNano;
+                int nanoDeficit = factoryNanoDeficit();
+                bool wantNano = nanoDef >= 0 && nFactory >= 1 &&
+                    (nanoHave < desiredNano ||
+                     (nanoHave < 40 && nanoDeficit > 0));
+
+                int defGap = std::max(0, desiredDefense - (nDefense + pendDef));
+                int aaGap = std::max(0, desiredAA - (nAA + pendAA));
+                int radarGap = std::max(0, radarTarget - (nRadar + pendRadar));
+                int jamGap = std::max(0, desiredJammer - (nJammer + pendJammer));
+                int advPowGap = std::max(0, desiredAdvEnergy - (nAdvEnergy + pendAdvEnergy));
+                int fusionGap = std::max(0, desiredFusion - (nFusion + pendFusion));
+                int lrpcGap = std::max(0, desiredLRPC - (nLRPC + pendLRPC));
+                int nukeGap = std::max(0, desiredNuke - (nNuke + pendNuke));
+                int antiGap = std::max(0, desiredAntinuke - (nAntinuke + pendAntinuke));
+                bool canUpgrade = advMexDef >= 0 && nAdvFactory >= 1 &&
+                                  canBuilderBuild(b.def, advMexDef);
+                bool wantMex = nFactory >= 1 && nMex + pendMex < earlyMexTarget;
+
+                struct Job { int id; float score; };
+                std::vector<Job> jobs;
+                auto addJob = [&](int id, float score) {
+                    if (score > 0.0f) jobs.push_back({id, score});
+                };
+                if (needEnergy && canBasicEnergy) {
+                    float s = (powerDeficit ? 520.0f : 0.0f) +
+                              (energyLow ? 180.0f : 0.0f) + energyGap * 22.0f +
+                              (nEnergy + pendEnergy < 4 ? 120.0f : 0.0f);
+                    addJob(0, mkScore(s, ecoX, ecoZ, WorkerRole::Power));
+                }
+                if (wantConverter) {
+                    float s = 55.0f + float(convGap) * 38.0f +
+                              (stableConvHave == 0 ? 80.0f : 0.0f);
+                    addJob(1, mkScore(s, ecoX, ecoZ, WorkerRole::Converter));
+                }
+                if (wantNano) {
+                    float s = 45.0f + float(nanoDeficit) * 150.0f +
+                              float(std::max(0, desiredNano - nanoHave)) * 18.0f;
+                    addJob(2, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (nFactory >= 1 && defGap > 0) {
+                    float s = float(defGap) * 24.0f + (inDanger ? 260.0f : 0.0f) +
+                              (farUnguarded > 0 ? 30.0f : 0.0f);
+                    addJob(3, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (nFactory >= 1 && aaGap > 0) {
+                    float s = float(aaGap) * 24.0f +
+                              ((enemyAir > 0 || enemyAirNear > 0) ? 300.0f : 0.0f);
+                    addJob(4, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (radarGap > 0) {
+                    float s = float(radarGap) * 20.0f + (nRadar == 0 ? 90.0f : 0.0f);
+                    addJob(5, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (jamGap > 0) {
+                    float s = float(jamGap) * 18.0f;
+                    addJob(6, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (advPowGap > 0) {
+                    float s = 40.0f + float(advPowGap) * 24.0f;
+                    addJob(7, mkScore(s, ecoX, ecoZ, WorkerRole::Power));
+                }
+                if (fusionGap > 0 && (nAdvEnergy + pendAdvEnergy) >= 1) {
+                    float s = 55.0f + float(fusionGap) * 34.0f;
+                    addJob(8, mkScore(s, ecoX, ecoZ, WorkerRole::Power));
+                }
+                if (antiGap > 0) {
+                    float s = 35.0f + float(antiGap) * 24.0f;
+                    addJob(9, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (lrpcGap > 0) {
+                    float s = 35.0f + float(lrpcGap) * 24.0f;
+                    addJob(10, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (nukeGap > 0) {
+                    float s = 30.0f + float(nukeGap) * 22.0f;
+                    addJob(11, mkScore(s, facX, facZ, WorkerRole::Support));
+                }
+                if (canUpgrade) {
+                    addJob(12, mkScore(155.0f, home[0], home[2], WorkerRole::Extractor));
+                }
+                if (wantMex) {
+                    bool belowGoal = (nMex + pendMex) < desiredMex;
+                    float s = 65.0f + (belowGoal ? 75.0f : 0.0f) +
+                              (totalSpots - nMex > 0 ? 25.0f : 0.0f);
+                    addJob(13, mkScore(s, home[0], home[2], WorkerRole::Extractor));
+                }
+                std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& jb) {
+                    if (a.score != jb.score) return a.score > jb.score;
+                    return a.id < jb.id;
+                });
+                for (const Job& j : jobs) {
+                    if (assigned) break;
+                    if (j.id == 0) {
+                        assigned = tryEnergy(b);
+                        if (!assigned && solarDef >= 0 && solarDef != energyDef)
+                            assigned = tryEnergy(b, solarDef);
+                        if (assigned) pendEnergy++;
+                    } else if (j.id == 1) {
+                        assigned = tryConverter(b);
+                        if (assigned) pendConverter++;
+                    } else if (j.id == 2) {
+                        assigned = tryNano(b);
+                        if (assigned) pendNano++;
+                    } else if (j.id == 3) {
+                        assigned = tryDefense(b);
+                        if (assigned) pendDef++;
+                    } else if (j.id == 4) {
+                        assigned = tryAA(b);
+                        if (assigned) pendAA++;
+                    } else if (j.id == 5) {
+                        assigned = tryRadar(b);
+                        if (assigned) pendRadar++;
+                    } else if (j.id == 6) {
+                        assigned = tryJammer(b);
+                        if (assigned) pendJammer++;
+                    } else if (j.id == 7) {
+                        assigned = tryAdvEnergy(b);
+                        if (assigned) pendAdvEnergy++;
+                    } else if (j.id == 8) {
+                        assigned = tryFusion(b);
+                        if (assigned) pendFusion++;
+                    } else if (j.id == 9) {
+                        assigned = tryAntinuke(b);
+                        if (assigned) pendAntinuke++;
+                    } else if (j.id == 10) {
+                        assigned = tryLRPC(b);
+                        if (assigned) pendLRPC++;
+                    } else if (j.id == 11) {
+                        assigned = tryNuke(b);
+                        if (assigned) pendNuke++;
+                    } else if (j.id == 12) {
+                        assigned = tryMexUpgrade(b);
+                    } else if (j.id == 13) {
+                        assigned = tryMex(b);
+                        if (assigned) pendMex++;
+                    }
                 }
             }
             // Damaged units/buildings get repaired before optional reclaiming.
