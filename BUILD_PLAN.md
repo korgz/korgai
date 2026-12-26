@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.1.48
+Version: 0.2.0
 Project: `/home/oskars/opencode/korgai/`
-Package: `/home/oskars/opencode/korgai-v0.1.48.zip`
+Package: `/home/oskars/opencode/korgai-v0.2.0.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `/home/oskars/opencode/korgai-v0.1.48.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   /home/oskars/opencode/korgai-v0.1.48.zip
+   /home/oskars/opencode/korgai-v0.2.0.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -304,4 +304,9 @@ Package: `/home/oskars/opencode/korgai-v0.1.48.zip`
   defense/eco/nano caps; clustered power+converter+AA and factory+turret+AA placement, factories
   and converters pack near anchors, single base radar (outer-only extras); 35th cluster-layout
   and 36th cortex-fast-t2 mock scenarios (36 total).
+- v0.2.0: build speed/converter capacity+efficiency metadata; surplus/capacity converter target;
+  factory nano floors (2/4/9) and extra-factory gating; T2 constructor mex upgrade priority;
+  footprint-grid block placement for economy/defense/radar; radar 0.45 overlap rule; AA
+  demand-driven; failed-site keyed by (defId, cell); implementation checklist file; 37th
+  factory-nano and 38th converter-surplus scenarios (38 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

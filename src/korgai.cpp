@@ -38,7 +38,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.1.48";
+static constexpr const char* KORGAI_VERSION = "0.2.0";
 
 enum class UnitRole {
     Other,
@@ -75,6 +75,9 @@ struct DefInfo {
     float weaponRange = 0.0f;
     float health = 0.0f;
     float buildTime = 0.0f;
+    float buildSpeed = 0.0f;
+    float converterCapacity = 0.0f;
+    float converterRatio = 0.0f;
     float buildDistance = 0.0f;
     float minWaterDepth = 0.0f;
     float maxWaterDepth = 0.0f;
@@ -122,6 +125,7 @@ struct Pending {
 };
 
 struct FailedSite {
+    int defId = -1;
     float x = 0.0f;
     float z = 0.0f;
     int untilFrame = 0;
@@ -734,6 +738,7 @@ public:
             }
             d.health = cb->UnitDef_getHealth ? cb->UnitDef_getHealth(aiId, id) : 0.0f;
             d.buildTime = cb->UnitDef_getBuildTime ? cb->UnitDef_getBuildTime(aiId, id) : 0.0f;
+            d.buildSpeed = cb->UnitDef_getBuildSpeed ? cb->UnitDef_getBuildSpeed(aiId, id) : 0.0f;
             d.isAir = cb->UnitDef_isAbleToFly ? cb->UnitDef_isAbleToFly(aiId, id) : false;
             if (metalId >= 0 && cb->UnitDef_getExtractsResource)
                 d.extractsMetal = cb->UnitDef_getExtractsResource(aiId, id, metalId);
@@ -1300,15 +1305,40 @@ public:
             if (jammerDef < 0 || d.costMetal < defs[jammerDef].costMetal) jammerDef = d.id;
         }
 
-        char buf[512];
-        std::snprintf(buf, sizeof(buf),
+        // Converter economics: capacity (energy per second at full load) and
+        // efficiency (metal per energy). UnitDef_getUpkeep carries converter
+        // capacity in BAR; keep conservative fallbacks when a callback omits it.
+        auto initConverterMeta = [&](int id, float fallbackCap) {
+            if (id < 0) return;
+            auto it = defs.find(id);
+            if (it == defs.end()) return;
+            DefInfo& d = it->second;
+            d.converterCapacity = d.energyUpkeep >= 20.0f ? d.energyUpkeep : fallbackCap;
+            if (d.converterCapacity > 0.01f && d.metalMake > 0.01f)
+                d.converterRatio = d.metalMake / d.converterCapacity;
+        };
+        initConverterMeta(converterDef, 70.0f);
+        initConverterMeta(advConverterDef, 600.0f);
+        {
+            char cbuf[160];
+            std::snprintf(cbuf, sizeof(cbuf),
+                          "converter economics: basic cap=%.0f ratio=%.4f adv cap=%.0f ratio=%.4f",
+                          converterDef >= 0 ? defs[converterDef].converterCapacity : 0.0f,
+                          converterDef >= 0 ? defs[converterDef].converterRatio : 0.0f,
+                          advConverterDef >= 0 ? defs[advConverterDef].converterCapacity : 0.0f,
+                          advConverterDef >= 0 ? defs[advConverterDef].converterRatio : 0.0f);
+            log(cbuf);
+        }
+        {
+            char buf[1024];
+            std::snprintf(buf, sizeof(buf),
                       "team=%d faction=%s home=(%.0f,%.0f) defs=%zu mex=%d mex2=%d energy=%d advEnergy=%d fusion=%d factory=%d advFactory=%d gant=%d air=%d advAir=%d conv=%d advConv=%d jam=%d ctor=%d defense=%d aa=%d radar=%d nano=%d combat=%zu",
                       team, factionPrefix.c_str(), home[0], home[2], defs.size(), mexDef, advMexDef, energyDef,
                       advEnergyDef, fusionDef, factoryDef, advFactoryDef, gantDef, airFactoryDef, advAirFactoryDef,
                       converterDef, advConverterDef, jammerDef, constructorDef, defenseDef,
                       aaDef, radarDef, nanoDef, combatDefs.size());
-        log(buf);
-        std::snprintf(buf, sizeof(buf),
+            log(buf);
+            std::snprintf(buf, sizeof(buf),
                       "team=%d defnames mex=%s(%d) energy=%s(%d) factory=%s(%d) conv=%s(%d) ctor=%s(%d) nano=%s(%d) defense=%s(%d) aa=%s(%d) radar=%s(%d) combat0=%s(%d) anti=%s(%d) nuke=%s(%d) lrpc=%s(%d) res=%s(%d) naval=%s(%d)",
                       team, defName(mexDef).c_str(), mexDef, defName(energyDef).c_str(), energyDef,
                       defName(factoryDef).c_str(), factoryDef, defName(converterDef).c_str(), converterDef,
@@ -1322,7 +1352,8 @@ public:
                       defName(lrpcDef).c_str(), lrpcDef,
                       defName(resurrectDef).c_str(), resurrectDef,
                       defName(navalFactoryDef).c_str(), navalFactoryDef);
-        log(buf);
+            log(buf);
+        }
     }
 
     void discoverMetalSpots() {
@@ -1746,9 +1777,11 @@ public:
     }
 
     float structureMatchRadius(int defId) const {
-        auto it = defs.find(defId);
-        if (it == defs.end()) return 24.0f;
-        return std::clamp(footprintRadius(defId) * 1.1f, 24.0f, 180.0f);
+        if (defs.find(defId) == defs.end()) return 24.0f;
+        // Pending positions are exact snapped build cells, so a tight match
+        // radius is enough; keeping it below the lattice pitch prevents a
+        // neighbouring same-def building from satisfying this task.
+        return std::clamp(footprintHalfDiagonal(defId) * 0.95f, 24.0f, 120.0f);
     }
 
     void noteActiveBuildSite(int defId, float x, float z) {
@@ -2034,7 +2067,7 @@ public:
                         }
                     }
                     int failFrames = (it->kind == 0) ? 900 : (it->kind == 12 ? 600 : 1200);
-                    failedSites.push_back({it->x, it->z, frame + failFrames});
+                    failedSites.push_back({it->defId, it->x, it->z, frame + failFrames});
                     done = true;
                 }
             }
@@ -2164,6 +2197,7 @@ public:
             // spots that recently failed a build command.
             bool recentFail = false;
             for (const FailedSite& fs : failedSites) {
+                if (fs.defId != mexDef) continue;
                 if (frame < fs.untilFrame && dist2D(fs.x, fs.z, sx, sz) < 180.0f) {
                     recentFail = true;
                     break;
@@ -2252,7 +2286,7 @@ public:
         return true;
     }
 
-    bool canBuildAt(int defId, float x, float z) {
+    bool canBuildAt(int defId, float x, float z) const {
         if (!cb->Map_getElevationAt) return false;
         float h = cb->Map_getElevationAt(aiId, x, z);
         bool waterDef = isWaterOnlyDef(defId);
@@ -2385,6 +2419,126 @@ public:
         return false;
     }
 
+    bool buildCellFree(int defId, float x, float z, float useClear, float footprint,
+                       float candidateRadius, bool waterDef, bool largeDef, bool mfgDef,
+                       float failedSkip) const {
+        for (const UnitInfo& u : ownUnits) {
+            float need = useClear;
+            if (largeDef && isLargeBuildingDef(u.def))
+                need = std::max(need, footprint + footprintHalfDiagonal(u.def) + 140.0f);
+            if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
+            if (dist2D(u.x, u.z, x, z) < need) return false;
+        }
+        for (const Pending& p : pending) {
+            float need = useClear;
+            if (largeDef && isLargeBuildingDef(p.defId))
+                need = std::max(need, footprint + footprintHalfDiagonal(p.defId) + 140.0f);
+            if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) continue;
+            if (dist2D(p.x, p.z, x, z) < need) return false;
+        }
+        if (!mfgDef) {
+            for (const UnitInfo& u : ownUnits) {
+                if (!isManufacturingDef(u.def)) continue;
+                float need = manufacturingKeepout(u.def) + candidateRadius;
+                if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
+                if (dist2D(u.x, u.z, x, z) < need) return false;
+            }
+            for (const Pending& p : pending) {
+                if (!isManufacturingDef(p.defId)) continue;
+                float need = manufacturingKeepout(p.defId) + candidateRadius;
+                if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) continue;
+                if (dist2D(p.x, p.z, x, z) < need) return false;
+            }
+        }
+        for (const auto& hp : humanStructures) {
+            float need = 520.0f + candidateRadius;
+            if (std::fabs(hp.first - x) > need || std::fabs(hp.second - z) > need) continue;
+            if (dist2D(hp.first, hp.second, x, z) < need) return false;
+        }
+        if (nearbyUnitOccupies(x, z, useClear)) return false;
+        for (int idx : metalSpotsByHome) {
+            if (isSpotClaimed(idx, ownUnits)) continue;
+            if (dist2D(spotX(idx), spotZ(idx), x, z) < 130.0f) return false;
+        }
+        for (const FailedSite& fs : failedSites) {
+            if (fs.defId != defId) continue;
+            if (frame < fs.untilFrame && dist2D(fs.x, fs.z, x, z) < failedSkip)
+                return false;
+        }
+        if (!canBuildAt(defId, x, z)) return false;
+        if (mfgDef && !waterDef && !factoryApronClear(defId, x, z)) return false;
+        return true;
+    }
+
+    // Footprint-aligned block placement: grow orthogonal to a same-def kin
+    // instead of filling arbitrary rings. This keeps generator/converter yards
+    // and defense clusters compact with no wasted gaps between same-size cells.
+    bool findLatticeSpotAround(int defId, float anchorX, float anchorZ, float clearance,
+                               float& outX, float& outZ, float maxDist = 600.0f,
+                               float pitchOverride = 0.0f) {
+        if (!cb->Map_getElevationAt) return false;
+        auto dit = defs.find(defId);
+        if (dit == defs.end()) return false;
+        const DefInfo& dd = dit->second;
+        float sideElmo = float(std::max(dd.xsize, dd.zsize)) * 8.0f;
+        float pitch = pitchOverride;
+        if (pitch <= 0.0f) {
+            float step = std::max(32.0f, sideElmo + 12.0f);
+            pitch = std::ceil(step / 16.0f) * 16.0f;
+        }
+        pitch = std::max(16.0f, pitch);
+        float hx = float(dd.xsize) * 4.0f;
+        float hz = float(dd.zsize) * 4.0f;
+        float footprint = std::sqrt(hx * hx + hz * hz);
+        float candidateRadius = footprintHalfDiagonal(defId);
+        bool waterDef = isWaterOnlyDef(defId);
+        bool largeDef = isLargeBuildingDef(defId);
+        bool mfgDef = isManufacturingDef(defId);
+        float failedSkip = std::max(clearance + 25.0f, 110.0f);
+
+        // Base the grid on an existing/planned kin nearest the anchor so new
+        // blocks continue the same lattice instead of drifting.
+        float baseX = anchorX, baseZ = anchorZ;
+        float bestD = maxDist * 2.0f;
+        bool foundKin = false;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.def != defId || u.beingBuilt) continue;
+            float d = dist2D(u.x, u.z, anchorX, anchorZ);
+            if (d < bestD) { bestD = d; baseX = u.x; baseZ = u.z; foundKin = true; }
+        }
+        for (const Pending& q : pending) {
+            if (q.defId != defId) continue;
+            float d = dist2D(q.x, q.z, anchorX, anchorZ);
+            if (d < bestD) { bestD = d; baseX = q.x; baseZ = q.z; foundKin = true; }
+        }
+        (void)foundKin;
+        snapBuildPos(defId, baseX, baseZ);
+        int maxRing = std::max(2, int(std::ceil(maxDist / pitch)));
+        for (int ring = 1; ring <= maxRing; ++ring) {
+            for (int dz = -ring; dz <= ring; ++dz) {
+                for (int dx = -ring; dx <= ring; ++dx) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;
+                    float x = baseX + float(dx) * pitch;
+                    float z = baseZ + float(dz) * pitch;
+                    if (dist2D(x, z, anchorX, anchorZ) > maxDist + 0.5f) continue;
+                    if (x < 220.0f || z < 220.0f || x > mapW - 220.0f || z > mapH - 220.0f) continue;
+                    {
+                        float h = cb->Map_getElevationAt(aiId, x, z);
+                        if (waterDef ? (h > 1.0f) : (h < 2.0f)) continue;
+                    }
+                    snapBuildPos(defId, x, z);
+                    if (x < 220.0f || z < 220.0f || x > mapW - 220.0f || z > mapH - 220.0f) continue;
+                    if (!buildCellFree(defId, x, z, clearance, footprint, candidateRadius,
+                                       waterDef, largeDef, mfgDef, failedSkip))
+                        continue;
+                    outX = x; outZ = z;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     bool findBuildSpotAround(float cx, float cz, int defId, float clearance, float& outX, float& outZ,
                              float startR = 0.0f, float maxR = 2400.0f,
                              float radiusStep = 110.0f, float arcStep = 180.0f) {
@@ -2444,69 +2598,10 @@ public:
                         if (waterDef ? (h > 1.0f) : (h < 2.0f)) continue;
                     }
 
-                    bool blocked = false;
-                    for (const UnitInfo& u : ownUnits) {
-                        float need = useClear;
-                        if (largeDef && isLargeBuildingDef(u.def))
-                            need = std::max(need, footprint + footprintHalfDiagonal(u.def) + 140.0f);
-                        if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
-                        if (dist2D(u.x, u.z, x, z) < need) { blocked = true; break; }
-                    }
-                    if (blocked) continue;
-                    for (const Pending& p : pending) {
-                        float need = useClear;
-                        if (largeDef && isLargeBuildingDef(p.defId))
-                            need = std::max(need, footprint + footprintHalfDiagonal(p.defId) + 140.0f);
-                        if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) continue;
-                        if (dist2D(p.x, p.z, x, z) < need) { blocked = true; break; }
-                    }
-                    if (blocked) continue;
-                    // Manufacturing buildings reserve a clear exit apron: no
-                    // other building may sit close around a factory/gantry/shipyard.
-                    if (!mfgDef) {
-                        for (const UnitInfo& u : ownUnits) {
-                            if (!isManufacturingDef(u.def)) continue;
-                            float need = manufacturingKeepout(u.def) + candidateRadius;
-                            if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
-                            if (dist2D(u.x, u.z, x, z) < need) { blocked = true; break; }
-                        }
-                        if (blocked) continue;
-                        for (const Pending& p : pending) {
-                            if (!isManufacturingDef(p.defId)) continue;
-                            float need = manufacturingKeepout(p.defId) + candidateRadius;
-                            if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) continue;
-                            if (dist2D(p.x, p.z, x, z) < need) { blocked = true; break; }
-                        }
-                        if (blocked) continue;
-                    }
-                    // Do not drop our buildings inside an allied human base.
-                    for (const auto& hp : humanStructures) {
-                        float need = 520.0f + candidateRadius;
-                        if (std::fabs(hp.first - x) > need || std::fabs(hp.second - z) > need) continue;
-                        if (dist2D(hp.first, hp.second, x, z) < need) { blocked = true; break; }
-                    }
-                    if (blocked) continue;
-                    // Also stay clear of allied-team units/buildings and neutral
-                    // nanoframes (getFriendlyUnits() excludes neutral units).
-                    if (nearbyUnitOccupies(x, z, useClear)) continue;
-
-                    // Do not sit on top of an unclaimed metal spot.
-                    for (int idx : metalSpotsByHome) {
-                        if (isSpotClaimed(idx, ownUnits)) continue;
-                        if (dist2D(spotX(idx), spotZ(idx), x, z) < 130.0f) { blocked = true; break; }
-                    }
-                    if (blocked) continue;
                     float failedSkip = std::max(clearance + 25.0f, 110.0f);
-                    for (const FailedSite& fs : failedSites) {
-                        if (frame < fs.untilFrame && dist2D(fs.x, fs.z, x, z) < failedSkip) {
-                            blocked = true; break;
-                        }
-                    }
-                    if (blocked) continue;
-
-                    // Terrain/water check on the snapped position.
-                    if (!canBuildAt(defId, x, z)) continue;
-                    if (mfgDef && !waterDef && !factoryApronClear(defId, x, z)) continue;
+                    if (!buildCellFree(defId, x, z, useClear, footprint, candidateRadius,
+                                       waterDef, largeDef, mfgDef, failedSkip))
+                        continue;
 
                     outX = x;
                     outZ = z;
@@ -2574,6 +2669,22 @@ public:
         }
         ax = bx; az = bz;
         return found;
+    }
+
+    bool radarSiteCovered(float x, float z, float overlap = 0.45f) const {
+        auto check = [&](int defId, float ux, float uz) {
+            if (defId != radarDef && defId != advRadarDef) return false;
+            auto dit = defs.find(defId);
+            if (dit == defs.end() || dit->second.radarRadius <= 1.0f) return false;
+            return dist2D(ux, uz, x, z) < dit->second.radarRadius * overlap;
+        };
+        for (const UnitInfo& u : ownUnits) {
+            if (check(u.def, u.x, u.z)) return true;
+        }
+        for (const Pending& q : pending) {
+            if (q.kind == 4 && check(q.defId, q.x, q.z)) return true;
+        }
+        return false;
     }
 
     bool isCommanderUnit(int unitId) const {
@@ -3013,10 +3124,45 @@ public:
         // Factory targets scale with real metal income. One T1 land lab at
         // start; add production lines much earlier than before (the opponent
         // logs show 2-4 production buildings per faction by 10-14 min).
+        // Factory nano support floors (T1 2, T2/air 4, gantry 9) measured in
+        // reach of each plant, including plants still under construction.
+        auto factoryNanoDeficit = [&]() -> int {
+            if (nanoDef < 0) return 0;
+            int deficit = 0;
+            for (const UnitInfo& f : ownUnits) {
+                if (!f.isFactory || f.isMobileBuilder) continue;
+                int need = 2;
+                if (f.def == advFactoryDef || f.def == gantDef) need = (f.def == gantDef) ? 9 : 4;
+                else if (f.def == airFactoryDef || f.def == advAirFactoryDef) need = 4;
+                else if (f.def == navalFactoryDef || f.def == hoverFactoryDef) need = 2;
+                // Nano build range is around 400 elmos; use 0.9x for reach.
+                float reach = 390.0f;
+                if (f.def == advFactoryDef && advNanoDef >= 0) {
+                    auto nd = defs.find(advNanoDef);
+                    if (nd != defs.end() && nd->second.buildDistance > 0)
+                        reach = std::max(reach, nd->second.buildDistance * 0.9f);
+                }
+                int have = 0;
+                for (const UnitInfo& v : ownUnits) {
+                    if ((v.def == nanoDef || v.def == advNanoDef) && !v.beingBuilt &&
+                        dist2D(v.x, v.z, f.x, f.z) <= reach) have++;
+                }
+                for (const Pending& q : pending) {
+                    if (q.kind == 6 && dist2D(q.x, q.z, f.x, f.z) <= reach) have++;
+                }
+                if (have < need) deficit += (need - have);
+            }
+            return deficit;
+        };
+        int nanoFloorDeficitNow = factoryNanoDeficit();
+        bool nanoSupportReady = (nanoDef < 0) ||
+                                (nanoFloorDeficitNow == 0 && (nNano + pendNano) >= 2);
+
         // One starter land factory until T2 is established; extra factories
-        // only scale once the T2 lab exists and resources support them.
+        // only scale once the T2 lab exists, is nano-supported and resources
+        // support another line.
         int desiredFactories = 1;
-        if (nAdvFactory >= 1) {
+        if (nAdvFactory >= 1 && nanoSupportReady) {
             desiredFactories += (effIncome >= 220.0f ? 1 : 0) +
                                 (effIncome >= 500.0f ? 1 : 0) +
                                 (effIncome >= 950.0f ? 1 : 0);
@@ -3090,7 +3236,7 @@ public:
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = 0;
         if (airFactoryDef >= 0 && nFactory >= 1 && nAdvFactory >= 1 &&
-            effIncome >= airFactoryIncome) {
+            nanoSupportReady && effIncome >= airFactoryIncome) {
             desiredAirFactory = std::min(3, 1 + (effIncome >= 220.0f ? 1 : 0) +
                                               (effIncome >= 420.0f ? 1 : 0));
         }
@@ -3127,8 +3273,29 @@ public:
             for (const UnitInfo& u : ownUnits) if (u.def == hoverFactoryDef) nHoverFactory++;
         bool energySurplus = !energyLow && eIncome > eUsage + 1.5f &&
                              (eStorage <= 0.0f || eCur > eStorage * 0.15f);
-        bool allowConverter = energySurplus ||
-                              ((nBasicConverter + nAdvConverter) < 4 && nProduction >= 1 &&
+        // Converter count from actual surplus energy and the capacity of one
+        // basic converter, not a flat income-scaled count. Standing/pending
+        // converters are already reflected in the economy usage, so the target
+        // self-corrects as conversion starts.
+        float baseConvCap = 70.0f;
+        if (converterDef >= 0) {
+            auto cit = defs.find(converterDef);
+            if (cit != defs.end() && cit->second.converterCapacity > 1.0f)
+                baseConvCap = cit->second.converterCapacity;
+        }
+        float availForConverters = 0.0f;
+        if (!energyLow)
+            availForConverters = std::max(0.0f, eIncome - eUsage);
+        int desiredConvertersCap = 0;
+        if (availForConverters > 0.0f) {
+            desiredConvertersCap = int(std::ceil(availForConverters / baseConvCap));
+            if (desiredConvertersCap == 1 && availForConverters < baseConvCap * 0.5f &&
+                (nBasicConverter + nAdvConverter) > 0)
+                desiredConvertersCap = 0;
+            desiredConvertersCap = std::min(desiredConvertersCap, 32);
+        }
+        bool allowConverter = desiredConvertersCap > 0 ||
+                              ((nBasicConverter + nAdvConverter) < 2 && nProduction >= 1 &&
                                mIncome >= 8.0f &&
                                (eStorage <= 0.0f || eCur > eStorage * 0.15f) &&
                                eIncome > eUsage * 1.15f + 2.0f);
@@ -3156,13 +3323,11 @@ public:
         }
         int desiredAA = 0;
         if (nFactory >= 1) {
-            desiredAA = 1 + std::min(4, nMex / 5) +
-                        (mIncome >= 80.0f ? 1 : 0) +
-                        (mIncome >= 200.0f ? 1 : 0) +
-                        (enemyAirNear > 0 || enemyAir > 0
-                             ? 2 + std::min(4, (enemyAir * 2 + enemyAirNear) / 3)
-                             : 0);
-            desiredAA = std::min(desiredAA, 10);
+            // One AA per main cluster; extra AA only once enemy air is seen.
+            desiredAA = 1 + (nAdvFactory >= 1 ? 1 : 0) + (inDanger ? 1 : 0);
+            if (enemyAirNear > 0 || enemyAir > 0)
+                desiredAA += 2 + std::min(6, (enemyAir * 2 + enemyAirNear) / 3);
+            desiredAA = std::min(desiredAA, 9);
         }
         // Build-power towers: scale with real production buildings and income
         // but avoid the old overbuild of 10+ nanos while still on one lab.
@@ -3200,9 +3365,8 @@ public:
                                                  (effIncome >= 420.0f ? 1 : 0))
                               : 0;
         int desiredConverters = allowConverter
-                                    ? std::min(32, 3 + nProduction * 2 +
-                                                       int(std::max(0.0f, eIncome) / 150.0f) +
-                                                       int(std::max(0.0f, mIncome) / 20.0f))
+                                    ? std::min(32, std::max(desiredConvertersCap,
+                                                             (nBasicConverter + nAdvConverter < 1) ? 1 : 0))
                                     : 0;
         int desiredJammer = (jammerDef >= 0 && nFactory >= 1 && mIncome >= 18.0f)
                                 ? 1 + (mIncome >= 35.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
@@ -3264,6 +3428,7 @@ public:
                 // different extractor instead of retrying the same blocked one.
                 bool recentlyFailed = false;
                 for (const FailedSite& fs : failedSites) {
+                    if (fs.defId != advMexDef) continue;
                     if (frame < fs.untilFrame && dist2D(fs.x, fs.z, u.x, u.z) < 140.0f) {
                         recentlyFailed = true;
                         break;
@@ -3309,11 +3474,17 @@ public:
             float ecoX = home[0], ecoZ = home[2];
             bool haveEco = economyClusterAnchor(ecoX, ecoZ);
             bool found = false;
+            float groupClear = std::max(32.0f, side + 12.0f);
+            float groupPitch = std::ceil(groupClear / 16.0f) * 16.0f;
             if (haveEco) {
-                found = tryAt(ecoX, ecoZ, 620.0f);
+                found = findLatticeSpotAround(buildDef, ecoX, ecoZ, groupClear, x, z,
+                                              620.0f, groupPitch);
+                if (!found) found = tryAt(ecoX, ecoZ, 620.0f);
                 if (!found) found = tryAt(home[0], home[2], 1000.0f);
             } else {
-                found = tryAt(home[0], home[2], 950.0f);
+                found = findLatticeSpotAround(buildDef, home[0], home[2], groupClear, x, z,
+                                              950.0f, groupPitch);
+                if (!found) found = tryAt(home[0], home[2], 950.0f);
             }
             if (!found) {
                 // Pack against existing/planned energy buildings nearest home.
@@ -3605,8 +3776,13 @@ public:
                 for (int k = 0; k < tries; ++k) {
                     int ai = (startIdx + k) % tries;
                     float x = 0, z = 0;
-                    if (findBuildSpotAround(anchorsX[ai], anchorsZ[ai], towerDef, 95.0f, x, z,
-                                            120.0f, 560.0f, 60.0f, 90.0f)) {
+                    bool spotOk = findLatticeSpotAround(towerDef, anchorsX[ai], anchorsZ[ai],
+                                                        95.0f, x, z, 540.0f, 96.0f);
+                    if (!spotOk) {
+                        spotOk = findBuildSpotAround(anchorsX[ai], anchorsZ[ai], towerDef, 95.0f,
+                                                     x, z, 120.0f, 560.0f, 60.0f, 90.0f);
+                    }
+                    if (spotOk) {
                         if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
                         pending.push_back({towerDef, x, z, frame, -1, 3, builder.id});
                         return true;
@@ -3702,8 +3878,13 @@ public:
                     float ax = useFac ? facX : ecoX;
                     float az = useFac ? facZ : ecoZ;
                     float x = 0, z = 0;
-                    if (findBuildSpotAround(ax, az, towerDef, 85.0f, x, z,
-                                            105.0f, 500.0f, 55.0f, 80.0f)) {
+                    bool spotOk = findLatticeSpotAround(towerDef, ax, az, 85.0f, x, z,
+                                                        500.0f, 96.0f);
+                    if (!spotOk) {
+                        spotOk = findBuildSpotAround(ax, az, towerDef, 85.0f, x, z,
+                                                     105.0f, 500.0f, 55.0f, 80.0f);
+                    }
+                    if (spotOk) {
                         if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
                         pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
                         return true;
@@ -3764,6 +3945,31 @@ public:
             float coverR = 390.0f;
             if (auto tdit = defs.find(towerDef); tdit != defs.end() && tdit->second.buildDistance > 1.0f)
                 coverR = std::min(420.0f, tdit->second.buildDistance * 0.95f);
+
+            // First cover any factory lacking its caretakers in build range.
+            if (auto ndit = defs.find(towerDef); ndit != defs.end()) {
+                float reach = coverR;
+                for (const UnitInfo& f : ownUnits) {
+                    if (!f.isFactory || f.isMobileBuilder) continue;
+                    int need = 2;
+                    if (f.def == advFactoryDef || f.def == gantDef) need = (f.def == gantDef) ? 9 : 4;
+                    else if (f.def == airFactoryDef || f.def == advAirFactoryDef) need = 4;
+                    else if (f.def == navalFactoryDef || f.def == hoverFactoryDef) need = 2;
+                    int have = 0;
+                    for (const UnitInfo& v : ownUnits) {
+                        if ((v.def == nanoDef || v.def == advNanoDef) && !v.beingBuilt &&
+                            dist2D(v.x, v.z, f.x, f.z) <= reach) have++;
+                    }
+                    for (const Pending& q : pending)
+                        if (q.kind == 6 && dist2D(q.x, q.z, f.x, f.z) <= reach) have++;
+                    if (have >= need) continue;
+                    float nx = 0, nz = 0;
+                    if (findBuildSpotAround(f.x, f.z, towerDef, towerClear, nx, nz,
+                                            110.0f, 370.0f, 50.0f, 70.0f)) {
+                        if (addNano(nx, nz)) return true;
+                    }
+                }
+            }
 
             // Build-power towers should sit in the middle of the base so their
             // build range covers both the factory and the resource/economy
@@ -3932,7 +4138,8 @@ public:
                 }
                 if (outer) {
                     float x = 0, z = 0;
-                    if (findBuildSpotAround(outer->x, outer->z, radarTowerDef, 100.0f, x, z, 120.0f, 700.0f)) {
+                    if (findBuildSpotAround(outer->x, outer->z, radarTowerDef, 100.0f, x, z, 120.0f, 700.0f) &&
+                        !radarSiteCovered(x, z)) {
                         if (issueBuild(builder.id, radarTowerDef, x, z, false)) {
                             pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
                             placedOuter = true;
@@ -3946,8 +4153,12 @@ public:
             float facX = home[0], facZ = home[2];
             bool haveFac = factoryClusterAnchor(facX, facZ);
             bool foundRadar = haveFac &&
-                              findBuildSpotAround(facX, facZ, radarTowerDef, 100.0f, x, z,
-                                                  120.0f, 560.0f, 60.0f, 90.0f);
+                              findLatticeSpotAround(radarTowerDef, facX, facZ, 100.0f, x, z,
+                                                    560.0f, 112.0f);
+            if (!foundRadar && haveFac) {
+                foundRadar = findBuildSpotAround(facX, facZ, radarTowerDef, 100.0f, x, z,
+                                                 120.0f, 560.0f, 60.0f, 90.0f);
+            }
             if (!foundRadar && !findBuildSpot(radarTowerDef, 100.0f, x, z, 140.0f, 1200.0f))
                 return false;
             if (!issueBuild(builder.id, radarTowerDef, x, z, false)) return false;
@@ -3972,10 +4183,25 @@ public:
             float x = 0, z = 0;
             float ecoX = home[0], ecoZ = home[2];
             bool haveEco = economyClusterAnchor(ecoX, ecoZ);
-            float tight = (useDef == advConverterDef) ? 90.0f : 52.0f;
+            float side = 32.0f;
+            if (auto cdit = defs.find(useDef); cdit != defs.end())
+                side = float(std::max(cdit->second.xsize, cdit->second.zsize)) * 8.0f;
+            float tight = (useDef == advConverterDef) ? 90.0f
+                                                       : std::max(32.0f, side + 12.0f);
+            float convPitch = (useDef == advConverterDef)
+                                  ? 96.0f
+                                  : std::ceil(tight / 16.0f) * 16.0f;
             bool found = haveEco &&
-                         findBuildSpotAround(ecoX, ecoZ, useDef, tight, x, z,
-                                             tight, 520.0f, 32.0f, 48.0f);
+                         findLatticeSpotAround(useDef, ecoX, ecoZ, tight, x, z,
+                                               520.0f, convPitch);
+            if (!found && haveEco) {
+                found = findBuildSpotAround(ecoX, ecoZ, useDef, tight, x, z,
+                                            tight, 520.0f, 32.0f, 48.0f);
+            }
+            if (!found) {
+                found = findLatticeSpotAround(useDef, home[0], home[2], tight, x, z,
+                                              900.0f, convPitch);
+            }
             if (!found) {
                 found = findBuildSpotAround(home[0], home[2], useDef, tight, x, z,
                                             tight, 900.0f, 40.0f, 60.0f);
@@ -4222,6 +4448,11 @@ public:
                     }
                 }
             }
+            // T2 constructors first upgrade extractors, one hand per mex.
+            if (!assigned && openingDone && nAdvFactory >= 1 && advMexDef >= 0 &&
+                canBuilderBuild(b.def, advMexDef)) {
+                assigned = tryMexUpgrade(b);
+            }
             // Dedicated worker roles after the basic opening is complete.
             // Each constructor keeps its role all game: extractor workers take
             // metal spots immediately, one power worker keeps generators
@@ -4372,7 +4603,8 @@ public:
                     return false;
                 };
                 auto tryNanoWanted = [&]() -> bool {
-                    bool wantNormal = (nNano + pendNano) < desiredNano;
+                    bool wantNormal = (nNano + pendNano) < desiredNano ||
+                                      (nNano + pendNano < 40 && factoryNanoDeficit() > 0);
                     bool wantAdv = advNanoDef >= 0 &&
                                    (nAdvNano + pendAdvNano) < desiredAdvNano &&
                                    (nAdvFactory >= 1 && mIncome >= 35.0f);
