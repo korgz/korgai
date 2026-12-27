@@ -1105,7 +1105,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.3.4/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.4.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3089,6 +3089,102 @@ int main() {
     std::printf("under-attack-production scenario: ctorOrders=%d combatOrders=%d bad=%d\n",
                 ctorOrders53, combatOrders53, g.badCommands);
     ok = ok && ok53;
+
+    // Scenario 54: home guard. A pushing army keeps a small reserve guarding a
+    // base structure instead of sending every unit away.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid54 = 1000;
+        auto seed54 = [&](int def, float x, float z) {
+            Unit u; u.id = nid54++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed54(3, 450.0f, 300.0f);
+        for (int i = 0; i < 8; ++i)
+            seed54(6, 420.0f + (i % 4) * 45.0f, 430.0f + (i / 4) * 45.0f);
+        Unit foe;
+        foe.id = 5400; foe.def = 6; foe.x = 5000.0f; foe.z = 3600.0f;
+        foe.maxHealth = 100.0f; foe.health = 100.0f; foe.team = 2;
+        g.enemyUnits[5400] = foe;
+    }
+    if (pinit(54, &cb) != 0) { std::printf("init54 failed\n"); return 1; }
+    SInitEvent initEvent54{54, &cb, false};
+    pevent(54, EVENT_INIT, &initEvent54);
+    runFrames(54, 600);
+    pevent(54, EVENT_RELEASE, &rel);
+    prelease(54);
+    bool ok54 = g.badCommands == 0 && g.guardOrders >= 1 && g.fightOrders >= 1;
+    std::printf("home-guard scenario: guardOrders=%d fightOrders=%d bad=%d\n",
+                g.guardOrders, g.fightOrders, g.badCommands);
+    ok = ok && ok54;
+
+    // Scenario 55: coverage-driven defense. With the base core already covered
+    // and an enemy near an uncovered outer extractor, the next tower goes near
+    // that extractor instead of stacking another one at home.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spots = {512.0f, 50.0f, 512.0f, 640.0f, 50.0f, 512.0f,
+               512.0f, 50.0f, 640.0f, 2000.0f, 50.0f, 1104.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid55 = 1000;
+        auto seed55 = [&](int def, float x, float z) {
+            Unit u; u.id = nid55++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed55(3, 450.0f, 300.0f);
+        seed55(13, 650.0f, 340.0f);
+        seed55(16, 500.0f, 420.0f);
+        seed55(31, 620.0f, 400.0f);
+        seed55(12, 760.0f, 420.0f);
+        for (int i = 0; i < 4; ++i) seed55(4, 700.0f + i * 60.0f, 300.0f);
+        for (int i = 0; i < 4; ++i)
+            seed55(23, 800.0f + (i % 2) * 70.0f, 400.0f + (i / 2) * 70.0f);
+        for (int i = 0; i < 2; ++i) seed55(30, 1000.0f + i * 130.0f, 420.0f);
+        for (int i = 0; i < 2; ++i) seed55(32, 1150.0f + i * 100.0f, 520.0f);
+        for (int i = 0; i < 8; ++i)
+            seed55(16, 480.0f + (i % 4) * 55.0f, 600.0f + (i / 4) * 55.0f);
+        for (int i = 0; i < 4; ++i)
+            seed55(7, 360.0f + (i % 2) * 150.0f, 420.0f + (i / 2) * 110.0f);
+        seed55(2, 512.0f, 512.0f);
+        seed55(2, 640.0f, 512.0f);
+        seed55(2, 512.0f, 640.0f);
+        seed55(2, 2000.0f, 1104.0f);
+        for (int i = 0; i < 6; ++i)
+            seed55(5, 304.0f + (i % 3) * 48.0f, 704.0f + (i / 3) * 48.0f);
+        Unit foe;
+        foe.id = 5500; foe.def = 18; foe.x = 1904.0f; foe.z = 1056.0f;
+        foe.maxHealth = 180.0f; foe.health = 180.0f; foe.team = 2;
+        g.enemyUnits[5500] = foe;
+    }
+    if (pinit(55, &cb) != 0) { std::printf("init55 failed\n"); return 1; }
+    SInitEvent initEvent55{55, &cb, false};
+    pevent(55, EVENT_INIT, &initEvent55);
+    runFrames(55, 900);
+    pevent(55, EVENT_RELEASE, &rel);
+    prelease(55);
+    int defense55 = 0, outerTowers55 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d != 7 && d != 59) continue;
+        defense55++;
+        float dx = kv.second.x - 2000.0f, dz = kv.second.z - 1104.0f;
+        if (std::sqrt(dx * dx + dz * dz) <= 650.0f) outerTowers55++;
+    }
+    bool ok55 = g.badCommands == 0 && defense55 >= 5 && outerTowers55 >= 1;
+    std::printf("defense-coverage scenario: def=%d outerTowers=%d bad=%d\n",
+                defense55, outerTowers55, g.badCommands);
+    ok = ok && ok55;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

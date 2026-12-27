@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.3.4
+Version: 0.4.0
 Project: `korgai/`
-Package: `dist/korgai-v0.3.4.zip`
+Package: `dist/korgai-v0.4.0.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `dist/korgai-v0.3.4.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.3.4.zip
+   dist/korgai-v0.4.0.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -344,4 +344,8 @@ Package: `dist/korgai-v0.3.4.zip`
   army/fodder once T2 exists; nearby enemy threat pauses constructors and fills queues with
   defenders with extra home-defence value allowance; wider base-defend radius; 52nd
   army-not-starved and 53rd under-attack production scenarios (53 total).
+- v0.4.0: own market/army architecture pass from reference ideas: trip-risk and protection-gap
+  utilities (`korgai_market.h`); counter-mix role weighting from observed enemy composition;
+  home guard reserve released under base threat; coverage-driven ground defense placement;
+  sliced builder work loop; 54th home-guard and 55th defense-coverage scenarios (55 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
