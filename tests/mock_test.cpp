@@ -1105,7 +1105,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.3.2/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.3.3/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2891,11 +2891,11 @@ int main() {
     runFrames(49, 5400);
     pevent(49, EVENT_RELEASE, &rel);
     prelease(49);
-    auto laneDist49 = [](float v, float origin) {
+    auto laneDist49 = [](float v) {
         const float pitch = 720.0f;
-        float q = (v - origin) / pitch - 0.5f;
-        float k = std::floor(q + 0.5f);
-        return std::fabs(v - (origin + (k + 0.5f) * pitch));
+        const float phase = 360.0f;
+        float k = std::floor((v - phase) / pitch + 0.5f);
+        return std::fabs(v - (phase + k * pitch));
     };
     int structures49 = 0, streetHits49 = 0;
     for (auto& kv : g.units) {
@@ -2907,8 +2907,8 @@ int main() {
         if (std::sqrt((kv.second.x - 200.0f) * (kv.second.x - 200.0f) +
                       (kv.second.z - 200.0f) * (kv.second.z - 200.0f)) > 1600.0f) continue;
         structures49++;
-        if (laneDist49(kv.second.x, 200.0f) < 40.0f ||
-            laneDist49(kv.second.z, 200.0f) < 40.0f)
+        if (laneDist49(kv.second.x) < 40.0f ||
+            laneDist49(kv.second.z) < 40.0f)
             streetHits49++;
     }
     bool ok49 = g.badCommands == 0 && structures49 >= 20 && streetHits49 == 0 &&
@@ -2916,6 +2916,98 @@ int main() {
     std::printf("street-grid scenario: structures=%d inLane=%d bad=%d\n",
                 structures49, streetHits49, g.badCommands);
     ok = ok && ok49;
+
+    // Scenario 50: footprint-pitch economy blocks. Wind/solar generators must
+    // pack edge-to-edge on their own 32-elmo lattice instead of leaving a
+    // large gap per building, and the base axis must be cardinal.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.minWind = 10.0f; g.maxWind = 14.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 600.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(50, &cb) != 0) { std::printf("init50 failed\n"); return 1; }
+    SInitEvent initEvent50{50, &cb, false};
+    pevent(50, EVENT_INIT, &initEvent50);
+    runFrames(50, 3000);
+    pevent(50, EVENT_RELEASE, &rel);
+    prelease(50);
+    std::vector<std::pair<float, float>> winds50;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 58 || kv.second.def == 4)
+            winds50.push_back({kv.second.x, kv.second.z});
+    }
+    float minWindPair50 = 1e9f;
+    for (size_t i = 0; i < winds50.size(); ++i)
+        for (size_t j = i + 1; j < winds50.size(); ++j) {
+            float dx = winds50[i].first - winds50[j].first;
+            float dz = winds50[i].second - winds50[j].second;
+            minWindPair50 = std::min(minWindPair50, std::sqrt(dx * dx + dz * dz));
+        }
+    bool cardinalAxis50 = g.logText.find("axis=(1.00,0.00)") != std::string::npos ||
+                          g.logText.find("axis=(-1.00,0.00)") != std::string::npos ||
+                          g.logText.find("axis=(0.00,1.00)") != std::string::npos ||
+                          g.logText.find("axis=(0.00,-1.00)") != std::string::npos;
+    bool ok50 = g.badCommands == 0 && winds50.size() >= 4 &&
+                minWindPair50 <= 36.0f && cardinalAxis50;
+    std::printf("compact-eco scenario: winds=%zu minPair=%.0f cardinalAxis=%d bad=%d\n",
+                winds50.size(), minWindPair50, int(cardinalAxis50), g.badCommands);
+    ok = ok && ok50;
+
+    // Scenario 51: heavy power band. With the enemy due east (+X), a fusion
+    // reactor must be placed behind the factory anchor (smaller X) rather than
+    // on the enemy-facing side or between the front-line structures.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 5000.0f;
+    g.metalIncome = 100.0f; g.energyIncome = 900.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spots = {700.0f, 50.0f, 600.0f, 700.0f, 50.0f, 1100.0f,
+               700.0f, 50.0f, 1700.0f, 700.0f, 50.0f, 2300.0f};
+    g.units[10] = {10, 1, 1500.0f, 50.0f, 1500.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid51 = 1000;
+        auto seed51 = [&](int def, float x, float z) {
+            Unit u; u.id = nid51++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        const float spotZ51[4] = {600.0f, 1100.0f, 1700.0f, 2300.0f};
+        for (int i = 0; i < 4; ++i) seed51(2, 700.0f, spotZ51[i]);
+        seed51(3, 1600.0f, 1500.0f);
+        seed51(13, 1500.0f, 1620.0f);
+        for (int i = 0; i < 4; ++i) seed51(4, 1900.0f + i * 60.0f, 1300.0f);
+        for (int i = 0; i < 8; ++i)
+            seed51(23, 1950.0f + (i % 4) * 60.0f, 1500.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 10; ++i)
+            seed51(16, 1750.0f + (i % 5) * 50.0f, 1200.0f + (i / 5) * 50.0f);
+        for (int i = 0; i < 2; ++i) seed51(32, 1900.0f + i * 90.0f, 1700.0f);
+        for (int i = 0; i < 7; ++i) seed51(7, 1750.0f + i * 50.0f, 1800.0f);
+        for (int i = 0; i < 2; ++i) seed51(19, 1750.0f + i * 70.0f, 1900.0f);
+        seed51(12, 1600.0f, 1950.0f);
+        seed51(33, 1700.0f, 2050.0f);
+        for (int i = 0; i < 4; ++i)
+            seed51(39, 1400.0f + i * 40.0f, 1850.0f);
+    }
+    if (pinit(51, &cb) != 0) { std::printf("init51 failed\n"); return 1; }
+    SInitEvent initEvent51{51, &cb, false};
+    pevent(51, EVENT_INIT, &initEvent51);
+    runFrames(51, 1800);
+    pevent(51, EVENT_RELEASE, &rel);
+    prelease(51);
+    float fusionX51 = 1e9f;
+    int fusionCount51 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 30) continue;
+        fusionCount51++;
+        fusionX51 = std::min(fusionX51, kv.second.x);
+    }
+    bool ok51 = g.badCommands == 0 && fusionCount51 >= 1 && fusionX51 < 1450.0f &&
+                g.logText.find("axis=(1.00,0.00)") != std::string::npos;
+    std::printf("heavy-band scenario: fusion=%d minX=%.0f bad=%d\n",
+                fusionCount51, fusionX51, g.badCommands);
+    ok = ok && ok51;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

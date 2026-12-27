@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.3.2**  
+Version: **0.3.3**  
 Short name: **KorgAI**
 
 ## What it does
@@ -231,13 +231,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.3.2/` — built AI files
-- `dist/korgai-v0.3.2.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.3.3/` — built AI files
+- `dist/korgai-v0.3.3.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.3.2.zip` somewhere.
+2. Extract `dist/korgai-v0.3.3.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -245,7 +245,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.3.2\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.3.3\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -270,22 +270,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.3.2` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.3.3` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
 <BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.47\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.3.2` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.3.3` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.3.2\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.3.3\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.3.2**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.3.3**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.3.2-0.3.2>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.3.3-0.3.3>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -924,6 +924,21 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.3.3 footprint-pitch blocks, shared streets and power bands:
+  - Economy/energy/converter/advanced-solar/nano blocks now pack on their own
+    footprint pitch (no extra +12/+18 gaps); buildCellFree also rejects
+    axis-aligned footprint overlaps against standing/pending structures so
+    tighter packing cannot collide with larger mixed-size neighbours.
+  - Base streets are phased from the map corner (centers at 360 + 720k on both
+    axes) so allied bases share the same street lines; cardinal base axis snap
+    keeps new clusters and bands flush with the world/street grid.
+  - Heavy power band: fusion and advanced fusion prefer a rear band behind the
+    nearest factory (away from the cardinal enemy direction), with economy/
+    home fallbacks if the rear is off-map or unbuildable.
+  - Nano blocks use tight footprint lattices near factories; advanced fusion
+    included in nano coverage anchors; 50th compact-economy and 51st
+    heavy-power-band scenarios; 49th street test updated for shared phase.
+
 - v0.3.2 limited-space power/placement pass:
   - Power tier switch: once a T2 lab stands and any T2 power source exists, new
     T1 wind/solar and basic converters stop being added; advanced solar, fusion,
@@ -1001,7 +1016,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs forty-nine fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-one fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

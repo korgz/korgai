@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.3.2
+Version: 0.3.3
 Project: `korgai/`
-Package: `dist/korgai-v0.3.2.zip`
+Package: `dist/korgai-v0.3.3.zip`
 
 ## Current build (already in the zip)
 
@@ -121,7 +121,7 @@ Package: `dist/korgai-v0.3.2.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.3.2.zip
+   dist/korgai-v0.3.3.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -335,4 +335,8 @@ Package: `dist/korgai-v0.3.2.zip`
   power growth; crossing base walkways on both axes (720 pitch, width from widest fielded ground
   hull) keep non-extractor buildings out of lanes and replace turret-based aisles; 47th
   power-switch, 48th advanced-fusion and 49th street-grid scenarios (49 total).
+- v0.3.3: placement pass: footprint-pitch economy/nano blocks with axis-aligned overlap rejection;
+  map-corner phased shared street grid; cardinal base-axis snap for grid clusters; heavy-power rear
+  band for fusion/advanced fusion with fallbacks; tight nano lattice near plants; 50th
+  compact-economy and 51st heavy-band scenarios (51 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

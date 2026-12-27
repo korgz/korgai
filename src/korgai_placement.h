@@ -10,7 +10,7 @@ inline float footprintPitch(int xsize, int zsize) {
 }
 
 inline float latticePitch(int xsize, int zsize, float clearance) {
-    float step = std::max(clearance, footprintPitch(xsize, zsize) + 12.0f);
+    float step = std::max(clearance, footprintPitch(xsize, zsize));
     return std::max(16.0f, std::ceil(step / 16.0f) * 16.0f);
 }
 

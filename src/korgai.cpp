@@ -49,7 +49,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.3.2";
+static constexpr const char* KORGAI_VERSION = "0.3.3";
 
 class KorgAI {
 public:
@@ -334,23 +334,38 @@ public:
         streetReach = std::clamp(std::min(mapW, mapH) * 0.35f, 1600.0f, 4200.0f);
     }
 
-    // Reserved crossing walkways both axes, phased around home so home sits in
-    // the middle of a block. Buildings keep out of the lanes for the shared
-    // base/approach region, leaving lanes wide enough for the widest fielded
-    // ground hull on cramped maps.
+    // Reserved crossing walkways on both axes, phased from the map corner so
+    // allied bases share the same street lines (centers at 360 + 720*k). Base
+    // streets stay clear of buildings across the base/approach region and are
+    // wide enough for the widest fielded ground hull on cramped maps.
     bool inReservedStreet(float x, float z, float radius) const {
         if (mapW <= 0.0f || mapH <= 0.0f) return false;
         if (dist2D(x, z, home[0], home[2]) > streetReach + radius) return false;
         const float pitch = 720.0f;
-        auto laneDistance = [&](float v, float origin) {
-            float q = (v - origin) / pitch - 0.5f;
-            float k = std::floor(q + 0.5f);
-            float center = origin + (k + 0.5f) * pitch;
+        const float phase = 360.0f;
+        auto laneDistance = [&](float v) {
+            float k = std::floor((v - phase) / pitch + 0.5f);
+            float center = phase + k * pitch;
             return std::fabs(v - center);
         };
-        if (laneDistance(x, home[0]) < streetHalfWidth + radius) return true;
-        if (laneDistance(z, home[2]) < streetHalfWidth + radius) return true;
+        if (laneDistance(x) < streetHalfWidth + radius) return true;
+        if (laneDistance(z) < streetHalfWidth + radius) return true;
         return false;
+    }
+
+    bool heavyPowerBandPoint(float back, float& ox, float& oz) const {
+        float ax = home[0], az = home[2];
+        factoryClusterAnchor(ax, az);
+        float fx = baseAxisX, fz = baseAxisZ;
+        if (std::fabs(fx) + std::fabs(fz) < 0.5f) { fx = 1.0f; fz = 0.0f; }
+        float rx = ax - fx * back;
+        float rz = az - fz * back;
+        const float margin = 360.0f;
+        if (rx < margin || rz < margin || rx > mapW - margin || rz > mapH - margin)
+            return false;
+        if (dist2D(rx, rz, home[0], home[2]) < back * 0.5f) return false;
+        ox = rx; oz = rz;
+        return true;
     }
 
     bool anyBuilderCanBuild(int defId) const {
@@ -1776,8 +1791,16 @@ public:
         float bdz = enemyBase[2] - home[2];
         float blen = std::sqrt(bdx * bdx + bdz * bdz);
         if (blen > 1.0f) {
-            baseAxisX = bdx / blen;
-            baseAxisZ = bdz / blen;
+            // Snap the base axis to the nearest cardinal so grid clusters and
+            // heavy-power bands stay flush with the world/street grid instead
+            // of staircasing diagonally.
+            if (std::fabs(bdx) >= std::fabs(bdz)) {
+                baseAxisX = (bdx >= 0.0f) ? 1.0f : -1.0f;
+                baseAxisZ = 0.0f;
+            } else {
+                baseAxisX = 0.0f;
+                baseAxisZ = (bdz >= 0.0f) ? 1.0f : -1.0f;
+            }
         }
         rally[1] = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rally[0], rally[2]) : home[1];
         char rbuf[128];
@@ -2574,10 +2597,24 @@ public:
     bool buildCellFree(int defId, float x, float z, float useClear, float footprint,
                        float candidateRadius, bool waterDef, bool largeDef, bool mfgDef,
                        float failedSkip) const {
+        float newHx = 16.0f, newHz = 16.0f;
+        if (auto ndit = defs.find(defId); ndit != defs.end()) {
+            newHx = float(ndit->second.xsize) * 4.0f;
+            newHz = float(ndit->second.zsize) * 4.0f;
+        }
+        auto boxesOverlap = [&](float ux, float uz, int udef) {
+            auto uit = defs.find(udef);
+            if (uit == defs.end()) return false;
+            float uhx = float(uit->second.xsize) * 4.0f;
+            float uhz = float(uit->second.zsize) * 4.0f;
+            return std::fabs(ux - x) < newHx + uhx &&
+                   std::fabs(uz - z) < newHz + uhz;
+        };
         ownUnitGrid.query(x, z, std::max(550.0f, useClear + 120.0f), gridScratch);
         for (int idx : gridScratch) {
             if (idx < 0 || idx >= int(ownUnits.size())) continue;
             const UnitInfo& u = ownUnits[idx];
+            if (boxesOverlap(u.x, u.z, u.def)) return false;
             float need = useClear;
             if (largeDef && isLargeBuildingDef(u.def))
                 need = std::max(need, footprint + footprintHalfDiagonal(u.def) + 140.0f);
@@ -2585,6 +2622,7 @@ public:
             if (dist2D(u.x, u.z, x, z) < need) return false;
         }
         for (const Pending& p : pending) {
+            if (boxesOverlap(p.x, p.z, p.defId)) return false;
             float need = useClear;
             if (largeDef && isLargeBuildingDef(p.defId))
                 need = std::max(need, footprint + footprintHalfDiagonal(p.defId) + 140.0f);
@@ -3367,7 +3405,7 @@ public:
             streetLogged = true;
             char sbuf[160];
             std::snprintf(sbuf, sizeof(sbuf),
-                          "base streets half=%.0f reach=%.0f pitch=720",
+                          "base streets half=%.0f reach=%.0f pitch=720 phase=360",
                           streetHalfWidth, streetReach);
             log(sbuf);
         }
@@ -3866,15 +3904,14 @@ public:
             int buildDef = forcedDef >= 0 ? forcedDef : energyDef;
             if (buildDef < 0 || !canBuilderBuild(builder.def, buildDef)) return false;
             float x = 0, z = 0;
-            // Energy buildings pack tightly together (grid-like blocks) unlike
-            // factories, which keep a large clear exit apron.
+            // Energy buildings pack tightly on their footprint pitch in blocks
+            // (no per-building gap); reserved base streets and cluster aisles
+            // provide the walkable lanes.
             float side = 32.0f;
             auto dit = defs.find(buildDef);
             if (dit != defs.end())
                 side = float(std::max(dit->second.xsize, dit->second.zsize)) * 8.0f;
-            // Keep enough gap between generators that mobile constructors
-            // cannot get wedged between tightly packed rows.
-            float tightClear = std::max(32.0f, side + 18.0f);
+            float tightClear = std::max(16.0f, side);
             auto tryAt = [&](float cx, float cz, float maxR) {
                 return findBuildSpotAround(cx, cz, buildDef, tightClear, x, z,
                                            tightClear, maxR, 32.0f, 48.0f);
@@ -3882,7 +3919,7 @@ public:
             float ecoX = home[0], ecoZ = home[2];
             bool haveEco = economyClusterAnchor(ecoX, ecoZ);
             bool found = false;
-            float groupClear = std::max(32.0f, side + 12.0f);
+            float groupClear = std::max(16.0f, side);
             float groupPitch = std::ceil(groupClear / 16.0f) * 16.0f;
             if (haveEco) {
                 found = findLatticeSpotAround(buildDef, ecoX, ecoZ, groupClear, x, z,
@@ -3924,15 +3961,20 @@ public:
         auto tryAdvEnergy = [&](const UnitInfo& builder) -> bool {
             if (advEnergyDef < 0 || !canBuilderBuild(builder.def, advEnergyDef)) return false;
             float x = 0, z = 0;
+            float side = 40.0f;
+            if (auto adit = defs.find(advEnergyDef); adit != defs.end())
+                side = float(std::max(adit->second.xsize, adit->second.zsize)) * 8.0f;
+            float tight = std::max(16.0f, side);
+            float pitch = std::ceil(tight / 16.0f) * 16.0f;
             float ecoX = home[0], ecoZ = home[2];
             bool haveEco = economyClusterAnchor(ecoX, ecoZ);
             bool found = haveEco &&
-                         findLatticeSpotAround(advEnergyDef, ecoX, ecoZ, 105.0f, x, z,
-                                               620.0f, 112.0f);
+                         findLatticeSpotAround(advEnergyDef, ecoX, ecoZ, tight, x, z,
+                                               620.0f, pitch);
             if (!found && haveEco)
-                found = findBuildSpotAround(ecoX, ecoZ, advEnergyDef, 105.0f, x, z,
-                                            105.0f, 620.0f, 60.0f, 90.0f);
-            if (!found) found = findBuildSpot(advEnergyDef, 105.0f, x, z);
+                found = findBuildSpotAround(ecoX, ecoZ, advEnergyDef, tight, x, z,
+                                            tight, 620.0f, 48.0f, 72.0f);
+            if (!found) found = findBuildSpot(advEnergyDef, tight, x, z);
             if (!found) return false;
             if (!issueBuild(builder.id, advEnergyDef, x, z, false)) return false;
             pending.push_back({advEnergyDef, x, z, frame, -1, 9, builder.id});
@@ -3943,7 +3985,20 @@ public:
             if (fusionDef < 0 || !canBuilderBuild(builder.def, fusionDef)) return false;
             float x = 0, z = 0;
             bool found = false;
-            for (float clearance : {170.0f, 140.0f, 115.0f}) {
+            float ecoX = home[0], ecoZ = home[2];
+            economyClusterAnchor(ecoX, ecoZ);
+            float back = std::clamp(std::min(mapW, mapH) * 0.10f, 320.0f, 760.0f);
+            float rearX = 0.0f, rearZ = 0.0f;
+            bool haveRear = heavyPowerBandPoint(back, rearX, rearZ);
+            for (float clearance : {160.0f, 130.0f, 105.0f}) {
+                if (haveRear && findBuildSpotAround(rearX, rearZ, fusionDef, clearance,
+                                                    x, z, clearance, 1100.0f, 110.0f, 160.0f)) {
+                    found = true; break;
+                }
+                if (findBuildSpotAround(ecoX, ecoZ, fusionDef, clearance, x, z,
+                                        clearance, 1000.0f, 110.0f, 160.0f)) {
+                    found = true; break;
+                }
                 if (findBuildSpot(fusionDef, clearance, x, z)) { found = true; break; }
             }
             if (!found) return false;
@@ -3961,8 +4016,15 @@ public:
             float cl = std::max(260.0f, footprintRadius(advancedFusionDef) * 1.8f);
             float ecoX = home[0], ecoZ = home[2];
             economyClusterAnchor(ecoX, ecoZ);
+            float back = std::clamp(std::min(mapW, mapH) * 0.16f, 420.0f, 1100.0f);
+            float rearX = 0.0f, rearZ = 0.0f;
+            bool haveRear = heavyPowerBandPoint(back, rearX, rearZ);
             bool found = false;
             for (float c : {cl, cl * 0.8f, cl * 0.65f}) {
+                if (haveRear && findBuildSpotAround(rearX, rearZ, advancedFusionDef, c,
+                                                    x, z, c, 2400.0f, 140.0f, 200.0f)) {
+                    found = true; break;
+                }
                 if (findBuildSpotAround(ecoX, ecoZ, advancedFusionDef, c, x, z,
                                         c, 3200.0f, 140.0f, 180.0f)) {
                     found = true; break;
@@ -4436,15 +4498,17 @@ public:
 
         auto tryNano = [&](const UnitInfo& builder) -> bool {
             int towerDef = nanoDef;
-            bool useAdv = false;
             if (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 35.0f &&
                 (nAdvNano + pendAdvNano) < desiredAdvNano &&
                 canBuilderBuild(builder.def, advNanoDef)) {
                 towerDef = advNanoDef;
-                useAdv = true;
             }
             if (towerDef < 0 || !canBuilderBuild(builder.def, towerDef)) return false;
-            float towerClear = useAdv ? 80.0f : 70.0f;
+            float nanoSide = 32.0f;
+            if (auto ndit = defs.find(towerDef); ndit != defs.end())
+                nanoSide = float(std::max(ndit->second.xsize, ndit->second.zsize)) * 8.0f;
+            float towerClear = std::max(16.0f, nanoSide);
+            float nanoPitch = std::ceil(towerClear / 16.0f) * 16.0f;
             auto addNano = [&](float x, float z) -> bool {
                 if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
                 pending.push_back({towerDef, x, z, frame, -1, 6, builder.id});
@@ -4472,10 +4536,13 @@ public:
                         if (q.kind == 6 && dist2D(q.x, q.z, f.x, f.z) <= reach) have++;
                     if (have >= need) continue;
                     float nx = 0, nz = 0;
-                    if (findBuildSpotAround(f.x, f.z, towerDef, towerClear, nx, nz,
-                                            110.0f, 370.0f, 50.0f, 70.0f)) {
-                        if (addNano(nx, nz)) return true;
-                    }
+                    bool placedNano = findLatticeSpotAround(towerDef, f.x, f.z, towerClear,
+                                                            nx, nz, 370.0f, nanoPitch);
+                    if (!placedNano)
+                        placedNano = findBuildSpotAround(f.x, f.z, towerDef, towerClear,
+                                                         nx, nz, std::max(48.0f, towerClear + 16.0f),
+                                                         370.0f, 48.0f, 72.0f);
+                    if (placedNano && addNano(nx, nz)) return true;
                 }
             }
 
@@ -4534,6 +4601,7 @@ public:
                     (lrpcDef >= 0 && u.def == lrpcDef)) pr = 2;
                 else if (u.isFactory) pr = 2;
                 else if ((fusionDef >= 0 && u.def == fusionDef) ||
+                         (advancedFusionDef >= 0 && u.def == advancedFusionDef) ||
                          (advEnergyDef >= 0 && u.def == advEnergyDef) ||
                          (converterDef >= 0 && u.def == converterDef) ||
                          (advConverterDef >= 0 && u.def == advConverterDef) ||
@@ -4596,7 +4664,8 @@ public:
             int considered = 0;
             for (const Anchor& a : anchors) {
                 if (considered++ >= 28) break;
-                for (float startR : {100.0f, 170.0f, 240.0f}) {
+                float firstR = std::max(48.0f, towerClear + 16.0f);
+                for (float startR : {firstR, 120.0f, 200.0f}) {
                     float x = 0.0f, z = 0.0f;
                     if (!findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z,
                                              startR, 390.0f))
@@ -4731,11 +4800,8 @@ public:
             float side = 32.0f;
             if (auto cdit = defs.find(useDef); cdit != defs.end())
                 side = float(std::max(cdit->second.xsize, cdit->second.zsize)) * 8.0f;
-            float tight = (useDef == advConverterDef) ? 90.0f
-                                                       : std::max(32.0f, side + 12.0f);
-            float convPitch = (useDef == advConverterDef)
-                                  ? 96.0f
-                                  : std::ceil(tight / 16.0f) * 16.0f;
+            float tight = std::max(16.0f, side);
+            float convPitch = std::ceil(tight / 16.0f) * 16.0f;
             bool found = haveEco &&
                          findLatticeSpotAround(useDef, ecoX, ecoZ, tight, x, z,
                                                520.0f, convPitch);
