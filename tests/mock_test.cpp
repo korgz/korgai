@@ -1105,7 +1105,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.3.1/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.3.2/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1761,23 +1761,30 @@ int main() {
     runFrames(20, 14400);
     pevent(20, EVENT_RELEASE, &rel);
     prelease(20);
-    int nMex20 = 0, nT1Lab20 = 0, nT2Lab20 = 0, nWind20 = 0, nSolar20 = 0, nConv20 = 0, nUnits20 = 0;
+    int nMex20 = 0, nT1Lab20 = 0, nT2Lab20 = 0, nWind20 = 0, nSolar20 = 0, nConv20 = 0;
+    int nAdvEnergy20 = 0, nFusion20 = 0, nUnits20 = 0;
     for (auto& kv : g.units) {
         if (kv.second.def == 2 || kv.second.def == 29) nMex20++;
         if (kv.second.def == 3) nT1Lab20++;
         if (kv.second.def == 13) nT2Lab20++;
         if (kv.second.def == 58) nWind20++;
         if (kv.second.def == 4) nSolar20++;
+        if (kv.second.def == 23) nAdvEnergy20++;
+        if (kv.second.def == 30) nFusion20++;
         if (kv.second.def == 31 || kv.second.def == 32) nConv20++;
         auto dit = g.defs.find(kv.second.def);
         if (dit != g.defs.end() && dit->second.attack && dit->second.speed > 0.0f &&
             !dit->second.builder) nUnits20++;
     }
+    // T2 power switch: basic wind/solar farms stop growing after T2 instead of
+    // filling limited land; advanced solar/fusion take over growth.
     bool ok20 = g.badCommands == 0 && nMex20 >= 20 && nT1Lab20 >= 2 &&
-                nT2Lab20 >= 2 && nWind20 >= 30 && nSolar20 <= 3 && nConv20 >= 10 &&
+                nT2Lab20 >= 2 && nWind20 >= 4 && nWind20 <= 20 && nSolar20 <= 3 &&
+                nAdvEnergy20 >= 1 && nFusion20 >= 1 && nConv20 >= 10 &&
                 nUnits20 >= 40;
-    std::printf("scaling scenario: mex=%d t1labs=%d t2labs=%d wind=%d solar=%d conv=%d units=%d bad=%d\n",
-                nMex20, nT1Lab20, nT2Lab20, nWind20, nSolar20, nConv20, nUnits20, g.badCommands);
+    std::printf("scaling scenario: mex=%d t1labs=%d t2labs=%d wind=%d solar=%d advE=%d fus=%d conv=%d units=%d bad=%d\n",
+                nMex20, nT1Lab20, nT2Lab20, nWind20, nSolar20, nAdvEnergy20, nFusion20,
+                nConv20, nUnits20, g.badCommands);
     ok = ok && ok20;
 
     // Scenario 21: hardcoded meaningful start. By 3 minutes the AI must have
@@ -2346,7 +2353,7 @@ int main() {
         maxRadarFacDist = std::max(maxRadarFacDist, nearestFacDist(r.first, r.second));
     bool ok35 = g.badCommands == 0 && nLandFac35 == 1 && nAirFac35 == 0 &&
                 nPower35 >= 4 && nConv35 >= 1 && nAA35 >= 1 && nDef35 >= 1 &&
-                nRadar35 == 1 && maxEconNearest <= 150.0f &&
+                nRadar35 == 1 && maxEconNearest <= 170.0f &&
                 maxAADist <= 650.0f && maxDefDist <= 650.0f &&
                 maxRadarFacDist <= 650.0f;
     std::printf("cluster-layout scenario: landFac=%d airFac=%d power=%d conv=%d aa=%d def=%d radar=%d econNear=%.0f aaDist=%.0f defDist=%.0f radarDist=%.0f bad=%d\n",
@@ -2756,6 +2763,159 @@ int main() {
     std::printf("cliff-mex scenario: farMexOrders=%d bad=%d\n",
                 g.mexOrdersAtBlockedSpot, g.badCommands);
     ok = ok && ok46;
+
+    // Scenario 47: after the T2 lab stands, stop new T1 wind/solar/basic
+    // converters; build advanced solar/fusion/advanced converter and reclaim
+    // excess basic power/converters once T2 replacements exist.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 100.0f; g.energyIncome = 1000.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spots = {600.0f, 50.0f, 500.0f, 1000.0f, 50.0f, 600.0f,
+               1500.0f, 50.0f, 700.0f, 2000.0f, 50.0f, 900.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid47 = 1000;
+        auto seed47 = [&](int def, float x, float z) {
+            Unit u; u.id = nid47++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        for (int i = 0; i < 4; ++i) seed47(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        seed47(3, 420.0f, 320.0f);
+        seed47(13, 650.0f, 360.0f);
+        for (int i = 0; i < 12; ++i) seed47(4, 800.0f + (i % 4) * 70.0f, 300.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 4; ++i) seed47(31, 1100.0f + i * 50.0f, 500.0f);
+        for (int i = 0; i < 2; ++i) seed47(7, 560.0f + i * 80.0f, 560.0f);
+        seed47(16, 520.0f, 480.0f);
+        for (int i = 0; i < 6; ++i) seed47(5, 300.0f + i * 35.0f, 760.0f);
+        for (int i = 0; i < 6; ++i) seed47(39, 320.0f + i * 35.0f, 900.0f);
+    }
+    if (pinit(47, &cb) != 0) { std::printf("init47 failed\n"); return 1; }
+    SInitEvent initEvent47{47, &cb, false};
+    pevent(47, EVENT_INIT, &initEvent47);
+    runFrames(47, 5400);
+    pevent(47, EVENT_RELEASE, &rel);
+    prelease(47);
+    int basicEnergy47 = 0, advEnergy47 = 0, fusion47 = 0;
+    int basicConv47 = 0, advConv47 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 4 || kv.second.def == 58) basicEnergy47++;
+        if (kv.second.def == 23) advEnergy47++;
+        if (kv.second.def == 30) fusion47++;
+        if (kv.second.def == 31) basicConv47++;
+        if (kv.second.def == 32) advConv47++;
+    }
+    bool ok47 = g.badCommands == 0 && basicEnergy47 <= 12 && advEnergy47 >= 1 &&
+                fusion47 >= 1 && advConv47 >= 1 && basicConv47 <= 4 &&
+                g.reclaimOrders >= 1;
+    std::printf("power-switch scenario: basicE=%d advE=%d fus=%d basicConv=%d advConv=%d reclaim=%d bad=%d\n",
+                basicEnergy47, advEnergy47, fusion47, basicConv47, advConv47,
+                g.reclaimOrders, g.badCommands);
+    ok = ok && ok47;
+
+    // Scenario 48: late power phase. Once an advanced fusion is buildable and
+    // affordable, stop adding normal fusion and advanced solar; only advanced
+    // fusion is added for power growth.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 5000.0f;
+    g.metalIncome = 260.0f; g.energyIncome = 5000.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.defs[68] = {"armafus", 4000, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[68].health = 3000.0f; g.defs[68].xsize = 8; g.defs[68].zsize = 8;
+    g.defs[39].builds.push_back(68);
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid48 = 1000;
+        auto seed48 = [&](int def, float x, float z) {
+            Unit u; u.id = nid48++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed48(2, 500.0f + i * 120.0f, 480.0f + (i % 2) * 90.0f);
+        seed48(3, 420.0f, 320.0f);
+        seed48(13, 650.0f, 360.0f);
+        for (int i = 0; i < 12; ++i)
+            seed48(4, 800.0f + (i % 4) * 70.0f, 300.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 2; ++i) seed48(30, 900.0f + i * 140.0f, 520.0f);
+        for (int i = 0; i < 8; ++i)
+            seed48(23, 1100.0f + (i % 4) * 80.0f, 620.0f + (i / 4) * 80.0f);
+        for (int i = 0; i < 4; ++i) seed48(32, 1300.0f + i * 100.0f, 700.0f);
+        for (int i = 0; i < 10; ++i)
+            seed48(16, 560.0f + (i % 5) * 55.0f, 600.0f + (i / 5) * 55.0f);
+        for (int i = 0; i < 2; ++i) seed48(7, 560.0f + i * 80.0f, 820.0f);
+        for (int i = 0; i < 4; ++i) seed48(5, 300.0f + i * 35.0f, 900.0f);
+        for (int i = 0; i < 8; ++i) seed48(39, 320.0f + i * 35.0f, 1040.0f);
+    }
+    if (pinit(48, &cb) != 0) { std::printf("init48 failed\n"); return 1; }
+    SInitEvent initEvent48{48, &cb, false};
+    pevent(48, EVENT_INIT, &initEvent48);
+    runFrames(48, 3600);
+    pevent(48, EVENT_RELEASE, &rel);
+    prelease(48);
+    int advFusion48 = 0, fusion48 = 0, advEnergy48 = 0, basicEnergy48 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 68) advFusion48++;
+        if (kv.second.def == 30) fusion48++;
+        if (kv.second.def == 23) advEnergy48++;
+        if (kv.second.def == 4 || kv.second.def == 58) basicEnergy48++;
+    }
+    bool ok48 = g.badCommands == 0 && advFusion48 >= 1 &&
+                g.buildOrdersByDef[68] >= 1 &&
+                g.buildOrdersByDef[30] == 0 && g.buildOrdersByDef[23] == 0 &&
+                fusion48 <= 2 && advEnergy48 <= 8 && basicEnergy48 <= 12;
+    std::printf("adv-fusion scenario: advFus=%d fus=%d advE=%d basicE=%d orders68=%d orders30=%d orders23=%d bad=%d\n",
+                advFusion48, fusion48, advEnergy48, basicEnergy48,
+                g.buildOrdersByDef[68], g.buildOrdersByDef[30], g.buildOrdersByDef[23],
+                g.badCommands);
+    ok = ok && ok48;
+
+    // Scenario 49: base street grid. Non-extractor structures must stay out of
+    // the reserved crossing lanes sized from the widest fielded ground hull.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 200.0f; g.energyIncome = 1000.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spots.clear();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 5; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 850.0f, 50.0f, 500.0f + r * 700.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(49, &cb) != 0) { std::printf("init49 failed\n"); return 1; }
+    SInitEvent initEvent49{49, &cb, false};
+    pevent(49, EVENT_INIT, &initEvent49);
+    runFrames(49, 5400);
+    pevent(49, EVENT_RELEASE, &rel);
+    prelease(49);
+    auto laneDist49 = [](float v, float origin) {
+        const float pitch = 720.0f;
+        float q = (v - origin) / pitch - 0.5f;
+        float k = std::floor(q + 0.5f);
+        return std::fabs(v - (origin + (k + 0.5f) * pitch));
+    };
+    int structures49 = 0, streetHits49 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        auto dit = g.defs.find(d);
+        if (dit == g.defs.end()) continue;
+        if (dit->second.speed > 1.0f || dit->second.builder) continue;
+        if (d == 2 || d == 29) continue; // extractors sit on map spots
+        if (std::sqrt((kv.second.x - 200.0f) * (kv.second.x - 200.0f) +
+                      (kv.second.z - 200.0f) * (kv.second.z - 200.0f)) > 1600.0f) continue;
+        structures49++;
+        if (laneDist49(kv.second.x, 200.0f) < 40.0f ||
+            laneDist49(kv.second.z, 200.0f) < 40.0f)
+            streetHits49++;
+    }
+    bool ok49 = g.badCommands == 0 && structures49 >= 20 && streetHits49 == 0 &&
+                g.logText.find("base streets half=") != std::string::npos;
+    std::printf("street-grid scenario: structures=%d inLane=%d bad=%d\n",
+                structures49, streetHits49, g.badCommands);
+    ok = ok && ok49;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -49,7 +49,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.3.1";
+static constexpr const char* KORGAI_VERSION = "0.3.2";
 
 class KorgAI {
 public:
@@ -111,6 +111,7 @@ public:
     int windDef = -1;
     int advEnergyDef = -1;
     int fusionDef = -1;
+    int advancedFusionDef = -1;
     int factoryDef = -1;
     int advFactoryDef = -1;
     int gantDef = -1;
@@ -188,6 +189,9 @@ public:
     DecisionCounters decisions;
     SpendProfile spendProfile;
     float baseAxisX = 1.0f, baseAxisZ = 0.0f;
+    float streetHalfWidth = 32.0f;
+    float streetReach = 2400.0f;
+    bool streetLogged = false;
     int strategyMode = 0;
     bool enemyTechSeen = false;
     bool enemyEcoHeavy = false;
@@ -289,7 +293,73 @@ public:
 
     bool isLargeBuildingDef(int defId) const {
         return isManufacturingDef(defId) ||
-               defId == nukeDef || defId == fusionDef || defId == lrpcDef;
+               defId == nukeDef || defId == fusionDef ||
+               defId == advancedFusionDef || defId == lrpcDef;
+    }
+
+    // Ground-unit hull width available to us (owned mobile ground units plus
+    // ground units our plants can make). Shared walkways/aisles are sized from
+    // this rather than from turret footprints so the largest fielded unit can
+    // actually walk through the base.
+    float widestGroundHull() const {
+        float widest = 0.0f;
+        auto consider = [&](int defId) {
+            auto it = defs.find(defId);
+            if (it == defs.end()) return;
+            const DefInfo& d = it->second;
+            if (!sameFaction(d) || d.isAir || d.speed <= 1.0f) return;
+            if (d.minWaterDepth > 0.5f) return;
+            float side = float(std::max(d.xsize, d.zsize)) * 8.0f;
+            if (side > widest) widest = side;
+        };
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            if (!u.isMobileBuilder && !u.isCombat) continue;
+            consider(u.def);
+        }
+        for (const UnitInfo& f : ownUnits) {
+            if (!f.isFactory || f.beingBuilt) continue;
+            if (f.def == airFactoryDef || f.def == advAirFactoryDef) continue;
+            auto dit = defs.find(f.def);
+            if (dit == defs.end()) continue;
+            for (int opt : dit->second.buildOptions) consider(opt);
+        }
+        return widest;
+    }
+
+    void updateStreetGeometry() {
+        float hull = widestGroundHull();
+        float laneWidth = std::clamp(hull * 2.0f, 64.0f, 320.0f);
+        streetHalfWidth = laneWidth * 0.5f;
+        streetReach = std::clamp(std::min(mapW, mapH) * 0.35f, 1600.0f, 4200.0f);
+    }
+
+    // Reserved crossing walkways both axes, phased around home so home sits in
+    // the middle of a block. Buildings keep out of the lanes for the shared
+    // base/approach region, leaving lanes wide enough for the widest fielded
+    // ground hull on cramped maps.
+    bool inReservedStreet(float x, float z, float radius) const {
+        if (mapW <= 0.0f || mapH <= 0.0f) return false;
+        if (dist2D(x, z, home[0], home[2]) > streetReach + radius) return false;
+        const float pitch = 720.0f;
+        auto laneDistance = [&](float v, float origin) {
+            float q = (v - origin) / pitch - 0.5f;
+            float k = std::floor(q + 0.5f);
+            float center = origin + (k + 0.5f) * pitch;
+            return std::fabs(v - center);
+        };
+        if (laneDistance(x, home[0]) < streetHalfWidth + radius) return true;
+        if (laneDistance(z, home[2]) < streetHalfWidth + radius) return true;
+        return false;
+    }
+
+    bool anyBuilderCanBuild(int defId) const {
+        if (defId < 0 || !cb) return false;
+        for (const UnitInfo& u : ownUnits) {
+            if (!u.isMobileBuilder || u.beingBuilt || u.stunned) continue;
+            if (canBuilderBuild(u.def, defId)) return true;
+        }
+        return false;
     }
 
     // Reserved clear ring around factories/gantries/shipyards so produced units
@@ -750,7 +820,7 @@ public:
     }
 
     void pickDefs() {
-        mexDef = advMexDef = energyDef = advEnergyDef = fusionDef = factoryDef = advFactoryDef = gantDef = -1;
+        mexDef = advMexDef = energyDef = advEnergyDef = fusionDef = advancedFusionDef = factoryDef = advFactoryDef = gantDef = -1;
         airFactoryDef = advAirFactoryDef = -1;
         converterDef = advConverterDef = jammerDef = -1;
         constructorDef = defenseDef = heavyDefenseDef = radarDef = advRadarDef = -1;
@@ -871,6 +941,24 @@ public:
             if (!contains(ln, "fus") || contains(ln, "uw") || contains(ln, "plat") || contains(ln, "sea")) continue;
             if (advEnergyDef >= 0 && d.costMetal <= defs[advEnergyDef].costMetal * 1.5f) continue;
             if (fusionDef < 0 || d.costMetal < defs[fusionDef].costMetal) fusionDef = d.id;
+        }
+
+        // Advanced fusion reactor: "afus" tier above the first fusion.
+        if (fusionDef >= 0) {
+            const float fusCost = defs[fusionDef].costMetal;
+            for (auto& kv : defs) {
+                const DefInfo& d = kv.second;
+                if (!sameFaction(d)) continue;
+                if (d.isBuilder || d.speed > 1.0f || d.costMetal <= 0.0f) continue;
+                if (isWaterOnlyDef(d.id)) continue;
+                std::string ln = lower(d.name);
+                if (contains(ln, "scav") || contains(ln, "t3")) continue;
+                if (!contains(ln, "afus") && !contains(ln, "advfus")) continue;
+                if (d.costMetal <= fusCost * 1.15f) continue;
+                if (advancedFusionDef < 0 ||
+                    d.costMetal < defs[advancedFusionDef].costMetal)
+                    advancedFusionDef = d.id;
+            }
         }
 
         // Land factories: bot lab or vehicle plant. A lobby option or a
@@ -1313,20 +1401,22 @@ public:
         {
             char buf[2048];
             std::snprintf(buf, sizeof(buf),
-                      "team=%d faction=%s home=(%.0f,%.0f) defs=%zu mex=%d mex2=%d energy=%d advEnergy=%d fusion=%d factory=%d advFactory=%d gant=%d air=%d advAir=%d conv=%d advConv=%d jam=%d ctor=%d defense=%d aa=%d radar=%d nano=%d advNano=%d shield=%d anti=%d nuke=%d lrpc=%d combat=%zu",
+                      "team=%d faction=%s home=(%.0f,%.0f) defs=%zu mex=%d mex2=%d energy=%d advEnergy=%d fusion=%d advFusion=%d factory=%d advFactory=%d gant=%d air=%d advAir=%d conv=%d advConv=%d jam=%d ctor=%d defense=%d aa=%d radar=%d nano=%d advNano=%d shield=%d anti=%d nuke=%d lrpc=%d combat=%zu",
                       team, factionPrefix.c_str(), home[0], home[2], defs.size(), mexDef, advMexDef, energyDef,
-                      advEnergyDef, fusionDef, factoryDef, advFactoryDef, gantDef, airFactoryDef, advAirFactoryDef,
+                      advEnergyDef, fusionDef, advancedFusionDef, factoryDef, advFactoryDef, gantDef,
+                      airFactoryDef, advAirFactoryDef,
                       converterDef, advConverterDef, jammerDef, constructorDef, defenseDef,
                       aaDef, radarDef, nanoDef, advNanoDef, shieldDef, antinukeDef, nukeDef, lrpcDef,
                       combatDefs.size());
             log(buf);
             std::snprintf(buf, sizeof(buf),
-                      "team=%d defnames mex=%s(%d) energy=%s(%d) factory=%s(%d) advFactory=%s(%d) gantry=%s(%d) fusion=%s(%d) air=%s(%d) advAir=%s(%d) conv=%s(%d) ctor=%s(%d) nano=%s(%d) advNano=%s(%d) defense=%s(%d) aa=%s(%d) radar=%s(%d) shield=%s(%d) combat0=%s(%d) anti=%s(%d) nuke=%s(%d) lrpc=%s(%d) res=%s(%d) naval=%s(%d)",
+                      "team=%d defnames mex=%s(%d) energy=%s(%d) factory=%s(%d) advFactory=%s(%d) gantry=%s(%d) fusion=%s(%d) advFusion=%s(%d) air=%s(%d) advAir=%s(%d) conv=%s(%d) ctor=%s(%d) nano=%s(%d) advNano=%s(%d) defense=%s(%d) aa=%s(%d) radar=%s(%d) shield=%s(%d) combat0=%s(%d) anti=%s(%d) nuke=%s(%d) lrpc=%s(%d) res=%s(%d) naval=%s(%d)",
                       team, defName(mexDef).c_str(), mexDef, defName(energyDef).c_str(), energyDef,
                       defName(factoryDef).c_str(), factoryDef,
                       defName(advFactoryDef).c_str(), advFactoryDef,
                       defName(gantDef).c_str(), gantDef,
                       defName(fusionDef).c_str(), fusionDef,
+                      defName(advancedFusionDef).c_str(), advancedFusionDef,
                       defName(airFactoryDef).c_str(), airFactoryDef,
                       defName(advAirFactoryDef).c_str(), advAirFactoryDef,
                       defName(converterDef).c_str(), converterDef,
@@ -2474,7 +2564,8 @@ public:
             else if (u.isExtractor) w = 1.5f;
             else if (u.isEnergy || (converterDef >= 0 && u.def == converterDef) ||
                      (advEnergyDef >= 0 && u.def == advEnergyDef) ||
-                     (fusionDef >= 0 && u.def == fusionDef)) w = 1.2f;
+                     (fusionDef >= 0 && u.def == fusionDef) ||
+                     (advancedFusionDef >= 0 && u.def == advancedFusionDef)) w = 1.2f;
             value += dit->second.costMetal * w;
         }
         return value + threatAt(x, z) * 0.5f;
@@ -2532,6 +2623,7 @@ public:
             if (frame < fs.untilFrame && dist2D(fs.x, fs.z, x, z) < failedSkip)
                 return false;
         }
+        if (inReservedStreet(x, z, candidateRadius)) return false;
         if (!canBuildAt(defId, x, z)) return false;
         if (mfgDef && !waterDef && !factoryApronClear(defId, x, z)) return false;
         return true;
@@ -2541,15 +2633,7 @@ public:
     // instead of filling arbitrary rings. This keeps generator/converter yards
     // and defense clusters compact with no wasted gaps between same-size cells.
     float latticeAisleWidth() const {
-        float widest = 32.0f;
-        for (const auto& kv : defs) {
-            const DefInfo& d = kv.second;
-            if (!sameFaction(d) || !d.canAttack || d.isBuilder || d.speed <= 1.0f) continue;
-            if (d.isAir) continue;
-            float side = float(std::max(d.xsize, d.zsize)) * 8.0f;
-            if (side > widest) widest = side;
-        }
-        return Placement::aisleFromHulls(widest);
+        return std::clamp(streetHalfWidth * 2.0f, 64.0f, 320.0f);
     }
 
     bool findLatticeSpotAround(int defId, float anchorX, float anchorZ, float clearance,
@@ -2757,6 +2841,7 @@ public:
                    (advConverterDef >= 0 && defId == advConverterDef) ||
                    (advEnergyDef >= 0 && defId == advEnergyDef) ||
                    (fusionDef >= 0 && defId == fusionDef) ||
+                   (advancedFusionDef >= 0 && defId == advancedFusionDef) ||
                    (energyDef >= 0 && defId == energyDef) ||
                    (solarDef >= 0 && defId == solarDef) ||
                    (windDef >= 0 && defId == windDef);
@@ -3027,8 +3112,8 @@ public:
     }
 
     bool tryReclaimObsolete(const UnitInfo& builder) {
-        int basicConv = 0, advConv = 0, advEnergy = 0, fusion = 0;
-        int basicEnergy = 0;
+        int basicConv = 0, advConv = 0, advEnergy = 0, fusion = 0, advFusion = 0;
+        int basicEnergy = 0, advFactory = 0;
         auto isBasicEnergy = [&](int defId) {
             return defId == energyDef || defId == solarDef || defId == windDef;
         };
@@ -3038,16 +3123,33 @@ public:
             else if (advConverterDef >= 0 && u.def == advConverterDef) advConv++;
             else if (advEnergyDef >= 0 && u.def == advEnergyDef) advEnergy++;
             else if (fusionDef >= 0 && u.def == fusionDef) fusion++;
+            else if (advancedFusionDef >= 0 && u.def == advancedFusionDef) advFusion++;
             else if (isBasicEnergy(u.def)) basicEnergy++;
+            if (advFactoryDef >= 0 && u.def == advFactoryDef) advFactory++;
         }
+        bool t2Power = advFactory >= 1 || fusion >= 1 || advEnergy >= 2 || advFusion >= 1;
+        float eIncNow = (cb->Economy_getIncome && energyId >= 0)
+                            ? cb->Economy_getIncome(aiId, energyId) : 0.0f;
+        float eUseNow = (cb->Economy_getUsage && energyId >= 0)
+                            ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
+        bool powerHeadroom = eIncNow > eUseNow * 1.15f + 10.0f;
+        // Once T2 power stands with real headroom, clear out excess T1
+        // generators and basic converters to free land for units and traversal.
+        // Advanced fusion lets us reclaim almost all basic energy.
+        int basicEnergyKeep = 1000000;
+        if (advFusion >= 1 && (powerHeadroom || advFusion >= 2)) basicEnergyKeep = 2;
+        else if (t2Power && (fusion >= 1 || advEnergy >= 2) && powerHeadroom)
+            basicEnergyKeep = 8;
+        else if (t2Power && basicEnergy > 40 && (fusion >= 1 || advEnergy >= 2))
+            basicEnergyKeep = 24;
         const UnitInfo* best = nullptr;
         float bestD = 1e30f;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || u.id == builder.id || u.isMobileBuilder) continue;
             bool obsolete = false;
-            if (u.def == converterDef && advConv >= 4 && basicConv >= 7) obsolete = true;
-            if (isBasicEnergy(u.def) && fusion >= 3 && advEnergy >= 12 && basicEnergy >= 33)
-                obsolete = true;
+            if (u.def == converterDef && advConv >= 1 && basicConv > 2) obsolete = true;
+            if (u.def == converterDef && advConv >= 2 && basicConv > 0) obsolete = true;
+            if (isBasicEnergy(u.def) && basicEnergy > basicEnergyKeep) obsolete = true;
             if (!obsolete) continue;
             auto rit = obsoleteReclaimAt.find(u.id);
             if (rit != obsoleteReclaimAt.end() && frame - rit->second < 1200) continue;
@@ -3260,6 +3362,22 @@ public:
         // stunned in collectUnits() and are skipped until they can act.
         if (frame < 30) return;
 
+        updateStreetGeometry();
+        if (!streetLogged) {
+            streetLogged = true;
+            char sbuf[160];
+            std::snprintf(sbuf, sizeof(sbuf),
+                          "base streets half=%.0f reach=%.0f pitch=720",
+                          streetHalfWidth, streetReach);
+            log(sbuf);
+        }
+        int nAdvFusionNow = 0;
+        if (advancedFusionDef >= 0) {
+            for (const UnitInfo& u : ownUnits)
+                if (u.def == advancedFusionDef) nAdvFusionNow++;
+        }
+        int pendAdvFusion = pendingCount(22);
+
         // Idle mobile builders sorted with constructors before the commander.
         std::vector<int> idle;
         for (size_t i = 0; i < ownUnits.size(); ++i) {
@@ -3399,6 +3517,13 @@ public:
                                       std::min(10, int(std::max(0.0f, mIncome) / 20.0f)) +
                                       (inDanger ? 2 : 0);
         desiredEnergy = std::min(desiredEnergy, preferWind ? 32 : 24);
+        // Once a T2 lab stands and any T2 power source is available, stop
+        // growing the T1 wind/solar grid. T1 power was the main land hog in
+        // the limited-space 8v8 game (250+ turbines before T2 replacements).
+        bool haveT2PowerDef = advEnergyDef >= 0 || fusionDef >= 0 || advancedFusionDef >= 0;
+        bool t2PowerSwitch = (nAdvFactory >= 1) && haveT2PowerDef;
+        bool t2ConvSwitch = t2PowerSwitch && advConverterDef >= 0;
+        if (t2PowerSwitch) desiredEnergy = std::min(desiredEnergy, 8);
         int farUnguarded = 0;
         for (const UnitInfo& u : ownUnits) {
             if (!u.isExtractor) continue;
@@ -3430,15 +3555,17 @@ public:
                 if (effIncome >= th) a++;
             }
             a += std::min(18, int(std::max(0.0f, effIncome) / 48.0f));
-            desiredAdvEnergy = std::min(34, a);
+            desiredAdvEnergy = std::min(16, a);
         }
         int desiredGant = 0;
         if (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 &&
-            nFusion >= 2 && nNano >= 10 && effIncome >= 170.0f &&
+            (nFusion >= 2 || nAdvFusionNow >= 1) && nNano >= 10 && effIncome >= 170.0f &&
             effIncome >= defs[gantDef].costMetal / 60.0f) {
             desiredGant = 1;
-            if (nFusion >= 3 && nNano >= 16 && effIncome >= 300.0f) desiredGant = 2;
-            if (nFusion >= 5 && nNano >= 24 && effIncome >= 480.0f) desiredGant = 3;
+            if ((nFusion >= 3 || nAdvFusionNow >= 1) && nNano >= 16 && effIncome >= 300.0f)
+                desiredGant = 2;
+            if ((nFusion >= 5 || nAdvFusionNow >= 2) && nNano >= 24 && effIncome >= 480.0f)
+                desiredGant = 3;
         }
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = 0;
@@ -3468,6 +3595,44 @@ public:
                 desiredFusion = std::min(desiredFusion, 8);
             }
         }
+        bool advFusionCapable = advancedFusionDef >= 0 &&
+            (nAdvFusionNow > 0 || pendAdvFusion > 0 ||
+             anyBuilderCanBuild(advancedFusionDef));
+        int desiredAdvFusion = 0;
+        float advFusionStart = 200.0f;
+        if (advancedFusionDef >= 0 && advFusionCapable && nAdvFactory >= 1 &&
+            fusionDef >= 0 && nFusion >= 1) {
+            float afCost = defs[advancedFusionDef].costMetal;
+            if (afCost > 1.0f) advFusionStart = std::max(200.0f, afCost / 45.0f);
+            if (effIncome >= advFusionStart) {
+                desiredAdvFusion = 1 + (effIncome >= advFusionStart * 1.5f ? 1 : 0) +
+                                   (effIncome >= advFusionStart * 2.2f ? 1 : 0) +
+                                   std::min(4, int(std::max(0.0f, effIncome - advFusionStart) / 250.0f));
+                desiredAdvFusion = std::min(desiredAdvFusion, 8);
+            }
+        }
+        // Late power phase: advanced fusion replaces basic solar/fusion growth.
+        // Existing lower-tier generators stay until reclaimed/replaced, but no
+        // new basic fusion or advanced solar is added beyond a small reserve.
+        bool latePowerPhase = desiredAdvFusion > 0 || nAdvFusionNow > 0 || pendAdvFusion > 0;
+        if (latePowerPhase) {
+            desiredAdvEnergy = std::min(desiredAdvEnergy, 4);
+            desiredFusion = std::min(desiredFusion, 1);
+        }
+        if (t2PowerSwitch && (energyLow || powerDeficit)) {
+            if (latePowerPhase && advancedFusionDef >= 0 && advFusionCapable) {
+                if (desiredAdvFusion <= nAdvFusionNow + pendAdvFusion)
+                    desiredAdvFusion = std::min(8, nAdvFusionNow + pendAdvFusion + 1);
+            } else {
+                if (desiredAdvEnergy <= nAdvEnergy + pendAdvEnergy &&
+                    nAdvEnergy + pendAdvEnergy < 24)
+                    desiredAdvEnergy = nAdvEnergy + pendAdvEnergy + 1;
+                if (fusionDef >= 0 && (nAdvEnergy + pendAdvEnergy) >= 1 &&
+                    desiredFusion <= nFusion + pendFusion &&
+                    nFusion + pendFusion < 8)
+                    desiredFusion = nFusion + pendFusion + 1;
+            }
+        }
         int desiredNavalFactory = (navalFactoryDef >= 0 && hasWaterNear && nProduction >= 1 &&
                                    nAdvFactory >= 1 && effIncome >= 65.0f)
                                       ? std::min(3, 1 + (effIncome >= 220.0f ? 1 : 0) +
@@ -3490,18 +3655,27 @@ public:
             if (cit != defs.end() && cit->second.converterCapacity > 1.0f)
                 baseConvCap = cit->second.converterCapacity;
         }
+        float convCap = baseConvCap;
+        int convLimit = 32;
+        if (t2ConvSwitch) {
+            auto ait = defs.find(advConverterDef);
+            if (ait != defs.end() && ait->second.converterCapacity > 1.0f)
+                convCap = ait->second.converterCapacity;
+            convLimit = 12;
+        }
+        int convHave = t2ConvSwitch ? nAdvConverter : (nBasicConverter + nAdvConverter);
         float availForConverters = 0.0f;
         if (!energyLow)
             availForConverters = std::max(0.0f, eIncome - eUsage);
         int desiredConvertersCap = 0;
         if (availForConverters > 0.0f) {
-            desiredConvertersCap = Economy::converterTarget(availForConverters, baseConvCap, 32);
-            if (desiredConvertersCap == 1 && availForConverters < baseConvCap * 0.5f &&
-                (nBasicConverter + nAdvConverter) > 0)
+            desiredConvertersCap = Economy::converterTarget(availForConverters, convCap, convLimit);
+            if (desiredConvertersCap == 1 && availForConverters < convCap * 0.5f &&
+                convHave > 0)
                 desiredConvertersCap = 0;
         }
         bool allowConverter = desiredConvertersCap > 0 ||
-                              ((nBasicConverter + nAdvConverter) < 2 && nProduction >= 1 &&
+                              (convHave < 2 && nProduction >= 1 &&
                                mIncome >= 8.0f &&
                                (eStorage <= 0.0f || eCur > eStorage * 0.15f) &&
                                eIncome > eUsage * 1.15f + 2.0f);
@@ -3577,8 +3751,8 @@ public:
                                                  (effIncome >= 420.0f ? 1 : 0))
                               : 0;
         int desiredConverters = allowConverter
-                                    ? std::min(32, std::max(desiredConvertersCap,
-                                                             (nBasicConverter + nAdvConverter < 1) ? 1 : 0))
+                                    ? std::min(convLimit, std::max(desiredConvertersCap,
+                                                             convHave < 1 ? 1 : 0))
                                     : 0;
         int desiredJammer = (jammerDef >= 0 && nFactory >= 1 && mIncome >= 18.0f)
                                 ? 1 + (mIncome >= 35.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
@@ -3597,6 +3771,16 @@ public:
             desiredNano = std::min(desiredNano, 4);
             desiredConverters = std::min(desiredConverters, 6);
             desiredJammer = std::min(desiredJammer, 1);
+        }
+        int t2PowerNow = nAdvEnergy + nFusion + nAdvFusionNow +
+                         pendAdvEnergy + pendFusion + pendAdvFusion;
+        bool allowBasicPower = !t2PowerSwitch;
+        if (!allowBasicPower) {
+            // Only a narrow emergency fallback is allowed while literally no
+            // T2 power source exists or is under construction.
+            if (t2PowerNow == 0 && (powerDeficit || energyLow) &&
+                (nEnergy + pendEnergy) < 12)
+                allowBasicPower = true;
         }
 
         auto tryMex = [&](const UnitInfo& builder) -> bool {
@@ -3678,6 +3862,7 @@ public:
         };
 
         auto tryEnergy = [&](const UnitInfo& builder, int forcedDef = -1) -> bool {
+            if (t2PowerSwitch && !allowBasicPower) return false;
             int buildDef = forcedDef >= 0 ? forcedDef : energyDef;
             if (buildDef < 0 || !canBuilderBuild(builder.def, buildDef)) return false;
             float x = 0, z = 0;
@@ -3765,6 +3950,35 @@ public:
             bool firstFusion = ((nFusion + pendFusion) < 2);
             if (!issueBuild(builder.id, fusionDef, x, z, false, firstFusion)) return false;
             pending.push_back({fusionDef, x, z, frame, -1, 13, builder.id});
+            return true;
+        };
+
+        auto tryAdvFusion = [&](const UnitInfo& builder) -> bool {
+            if (advancedFusionDef < 0 ||
+                !canBuilderBuild(builder.def, advancedFusionDef)) return false;
+            if (frame < strategicRetryFrame) return false;
+            float x = 0, z = 0;
+            float cl = std::max(260.0f, footprintRadius(advancedFusionDef) * 1.8f);
+            float ecoX = home[0], ecoZ = home[2];
+            economyClusterAnchor(ecoX, ecoZ);
+            bool found = false;
+            for (float c : {cl, cl * 0.8f, cl * 0.65f}) {
+                if (findBuildSpotAround(ecoX, ecoZ, advancedFusionDef, c, x, z,
+                                        c, 3200.0f, 140.0f, 180.0f)) {
+                    found = true; break;
+                }
+                if (findBuildSpot(advancedFusionDef, c, x, z, 220.0f, 4200.0f)) {
+                    found = true; break;
+                }
+            }
+            if (!found) {
+                strategicRetryFrame = frame + 90;
+                return false;
+            }
+            bool firstAdv = (nAdvFusionNow == 0 && pendingCount(22) == 0);
+            if (!issueBuild(builder.id, advancedFusionDef, x, z, false, firstAdv))
+                return false;
+            pending.push_back({advancedFusionDef, x, z, frame, -1, 22, builder.id});
             return true;
         };
 
@@ -4493,17 +4707,22 @@ public:
         };
 
         auto tryConverter = [&](const UnitInfo& builder) -> bool {
-            if (converterDef < 0) return false;
+            if (converterDef < 0 && advConverterDef < 0) return false;
             int useDef = converterDef;
-            // Mostly cheap basic makers (1 metal, ~70 energy capacity), with an
-            // advanced maker every fourth for stronger late conversion; opponents
-            // logs show roughly 15 basic + 3 advanced makers.
-            if (advConverterDef >= 0 && nConverter >= 3 && (nConverter % 4) == 3 &&
-                mIncome >= 24.0f && canBuilderBuild(builder.def, advConverterDef)) {
+            // After the T2 power switch, only build advanced converters; never
+            // keep adding cheap T1 makers on a cramped map.
+            if (t2ConvSwitch) {
+                if (!canBuilderBuild(builder.def, advConverterDef)) return false;
+                useDef = advConverterDef;
+            } else if (advConverterDef >= 0 && converterDef >= 0 &&
+                       nConverter >= 3 && (nConverter % 4) == 3 &&
+                       mIncome >= 24.0f && canBuilderBuild(builder.def, advConverterDef)) {
                 useDef = advConverterDef;
             }
             if (!canBuilderBuild(builder.def, useDef)) {
-                if (useDef != converterDef && canBuilderBuild(builder.def, converterDef)) useDef = converterDef;
+                if (!t2ConvSwitch && useDef != converterDef && converterDef >= 0 &&
+                    canBuilderBuild(builder.def, converterDef))
+                    useDef = converterDef;
                 else return false;
             }
             float x = 0, z = 0;
@@ -4564,7 +4783,8 @@ public:
             return true;
         };
 
-        int openingPowerCount = nEnergy + pendEnergy; // nEnergy spans wind/solar/energyDef
+        int openingPowerCount = nEnergy + pendEnergy + 2 * nAdvEnergy + 4 * nFusion +
+                                6 * nAdvFusionNow + pendAdvEnergy + pendFusion + pendAdvFusion;
         bool openingDone = ((nFactory >= 1 && openingPowerCount >= 4) &&
                             (nanoDef < 0 || (nNano + pendNano) >= 1) &&
                             (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
@@ -4867,11 +5087,11 @@ public:
                 };
 
                 float energyGap = std::max(0.0f, float(desiredEnergy - (nEnergy + pendEnergy)));
-                bool needEnergy = (nFactory >= 1) &&
+                bool needEnergy = allowBasicPower && (nFactory >= 1) &&
                     (energyLow || powerDeficit || energyGap > 0.0f);
                 bool canBasicEnergy = needEnergy && solarDef >= 0;
 
-                int stableConvHave = nConverter + pendConverter;
+                int stableConvHave = (t2ConvSwitch ? nAdvConverter : nConverter) + pendConverter;
                 bool wantConverter = allowConverter && stableConvHave < desiredConverters;
                 int convGap = std::max(0, desiredConverters - stableConvHave);
 
@@ -4887,6 +5107,7 @@ public:
                 int jamGap = std::max(0, desiredJammer - (nJammer + pendJammer));
                 int advPowGap = std::max(0, desiredAdvEnergy - (nAdvEnergy + pendAdvEnergy));
                 int fusionGap = std::max(0, desiredFusion - (nFusion + pendFusion));
+                int advFusionGap = std::max(0, desiredAdvFusion - (nAdvFusionNow + pendAdvFusion));
                 int lrpcGap = std::max(0, desiredLRPC - (nLRPC + pendLRPC));
                 int nukeGap = std::max(0, desiredNuke - (nNuke + pendNuke));
                 int antiGap = std::max(0, desiredAntinuke - (nAntinuke + pendAntinuke));
@@ -4976,14 +5197,22 @@ public:
                                       facX, facZ, WorkerRole::Support));
                 }
                 if (advPowGap > 0) {
-                    float s = 40.0f + float(advPowGap) * 24.0f;
+                    float s = 40.0f + float(advPowGap) * 24.0f +
+                              ((energyLow || powerDeficit) ? 300.0f : 0.0f);
                     addJob(7, mkScore(s * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (fusionGap > 0 && (nAdvEnergy + pendAdvEnergy) >= 1) {
-                    float s = 55.0f + float(fusionGap) * 34.0f;
+                    float s = 55.0f + float(fusionGap) * 34.0f +
+                              ((energyLow || powerDeficit) ? 300.0f : 0.0f);
                     addJob(8, mkScore(s * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Power));
+                }
+                if (advFusionGap > 0) {
+                    float s = 75.0f + float(advFusionGap) * 45.0f +
+                              ((energyLow || powerDeficit) ? 320.0f : 0.0f);
+                    addJob(16, mkScore(s * spendProfile.economy,
+                                       ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (antiGap > 0) {
                     float s = 35.0f + float(antiGap) * 24.0f;
@@ -5076,10 +5305,17 @@ public:
                     } else if (j.id == 15) {
                         assigned = tryCoastalDefense(b);
                         if (assigned) pendDef++;
+                    } else if (j.id == 16) {
+                        assigned = tryAdvFusion(b);
+                        if (assigned) {
+                            pendAdvFusion++;
+                            decisions.hit(DecisionCounters::FUSION);
+                        }
                     }
                     if (assigned) {
                         if (j.id == 14) decisions.hit(DecisionCounters::SHIELD);
                         else if (j.id == 15) decisions.hit(DecisionCounters::COASTAL);
+                        else if (j.id == 16) {}
                         else decisions.hit(j.id);
                     }
                 }
@@ -6584,7 +6820,7 @@ public:
         updateStrategyProfile();
         cleanupPending();
 
-        int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0;
+        int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0, nAdvFusion = 0;
         int nFactory = 0, nFactoryTotal = 0, nAdvFactory = 0, nGant = 0;
         int nAirFactory = 0, nAdvAirFactory = 0, nConverter = 0, nJammer = 0;
         int nConstructors = 0, nCombat = 0, nDefense = 0, nAA = 0, nRadar = 0, nNano = 0, nShield = 0;
@@ -6597,6 +6833,7 @@ public:
             if (u.def == energyDef || u.def == solarDef || u.def == windDef) nEnergy++;
             if (u.def == advEnergyDef) nAdvEnergy++;
             if (u.def == fusionDef) nFusion++;
+            if (u.def == advancedFusionDef) nAdvFusion++;
             if (u.isFactory) nFactoryTotal++;
             if (u.def == factoryDef) nFactory++;
             if (u.def == advFactoryDef) nAdvFactory++;
@@ -6667,14 +6904,14 @@ public:
 
         if (frame - lastChatFrame > 2700) {
             lastChatFrame = frame;
-            char buf[1024];
+            char buf[1280];
             int pendE = pendingCount(1), pendF = pendingCount(2);
             float mCur = cb->Economy_getCurrent ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
             float eCur = cb->Economy_getCurrent ? cb->Economy_getCurrent(aiId, energyId) : 0.0f;
             float eInc = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, energyId) : 0.0f;
             float eUse = cb->Economy_getUsage ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
-            std::snprintf(buf, sizeof(buf), "team=%d mex=%d mex2=%d energy=%d advEnergy=%d fusion=%d conv=%d factory=%d advFactory=%d gantry=%d airFactory=%d advAir=%d naval=%d ctor=%d def=%d radar=%d jam=%d aa=%d nano=%d anti=%d nuke=%d lrpc=%d shield=%d rez=%d army=%d raid=%d enemyAir=%d m=%.0f mInc=%.1f e=%.0f/%.0f+%.0f scout=%zu/%zu diff=%d aggr=%d mode=%s",
-                          team, nMex, nAdvMex, nEnergy, nAdvEnergy, nFusion, nConverter,
+            std::snprintf(buf, sizeof(buf), "team=%d mex=%d mex2=%d energy=%d advEnergy=%d fusion=%d advFusion=%d conv=%d factory=%d advFactory=%d gantry=%d airFactory=%d advAir=%d naval=%d ctor=%d def=%d radar=%d jam=%d aa=%d nano=%d anti=%d nuke=%d lrpc=%d shield=%d rez=%d army=%d raid=%d enemyAir=%d m=%.0f mInc=%.1f e=%.0f/%.0f+%.0f scout=%zu/%zu diff=%d aggr=%d mode=%s",
+                          team, nMex, nAdvMex, nEnergy, nAdvEnergy, nFusion, nAdvFusion, nConverter,
                           nFactoryTotal, nAdvFactory, nGant,
                           nAirFactory, nAdvAirFactory, nNavalFactory, nConstructors,
                           nDefense, nRadar, nJammer, nAA, nNano, nAntinuke, nNuke, nLRPC, nShield, nResurrect,
@@ -6687,15 +6924,15 @@ public:
             int pendGantS = pendingCount(8), pendLrpcS = pendingCount(19),
                 pendNukeS = pendingCount(18), pendAntiS = pendingCount(17),
                 pendShieldS = pendingCount(21), pendFusionS = pendingCount(13),
-                pendMex2S = pendingCount(12);
+                pendAdvFusionS = pendingCount(22), pendMex2S = pendingCount(12);
             if (pendE > 0 || pendF > 0 || pendGantS > 0 || pendLrpcS > 0 ||
                 pendNukeS > 0 || pendAntiS > 0 || pendShieldS > 0 || pendFusionS > 0 ||
-                pendMex2S > 0) {
-                char pbuf[320];
+                pendAdvFusionS > 0 || pendMex2S > 0) {
+                char pbuf[360];
                 std::snprintf(pbuf, sizeof(pbuf),
-                              "team=%d pending energy=%d factory=%d gantry=%d lrpc=%d nuke=%d antinuke=%d shield=%d fusion=%d mex2=%d",
+                              "team=%d pending energy=%d factory=%d gantry=%d lrpc=%d nuke=%d antinuke=%d shield=%d fusion=%d advFusion=%d mex2=%d",
                               team, pendE, pendF, pendGantS, pendLrpcS, pendNukeS,
-                              pendAntiS, pendShieldS, pendFusionS, pendMex2S);
+                              pendAntiS, pendShieldS, pendFusionS, pendAdvFusionS, pendMex2S);
                 log(pbuf);
             }
             log(buf);
