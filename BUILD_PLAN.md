@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.4.0
+Version: 0.5.0
 Project: `korgai/`
-Package: `dist/korgai-v0.4.0.zip`
+Package: `dist/korgai-v0.5.0.zip`
 
 ## Current build (already in the zip)
 
@@ -21,21 +21,22 @@ Package: `dist/korgai-v0.4.0.zip`
 - [x] Cortex Moho upgrade at canonical extractor base position (fix midPos shift vs mex denier)
 - [x] Allied/enemy extractor-aware metal-spot claiming (3v3 no duplicate mex races)
 - [x] Failed-site blocking-feature reclaim cooldown + skip upgrade sites
-- [x] Bot/vehicle factory branch (per-AI stable hash + `factorytype` lobby option)
-- [x] Larger factory queues (T2/T3 up to 5) for continuous large-factory output
-- [x] Nano tower clusters (4 near high-value buildings, extra 4 near nuke silo; assist construction)
+- [x] Bot/vehicle factory branch (`factorytype` lobby option; auto defaults to bot labs, vehicles can be forced)
+- [x] Larger factory queues (4 land/naval, 6 air) and scripted opening/T2/air order rhythms
+- [x] Nano tower clusters (12 in opening, scaling toward 24; assist construction/T2 lab)
 - [x] Manufacturing building exit apron / minimum distance rule (turrets cannot block factory exits)
 - [x] Tightly packed energy buildings (solar/wind blocks), while keeping factories clear
 - [x] Wind speed map check: avg > 7 -> packed wind generators, else solar
 - [x] Naval water check: deep water + large open-water area (reject tiny ponds)
-- [x] Faster eco scaling: early mex priority, more energy/adv solar/fusion, converters up to 10,
-      earlier/more nano towers; minesweeper armmlv/cormlv excluded from constructor accounting
+- [x] Faster eco scaling: 71-step logged opening plan (bot lab, 8 basic + 11 advanced solars,
+      9 converters, 12 nanos, 9 light towers, radar, 20 extractors); T2 ordered at 6:30 and
+      finished near 8:30; converters tied to energy surplus; minesweeper armmlv/cormlv excluded
 - [x] Group attack waves for reinforcements and air groups (stage at rally, push in batches of 3-6;
       air-heavy waves wait for 4)
 - [x] Allied human base avoidance via Team_hasAIController
-- [x] v0.1.17 power-first opening: early farm of 6 solar / 4 wind before extra factories/expansion;
-      power deficit always builds cheap generators first; converters scale up to 14 in runs and
-      are prioritized before optional radar/defence when surplus power exists
+- [x] v0.5.0 mirrored opening: lab -> extractor/solar interleave -> light tower -> converter ->
+      two towers -> solar -> tower -> solar -> advanced solar -> radar -> interleaved tower/
+      extractor/advanced-solar/nano/converter steps through T2; power deficits still jump queue
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -71,15 +72,15 @@ Package: `dist/korgai-v0.4.0.zip`
 
 ### Phase 3 — Air branch
 - [x] Detect T1/T2 air plants from air combat units in their build options
-- [x] Build T1 air plant at 16+ metal/s (10+ when enemy air is visible, prioritized before
-      optional T2 tech) and T2 advanced air plant at 40+ metal/s
+- [x] Build the first T1 air plant after T2 completes, a second at strong income, and the
+      advanced air plant after a completed fusion reactor and high income
 - [x] Produce fighters/AA, gunships/raiders, bombers and air scouts by role mix
 - [x] Detect enemy air and shift production to fighters/dedicated AA
 - [x] Air units share the army squad/attack gate (grouped strike, no lone trickle)
 
 ### Phase 4 — T3 / heavier tech
 - [x] Detect T3 gantry by faction names (`armshltx` / `corgant` / Legion `leggant`) and cost tier
-- [x] Build gantry after T2 once metal income >= 40/s
+- [x] Build gantry after T2 once fusion and a large nano base exist at strong income
 - [x] Produce role-mixed T3 units from gantry build options
 - [x] T2 constructors upgrade finished T1 extractors to real Moho (`armmoho`/`cormoho`/`legmoho`);
       armed T1.5 Exploiters (`armamex`/`corexp`) are excluded via extraction-rate check
@@ -89,14 +90,14 @@ Package: `dist/korgai-v0.4.0.zip`
       features; metal stalled/low -> metal features; value bonus capped)
 - [x] Resurrection bots where available (`armrectr`/`cornecro`/`legrezbot` produced once and used on
       wreckage near base via `COMMAND_UNIT_RESURRECT_AREA`)
-- [x] Track low-energy state and prioritise energy reclaim; converters built with durable energy
-      surplus and scale up to 6 (advanced converter after 2)
+- [x] Track low-energy state and prioritise energy reclaim; converters built from durable energy
+      surplus (up to 9 basic before T2, advanced converter after T2 power switch)
 - [x] Keep expanding extractors across the map: soft threat scoring + 20k range + alternating
       expansion/support; outer extractors get turret cover and army response
 - [x] Replace destroyed extractors automatically via continuous unclaimed-spot expansion
 - [x] T2 extractor upgrades from T2 constructors with failed-site backoff/retry elsewhere
-- [x] Build power scaling: constructors scale with income/factories (T1 2-5, T2 1-6), per-factory
-      queue dedup, nano support tower + commander base-builder/drones re-pointed to factories
+- [x] Build power scaling: constructor-heavy opening rhythm (up to 64 builders; T1/T2/air targets
+      32/14/30), deeper queues, nano support + commander base-builder/drones re-pointed to factories
 
 ### Phase 6 — Smarter combat
 - [x] Combat unit roles from stats/table: raider / assault / skirmish / riot / artillery / heavy / AA
@@ -121,7 +122,7 @@ Package: `dist/korgai-v0.4.0.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.4.0.zip
+   dist/korgai-v0.5.0.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -348,4 +349,11 @@ Package: `dist/korgai-v0.4.0.zip`
   utilities (`korgai_market.h`); counter-mix role weighting from observed enemy composition;
   home guard reserve released under base threat; coverage-driven ground defense placement;
   sliced builder work loop; 54th home-guard and 55th defense-coverage scenarios (55 total).
+- v0.5.0: fresh 1v1 build-sequence replication: auto now defaults to bot labs; logged 71-step
+  opening plan (lab, 8 solar, 11 advanced solar, 9 converters, 12 nano, 9 light towers, radar,
+  20 extractors); T2 ordered at 6:30 and finished near 8:30 (enemy-tech emergency stays 3:00);
+  T1/T2/air scripted role rhythms, queues 4/6, T1 labs keep mixing constructors/combat after T2,
+  builder targets up to 64 and slicing 24/tick; converter steps capped by energy surplus, nano
+  scaling up to 24, fusion/air plant gates aligned to the log; reclaim obsolete power/converters
+  still works during the opening; 56th opening-sequence scenario (56 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

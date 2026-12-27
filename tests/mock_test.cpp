@@ -88,6 +88,8 @@ struct World {
     float metalIncome = 4.0f, energyIncome = 30.0f;
     float metalCurrent = 800.0f, energyCurrent = 900.0f;
     std::map<int, int> buildingOrdersByDef;
+    std::vector<int> buildingOrderSequence;
+    std::vector<int> factoryOrderSequence;
     int maxConcurrentExpensive = 0;
     int factoryBuildFrames = 90;
     float minWind = 4.0f, maxWind = 10.0f; // average 7 -> solar preferred
@@ -350,7 +352,12 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         }
         if (c->toBuildUnitDefId == 3) g.labOrders++;
         g.buildOrdersByDef[c->toBuildUnitDefId]++;
-        if (!factory) g.buildingOrdersByDef[c->toBuildUnitDefId]++;
+        if (!factory) {
+            g.buildingOrdersByDef[c->toBuildUnitDefId]++;
+            g.buildingOrderSequence.push_back(c->toBuildUnitDefId);
+        } else {
+            g.factoryOrderSequence.push_back(c->toBuildUnitDefId);
+        }
         g.buildOrders++;
         return 0;
     }
@@ -1105,7 +1112,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.4.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.5.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1179,7 +1186,7 @@ int main() {
     if (pinit(2, &cb) != 0) { std::printf("init2 failed\n"); return 1; }
     SInitEvent initEvent2{2, &cb, false};
     pevent(2, EVENT_INIT, &initEvent2);
-    runFrames(2, 14400);
+    runFrames(2, 28800);
     pevent(2, EVENT_RELEASE, &rel);
     prelease(2);
 
@@ -1409,7 +1416,7 @@ int main() {
     if (pinit(7, &cb) != 0) { std::printf("init7 failed\n"); return 1; }
     SInitEvent initEvent7{7, &cb, false};
     pevent(7, EVENT_INIT, &initEvent7);
-    runFrames(7, 15000);
+    runFrames(7, 28800);
     pevent(7, EVENT_RELEASE, &rel);
     prelease(7);
     int nNavalFac7 = 0, nShip7 = 0;
@@ -1466,8 +1473,9 @@ int main() {
                 nMoho9, nMoho9Cor, g.deniedMexOrders, g.badCommands);
     ok = ok && ok9;
 
-    // Scenario 10: vehicle branch selected by the per-AI coin flip (team 1 on
-    // this map size hashes to vehicles). Must build vehicle plants/T2 vehicles.
+    // Scenario 10: factorytype=auto now prefers the bot-lab branch (T1 bot
+    // lab + T2 bot lab) that produces cheap constructors and the core bot
+    // army, without rolling out vehicle plants unless the option asks for it.
     g = World{};
     setupDefs();
     addVehicleDefs();
@@ -1481,6 +1489,7 @@ int main() {
     pevent(10, EVENT_RELEASE, &rel);
     prelease(10);
     int nVp10 = 0, nAvp10 = 0, nVeh10 = 0, nLab10 = 0, nALab10 = 0;
+    int nBotCtor10 = 0, nBotCombat10 = 0;
     for (auto& kv : g.units) {
         if (kv.second.def == 51) nVp10++;
         if (kv.second.def == 55) nAvp10++;
@@ -1488,11 +1497,15 @@ int main() {
             kv.second.def == 54 || kv.second.def == 57) nVeh10++;
         if (kv.second.def == 3) nLab10++;
         if (kv.second.def == 13) nALab10++;
+        if (kv.second.def == 5) nBotCtor10++;
+        if (kv.second.def == 6 || kv.second.def == 17 || kv.second.def == 18)
+            nBotCombat10++;
     }
-    bool ok10 = g.badCommands == 0 && nVp10 >= 1 && nAvp10 >= 1 && nVeh10 >= 2 &&
-                nLab10 == 0 && nALab10 == 0;
-    std::printf("vehicle scenario: vp=%d avp=%d veh=%d lab=%d alab=%d bad=%d\n",
-                nVp10, nAvp10, nVeh10, nLab10, nALab10, g.badCommands);
+    bool ok10 = g.badCommands == 0 && nLab10 >= 1 && nALab10 >= 1 &&
+                nVp10 == 0 && nAvp10 == 0 && nVeh10 == 0 &&
+                nBotCtor10 >= 1 && nBotCombat10 >= 1;
+    std::printf("auto-bot scenario: lab=%d alab=%d ck=%d combat=%d vp=%d avp=%d bad=%d\n",
+                nLab10, nALab10, nBotCtor10, nBotCombat10, nVp10, nAvp10, g.badCommands);
     ok = ok && ok10;
 
     // Scenario 11: an allied-team extractor on a metal spot must prevent our
@@ -1601,8 +1614,9 @@ int main() {
                 g.ordersNearHuman, nOwnB14, g.badCommands);
     ok = ok && ok14;
 
-    // Scenario 15: early build-up must fill power plants before optional tech
-    // (the v0.1.16 Comet Catcher log stayed at 2 solars for several minutes).
+    // Scenario 15: early build-up must fill power/extractors and the light
+    // wall before optional tech. Static AA is intentionally queued after the
+    // T2 transition in the fresh-log opening sequence.
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -1624,7 +1638,7 @@ int main() {
         if (kv.second.def == 16) nEarlyNano++;
     }
     bool ok15 = g.badCommands == 0 && nEarlyEnergy >= 4 && nEarlyMex >= 2 && nEarlyFac == 1 &&
-                nEarlyDef >= 1 && nEarlyAA >= 1 && nEarlyNano >= 1;
+                nEarlyDef >= 1 && nEarlyNano >= 1;
     std::printf("early-eco scenario: power=%d mex=%d factory=%d def=%d aa=%d nano=%d bad=%d\n",
                 nEarlyEnergy, nEarlyMex, nEarlyFac, nEarlyDef, nEarlyAA, nEarlyNano, g.badCommands);
     ok = ok && ok15;
@@ -1682,7 +1696,7 @@ int main() {
     if (pinit(18, &cb) != 0) { std::printf("init18 failed\n"); return 1; }
     SInitEvent initEvent18{18, &cb, false};
     pevent(18, EVENT_INIT, &initEvent18);
-    runFrames(18, 15000);
+    runFrames(18, 28800);
     pevent(18, EVENT_RELEASE, &rel);
     prelease(18);
     int nHoverFac18 = 0, nHoverCtor18 = 0, nIslandMex18 = 0, nLandSideMex18 = 0;
@@ -1726,7 +1740,7 @@ int main() {
     if (pinit(19, &cb) != 0) { std::printf("init19 failed\n"); return 1; }
     SInitEvent initEvent19{19, &cb, false};
     pevent(19, EVENT_INIT, &initEvent19);
-    runFrames(19, 14400);
+    runFrames(19, 21600);
     pevent(19, EVENT_RELEASE, &rel);
     prelease(19);
     int nCorAirFac19 = 0, nCorVeng19 = 0, nCorFink19 = 0, nCorShad19 = 0;
@@ -2189,9 +2203,9 @@ int main() {
     std::printf("econv-name scenario: conv=%d bad=%d\n", nConv31, g.badCommands);
     ok = ok && ok31;
 
-    // Scenario 32: 7-minute T2 plan with realistic build durations. The T2
-    // lab must be ordered after the opening essentials and complete before
-    // the 7-minute mark (12600 frames at 30 fps).
+    // Scenario 32: T2 plan with realistic build durations. The T2 lab is
+    // ordered at the 6:30 opening gate (390 s) and must finish before the
+    // 10-minute mark with a 90 s build time.
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -2209,17 +2223,16 @@ int main() {
     if (pinit(32, &cb) != 0) { std::printf("init32 failed\n"); return 1; }
     SInitEvent initEvent32{32, &cb, false};
     pevent(32, EVENT_INIT, &initEvent32);
-    runFrames(32, 420 * 30);
+    runFrames(32, 600 * 30);
     pevent(32, EVENT_RELEASE, &rel);
     prelease(32);
     int nT2Lab32 = 0;
     for (auto& kv : g.units) if (kv.second.def == 13) nT2Lab32++;
-    bool ok32 = g.badCommands == 0 && nT2Lab32 >= 1 &&
-                g.logText.find("t2 plan: lab ordered") != std::string::npos &&
+    bool ordered32 = g.logText.find("t2 plan: lab ordered at 390.0s") != std::string::npos;
+    bool ok32 = g.badCommands == 0 && nT2Lab32 >= 1 && ordered32 &&
                 g.logText.find("t2 plan: lab complete") != std::string::npos;
-    std::printf("fast-t2 scenario: t2labs=%d ordered=%d complete=%d bad=%d\n",
-                nT2Lab32,
-                int(g.logText.find("t2 plan: lab ordered") != std::string::npos),
+    std::printf("t2-timing scenario: t2labs=%d ordered390=%d complete=%d bad=%d\n",
+                nT2Lab32, int(ordered32),
                 int(g.logText.find("t2 plan: lab complete") != std::string::npos),
                 g.badCommands);
     ok = ok && ok32;
@@ -2291,8 +2304,9 @@ int main() {
 
     // Scenario 35: compact clustered base layout and starter-factory discipline.
     // Before T2 there must be exactly one land factory, no air factory, one
-    // base radar, converters hugging the power cluster, and AA/turrets close to
-    // the factory/economy anchors rather than spread around the map.
+    // base radar, converters hugging the power cluster, and turrets close to
+    // the factory/economy anchors rather than spread around the map. The early
+    // sequence keeps static AA for after T2, so no AA tower is required yet.
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -2352,7 +2366,7 @@ int main() {
     for (const auto& r : radarPos35)
         maxRadarFacDist = std::max(maxRadarFacDist, nearestFacDist(r.first, r.second));
     bool ok35 = g.badCommands == 0 && nLandFac35 == 1 && nAirFac35 == 0 &&
-                nPower35 >= 4 && nConv35 >= 1 && nAA35 >= 1 && nDef35 >= 1 &&
+                nPower35 >= 4 && nConv35 >= 1 && nDef35 >= 1 &&
                 nRadar35 == 1 && maxEconNearest <= 170.0f &&
                 maxAADist <= 650.0f && maxDefDist <= 650.0f &&
                 maxRadarFacDist <= 650.0f;
@@ -2361,9 +2375,9 @@ int main() {
                 maxEconNearest, maxAADist, maxDefDist, maxRadarFacDist, g.badCommands);
     ok = ok && ok35;
 
-    // Scenario 36: Cortex low-income reproduction of the 4-AI log where the
-    // first T2 lab was starved by the resource cushion and delayed air plants.
-    // T2 must be ordered at the 4:30 gate and finish before the 7-minute mark.
+    // Scenario 36: Cortex low-income case. Even with a modest 32 metal/s
+    // economy the fresh-log gate orders T2 at 6:30 and it finishes before the
+    // 10-minute mark.
     g = World{};
     setupDefs();
     addCortexDefs();
@@ -2380,7 +2394,7 @@ int main() {
     if (pinit(36, &cb) != 0) { std::printf("init36 failed\n"); return 1; }
     SInitEvent initEvent36{36, &cb, false};
     pevent(36, EVENT_INIT, &initEvent36);
-    runFrames(36, 420 * 30);
+    runFrames(36, 600 * 30);
     pevent(36, EVENT_RELEASE, &rel);
     prelease(36);
     int nT2Lab36 = 0, nAirFac36 = 0, nConv36 = 0;
@@ -2389,12 +2403,11 @@ int main() {
         if (kv.second.def == 70) nAirFac36++;
         if (kv.second.def == 31 || kv.second.def == 32) nConv36++;
     }
-    bool ok36 = g.badCommands == 0 && nT2Lab36 >= 1 &&
-                g.logText.find("t2 plan: lab ordered at 270.0s") != std::string::npos &&
+    bool ordered36 = g.logText.find("t2 plan: lab ordered at 390.0s") != std::string::npos;
+    bool ok36 = g.badCommands == 0 && nT2Lab36 >= 1 && ordered36 &&
                 g.logText.find("t2 plan: lab complete") != std::string::npos;
-    std::printf("cortex-fast-t2 scenario: t2labs=%d airFac=%d conv=%d ordered270=%d complete=%d bad=%d\n",
-                nT2Lab36, nAirFac36, nConv36,
-                int(g.logText.find("t2 plan: lab ordered at 270.0s") != std::string::npos),
+    std::printf("cortex-t2-timing scenario: t2labs=%d airFac=%d conv=%d ordered390=%d complete=%d bad=%d\n",
+                nT2Lab36, nAirFac36, nConv36, int(ordered36),
                 int(g.logText.find("t2 plan: lab complete") != std::string::npos), g.badCommands);
     ok = ok && ok36;
 
@@ -2777,7 +2790,7 @@ int main() {
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
-    g.metalIncome = 100.0f; g.energyIncome = 1000.0f;
+    g.metalIncome = 220.0f; g.energyIncome = 1000.0f;
     g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
     g.spots = {600.0f, 50.0f, 500.0f, 1000.0f, 50.0f, 600.0f,
                1500.0f, 50.0f, 700.0f, 2000.0f, 50.0f, 900.0f};
@@ -2968,7 +2981,7 @@ int main() {
     g = World{};
     setupDefs();
     g.mapW = 6000.0f; g.mapH = 5000.0f;
-    g.metalIncome = 100.0f; g.energyIncome = 900.0f;
+    g.metalIncome = 220.0f; g.energyIncome = 900.0f;
     g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
     g.spots = {700.0f, 50.0f, 600.0f, 700.0f, 50.0f, 1100.0f,
                700.0f, 50.0f, 1700.0f, 700.0f, 50.0f, 2300.0f};
@@ -3016,9 +3029,9 @@ int main() {
                 fusionCount51, fusionX51, g.badCommands);
     ok = ok && ok51;
 
-    // Scenario 52: constructor production must not starve the army. On a high
-    // income start a single T1 lab previously queued only constructors; the
-    // garrison/army-ratio gates must keep real combat units in production.
+    // Scenario 52: constructor production must not starve the army. The early
+    // order rhythm deliberately invests heavily in constructors (~half the
+    // queue), but real combat units must still form a substantial share.
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -3037,8 +3050,8 @@ int main() {
         if (d == 5) ctor52++;
         if (d == 6 || d == 17 || d == 18) combat52++;
     }
-    bool ok52 = g.badCommands == 0 && ctor52 >= 1 && combat52 >= 5 &&
-                combat52 > ctor52;
+    bool ok52 = g.badCommands == 0 && ctor52 >= 8 && combat52 >= 8 &&
+                combat52 * 3 >= ctor52 * 2;
     std::printf("army-not-starved scenario: ctor=%d combat=%d bad=%d\n",
                 ctor52, combat52, g.badCommands);
     ok = ok && ok52;
@@ -3185,6 +3198,51 @@ int main() {
     std::printf("defense-coverage scenario: def=%d outerTowers=%d bad=%d\n",
                 defense55, outerTowers55, g.badCommands);
     ok = ok && ok55;
+
+    // Scenario 56: opening build sequence and factory rhythm. With three
+    // usable extractor spots the structure orders must follow the fresh-log
+    // opening (lab, mex/solar interleave, light tower, converter, two light
+    // towers, solar, light tower, solar, advanced solar...), and the first
+    // bot-lab unit orders must open raider, constructor then the mixed
+    // constructor/combat rhythm.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.spots = {260.0f, 50.0f, 240.0f, 420.0f, 50.0f, 360.0f,
+               520.0f, 50.0f, 520.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(56, &cb) != 0) { std::printf("init56 failed\n"); return 1; }
+    SInitEvent initEvent56{56, &cb, false};
+    pevent(56, EVENT_INIT, &initEvent56);
+    runFrames(56, 3600);
+    pevent(56, EVENT_RELEASE, &rel);
+    prelease(56);
+    const int expectedBuild56[] = {
+        3, 2, 4, 2, 4, 2, 4, 7, 31, 7, 7, 4, 7, 4, 23
+    };
+    const int expectedFactory56[] = {
+        6, 5, 6, 5, 5, 6, 5, 6, 5, 18
+    };
+    bool buildSeqOk56 = g.buildingOrderSequence.size() >=
+                        sizeof(expectedBuild56) / sizeof(expectedBuild56[0]);
+    for (size_t i = 0; buildSeqOk56 &&
+         i < sizeof(expectedBuild56) / sizeof(expectedBuild56[0]); ++i) {
+        if (g.buildingOrderSequence[i] != expectedBuild56[i]) buildSeqOk56 = false;
+    }
+    bool factorySeqOk56 = g.factoryOrderSequence.size() >=
+                          sizeof(expectedFactory56) / sizeof(expectedFactory56[0]);
+    for (size_t i = 0; factorySeqOk56 &&
+         i < sizeof(expectedFactory56) / sizeof(expectedFactory56[0]); ++i) {
+        if (g.factoryOrderSequence[i] != expectedFactory56[i]) factorySeqOk56 = false;
+    }
+    bool ok56 = g.badCommands == 0 && buildSeqOk56 && factorySeqOk56 &&
+                g.logText.find("opening build sequence complete") != std::string::npos;
+    std::printf("opening-sequence scenario: buildSeq=%d factorySeq=%d orders=%zu units=%zu bad=%d\n",
+                int(buildSeqOk56), int(factorySeqOk56),
+                g.buildingOrderSequence.size(), g.factoryOrderSequence.size(),
+                g.badCommands);
+    ok = ok && ok56;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

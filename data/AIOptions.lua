@@ -8,13 +8,13 @@ local options = {
 	{
 		key   = 'factorytype',
 		name  = 'Land Factory Type',
-		desc  = 'Which land factory branch KorgAI builds (bots or vehicles). Auto/random mixes both across AIs.',
+		desc  = 'Which land factory branch KorgAI builds. Auto defaults to bot labs (cheap constructors and core bots); vehicles can still be forced.',
 		type  = 'list',
 		def   = 'auto',
 		items = {
-			{ key = 'auto',     name = 'Auto / Random', desc = 'Pick bots or vehicles based on a stable per-AI map hash.' },
-			{ key = 'bots',     name = 'Bots',          desc = 'Always build bot labs (T1 and T2).' },
-			{ key = 'vehicles', name = 'Vehicles',      desc = 'Always build vehicle plants (T1 and T2).' },
+			{ key = 'auto',     name = 'Auto (Bot Labs)', desc = 'Use the bot-lab branch (T1 and T2) by default.' },
+			{ key = 'bots',     name = 'Bots',            desc = 'Always build bot labs (T1 and T2).' },
+			{ key = 'vehicles', name = 'Vehicles',        desc = 'Always build vehicle plants (T1 and T2).' },
 		},
 	},
 	{

@@ -3,7 +3,8 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.4.0**  
+Version: **0.5.0**
+
 Short name: **KorgAI**
 
 ## What it does
@@ -18,32 +19,42 @@ Short name: **KorgAI**
   - a T1 factory, its constructor and its cheapest combat units
   - a cheap static defence turret with real weapon range
   - a radar building
-- Economy scales from derived targets:
-  - metal extractors expand from map metal spots nearest the base
+- Economy scales from derived targets and a logged opening sequence:
+  - **Opening build sequence:** follows the fresh 1v1 build order — bot lab first, then an
+    extractor/solar interleave, light laser tower, first converter, two more towers, solar, tower,
+    solar, advanced solar, radar, and a steady interleave of extra towers (9 total before T2),
+    extractors (20), converters, advanced solars and nano towers (12) up to the T2 transition.
+    The sequence is logged as `build order #...` and `opening build sequence complete`.
+  - metal extractors expand from map metal spots nearest the base; the opening reaches 20 and the
+    post-opening target scales with income, builders and elapsed time
   - energy target scales with metal income, factory count and current danger
   - a second T1 factory is added once metal income supports it
-  - constructors are queued before combat units (up to 2 + factories)
-  - static defence and radar are derived from expansion and threat
-  - T2 land lab is built when metal income reaches 18/s; the full T2 construction bot
-    (`armack`/`corack`, not the limited combat engineer) is queued first, with T2 constructor count
-    scaling from 1 up to 6 with metal income; mixed-cost T2 combat units follow
-  - build-power support towers (e.g. `armnanotc`) are built at 14/s and clustered in groups of up
-    to four near high-value buildings (nuke silo, gantry, T2 factory, LRPC, fusion); towers guard
-    nearby unfinished construction first, then the nearest factory. Extra towers are added near a
-    nuclear silo (up to 8 total) so several towers speed silo construction together; BAR's
-    commander base-builder turret (`armrespawn`/`correspawn`) and assist drones are released from
-    guarding the commander and re-pointed at the nearest factory once T1 exists
-  - advanced solar (`armadvsol`/`coradvsol`) replaces extra basic solars once metal income reaches
-    16/s; fusion reactors (`armfus`/`corfus`) are added from 40/s once T2 exists
+  - constructors are mixed into the factory rhythm from the first minutes (roughly half the early
+    queue) instead of waiting for a separate constructor-only phase
+  - static defence and radar are derived from expansion and threat; early wall is light towers,
+    with static AA deferred until after T2 unless enemy aircraft are already visible
+  - **T2 timing:** the first T2 land lab is ordered around 6:30 once the opening has several
+    nano towers, converters, advanced solars and light towers, and finishes near 8:30. The full T2
+    construction bot (`armack`/`corack`, not the limited combat engineer) is mixed into T2
+    production, with mixed-cost T2 combat units; seeing enemy heavy tech pulls the lab forward to
+    the 3:00 emergency gate
+  - build-power support towers (`armnanotc`/`cornanotc`) start in the opening (12 basic towers by
+    T2) and then scale with income/production up to 24+; towers guard nearby unfinished
+    construction first, then the nearest factory and form assist clusters. Extra towers are added
+    near a nuclear silo so several towers speed silo construction together; BAR's commander
+    base-builder turret (`armrespawn`/`correspawn`) and assist drones are released from guarding
+    the commander and re-pointed at the nearest factory once T1 exists
+  - advanced solar (`armadvsol`/`coradvsol`) is part of the opening sequence and continues scaling
+    before fusion; fusion reactors (`armfus`/`corfus`) start after T2 when income supports the
+    investment (roughly 160+ raw metal/s), and advanced fusion takes over late power growth
   - T2 constructors upgrade finished T1 extractors to advanced extractors (`armmoho`/`cormoho`) by
     building the T2 extractor over them at the extractor's canonical base position (correcting
     Recoil's model-midpoint `Unit_getPos` shift for off-centre Cortex models so BAR's mex-denier
     gadget accepts the order); the armed T1.5 "Exploiter" (`armamex`/`corexp`) is explicitly
-    excluded because it extracts at the T1 rate; factory count scales at 12/30/55 metal/s
-  - **Bot vs vehicle branch:** each AI picks bot labs or vehicle plants (T1 and matching T2 branch)
-    using a stable per-AI hash, so mixed games contain both; lobby option `factorytype`
-    (auto/bots/vehicles) can force either branch
-  - T3 gantry (`armshltx` / `corgant`) is built after T2 when metal income reaches 40/s
+    excluded because it extracts at the T1 rate
+  - **Bot vs vehicle branch:** auto/default (and `bots`) builds the bot-lab branch (T1 bot lab +
+    T2 bot lab); `factorytype=vehicles` forces vehicle plants instead
+  - T3 gantry (`armshltx` / `corgant`) is built after T2, fusion and a large nano base exist
   - **T2 strategic buildings:** multiple fusion reactors (`armfus`/`corfus`), anti-nuke
     (`armamd`/`corfmd`), nuclear silo (`armsilo`/`corsilo`, with stockpile orders and attack-area
     launch orders) and long-range plasma artillery (`armbrtha`/`corbuzz`) are built by T2
@@ -55,7 +66,8 @@ Short name: **KorgAI**
     shipyard plus ships; naval constructor count is capped
   - **Difficulty:** fixed to **Superior** (no difficulty selector; stale option values ignored).
     **Lobby options:** `AIOptions.lua` exposes `aggression` (defensive/normal/aggressive) and
-    `factorytype` (auto/bots/vehicles), read through `SkirmishAI_OptionValues_getValueByKey()`
+    `factorytype` (auto/bots/vehicles; auto defaults to bot labs), read through
+    `SkirmishAI_OptionValues_getValueByKey()`
   - **Spacing:** manufacturing buildings reserve a clear exit apron (about 190–240 elmos around
     T1/T2/T3/air/naval factories and gantries); turrets and other structures can no longer block
     factory exits. Energy buildings (solar panels/wind turbines) do the opposite: they are packed
@@ -67,22 +79,24 @@ Short name: **KorgAI**
     shipyards in tiny ponds/puddles.
   - **Human ally bases:** teams without an AI controller are detected via `Team_hasAIController`;
     KorgAI keeps its buildings and extractors out of an allied human player's base area.
-  - **Multidirectional eco scaling:** the opening fills an early power farm (6 solar / 4 wind
-    generators) before extra factories or long expansion walks; true power deficits always build
-    cheap generators first. Energy targets and advanced solar/fusion scale earlier, metal
-    converters scale up to 14 with surplus energy (built before optional defence/radar), and
-    build-power nano towers start earlier and cluster near production/strategic buildings. The
-    minesweeper pseudo-builder (`armmlv`/`cormlv`) no longer inflates constructor counts.
+  - **Mirrored economy build-up:** the opening follows the fresh-log sequence through 8 basic
+    generators, 11 advanced solars, 9 basic converters, 12 nano towers, 9 light towers, 1 radar,
+    20 extractors and the T2 lab. Converter steps are limited by actual energy surplus so low
+    power maps do not overbuild them, and the builder market takes over after the opening.
+    True power deficits still jump the queue with cheap generators; the minesweeper pseudo-builder
+    (`armmlv`/`cormlv`) never inflates constructor counts.
 - **Unit roles and counter-composition** (compact internal role table): raider / assault /
   skirmish / riot / artillery / heavy / anti-air. Factories mix roles from their own build-options
   list as income grows instead of spamming one unit; extra raiders/assaults are mixed in vs enemy
   artillery or heavies.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
-  AA units are produced and static AA (separate `aaDef`) is placed only when enemy aircraft are seen
-  (or a late precautionary one at high income). KorgAI also detects the T1/T2 air plants from their
-  build options, builds the T1 air plant at 20/s income and T2 air plant at 40/s, and produces mixed
-  air units: fighters/AA when enemy aircraft exist, gunships/raiders and bombers otherwise. Air units
-  join the same squad/attack gate so they strike with the army instead of trickling individually.
+  AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
+  appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
+  build options: the first air plant starts once T2 is complete (about 9 min in a normal build),
+  a second plant follows at strong income, and the advanced air plant waits for a completed fusion
+  reactor. Air production opens with a bomber and a run of air constructors (which feed the ground
+  economy), then mixes fighters/AA, raiders and bombers; air units join the same squad/attack gate
+  so they strike with the army instead of trickling individually.
 - **Spatial threat memory:** a decaying 400-elmo threat grid records visible enemy power. Turrets and
   AA are placed toward the strongest remembered threat direction in successive approach lines; far
   expansion spots under heavy threat are skipped, outer extractors get local turret cover, the army
@@ -231,13 +245,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.4.0/` — built AI files
-- `dist/korgai-v0.4.0.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.5.0/` — built AI files
+- `dist/korgai-v0.5.0.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.4.0.zip` somewhere.
+2. Extract `dist/korgai-v0.5.0.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -245,7 +259,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.4.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.5.0\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -270,22 +284,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.4.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.5.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.47\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.5.0\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.4.0` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.5.0` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.4.0\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.5.0\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.4.0**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.5.0**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.4.0-0.4.0>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.5.0-0.5.0>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -312,20 +326,26 @@ Every second (`TICK_FRAMES = 30`):
 
 1. Collect friendly units, classify them from their unit defs, collect visible enemies.
 2. Retire completed/timed-out build tasks.
-3. For each idle mobile builder (constructors first, commander after):
-   - first extractor if none, then 2 energy buildings, then first factory; extra factories scale
-     with effective income; T2 lab at 18/s, air plant at 20/s, shipyard at 15/s on water;
-   - support rotation: fusion reactors, anti-nuke, nuke silo, LRPC, advanced solar, radar,
-     approach-line turrets, AA, Moho upgrades, converters, jammer, nano support, then energy;
-   - expand metal spots (soft threat penalty, heavy-threat spots skipped), then repair damaged
-     units/buildings, otherwise reclaim features with metal/energy-need weighting.
+3. For each idle mobile builder (constructors first, commander after), evaluating at most 24
+   builders per tick with a rotating cursor:
+   - walk the logged 71-step opening sequence (lab, extractor/solar interleave, light towers,
+     converter, radar, advanced solar, nano towers and 20 extractors; T2 lab has priority at the
+     6:30 gate once several nanos/converters/advanced solars/towers exist);
+   - while the T2 lab is pending, nearby builders and nano towers assist it;
+   - after the opening: expand metal spots (soft threat penalty, heavy-threat spots skipped),
+     scale power/converters/nanos with actual income and energy surplus, order support buildings
+     (fusion, anti-nuke, nuke silo, LRPC, radar, Moho upgrades, jammer, defense/AA), then repair
+     damaged units/buildings and reclaim features with metal/energy-need weighting.
    - Resurrection bots try wreckage first before falling back to usual builder/reclaim tasks.
-4. Each factory keeps a production queue: up to 2 units for T1/naval/air, up to 5 for T2/T3
-   land factories, with the best construction bot until its income-scaled target is met (T1 2-5,
-   T2 1-6), one resurrection bot if available, then a role-mixed combat unit blend (cheap raider/assault/skirmish/artillery/heavy rotations, switching toward AA when enemy
-   air is present). Command queues are inspected (`-defId` ids) so constructors are not duplicated
-   and limited combat-engineer builders are not mistaken for full constructors. Nano towers, the
-   base-builder pad and assist drones guard/assist the nearest reachable factory.
+4. Each factory keeps a rolling order queue: up to 4 units on land/naval factories and 6 on air
+   plants. T1 bot labs follow the opening rhythm (roughly half constructors, mixed raider/riot/
+   assault/skirmish combat), T2 bot labs mix constructors with artillery/assault/heavy/AA, and
+   air plants open with a bomber and air constructors before mixing fighters/raiders. Command
+   queues are inspected (`-defId` ids) so slots advance cleanly and limited combat-engineer
+   builders are not mistaken for full constructors. Nano towers, the base-builder pad and assist
+   drones guard/assist the nearest reachable factory. A small scripted home guard stays near the
+   base while the main army pushes, and factories pause constructors for combat if enemies reach
+   the base.
 5. Combat units form at the rally point, then attack as a squad with focus fire, threat-aware
    detours, retreat when outgunned or heavily damaged, and switch to home/outer-extractor defence
    if an enemy approaches. Reinforcements and air groups gather at the rally point and push in
@@ -924,6 +944,34 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.5.0 mirrored opening/build sequence from the fresh 1v1 loss log:
+  - Diagnosis from the log: auto factory choice built a vehicle plant while the opponent opened a
+    bot lab; KorgAI's constructor count stayed at 3-6 (opponent 19-25-31-80 across the game),
+    mex count stalled around 6-7 (opponent 20 -> 51 -> 76), and it built 0 advanced solars, 0
+    air plants and no advanced economy before losing its base/economy around minute 13.
+  - `factorytype=auto` now defaults to bot labs (auto/bots/vehicles still supported; vehicles can
+    be forced).
+  - Added a logged 71-step opening plan matching the opponent's build order: bot lab, extractor/
+    solar interleave, light tower, converter, two more towers, solar/tower/solar, advanced solar,
+    radar, then interleaved extractors, light towers (9), converters (9), advanced solars (11),
+    nano towers (12) and 20 extractors by the T2 transition. Unreachable/blocked steps skip after
+    30 s, converter steps respect actual energy surplus, and a 9-minute valve releases the market.
+  - T2 timing: normal first T2 lab ordered at the 6:30 gate (390 s) once 4 nanos, 3 converters,
+    2 advanced solars, 7 defenses and extractors exist, finishing near 8:30; enemy heavy tech
+    keeps the 3:00 emergency gate. T2 site receives builder/nano assistance while pending.
+  - Production rhythm: T1 bot labs follow a 39-slot role order (raider, constructor, riot, then
+    alternating constructors and combat), T2 bot labs mix constructor/artillery/AA/heavy/assault,
+    and air plants open bomber -> constructors -> fighters/raiders. Land/air queues hold 4/6
+    orders, T1 labs no longer stop making constructors/real units after T2, and constructor
+    targets/army ratio were raised to match the opponent's builder ramp (target up to 64 builders).
+  - Economy scaling: 12 basic nano towers before T2 and 24 late, 9 converters before T2 gated by
+    energy surplus, 8 basic + 11 advanced solars in the opening, later fusion/advanced-air gates,
+    early mex target raised to 64, builder slicing 12 -> 24 per tick; obsolete basic power/
+    converters can be reclaimed once replacements exist even during the opening.
+  - Tests: updated timings/durations for the 6:30 T2 gate, auto-bot default and early AA deferral;
+    added 56th opening-sequence scenario asserting the exact first 15 structure orders and first
+    10 factory orders. All 56 pass; warning-clean and ASan/UBSan clean.
+
 - v0.4.0 own architecture pass (ideas studied from the reference AI, original implementation):
   - New `korgai_market.h`: trip-risk utility for builder job scoring and a
     protection-gap value for allocating wall slots by uncovered ground value
@@ -1058,7 +1106,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-five fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-six fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

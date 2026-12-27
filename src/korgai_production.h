@@ -13,6 +13,71 @@ struct RoleWeights {
     const float& at(UnitRole r) const { return w[size_t(std::clamp(int(r), 0, 15))]; }
 };
 
+// Early land-factory order rhythm: open with a cheap raider and a
+// constructor, then keep roughly half of the early queue as builders while
+// interspersing combat roles. -1 means constructor; non-negative values are
+// UnitRole enums. Keeping builders flowing early is what turns a single lab
+// into a large extractor/power economy instead of stalling at a handful of
+// workers.
+inline int earlyLandOrderSlot(int index) {
+    static constexpr int seq[] = {
+        int(UnitRole::Raider), -1, int(UnitRole::Riot), -1, -1,
+        int(UnitRole::Raider), -1, int(UnitRole::Raider), -1, int(UnitRole::Assault),
+        -1, -1, -1, -1, int(UnitRole::Skirmish),
+        -1, -1, int(UnitRole::Riot), int(UnitRole::Raider), -1,
+        int(UnitRole::Raider), int(UnitRole::Raider), -1, int(UnitRole::Riot),
+        -1, -1, -1, int(UnitRole::Raider), -1, int(UnitRole::Assault),
+        -1, int(UnitRole::Assault), int(UnitRole::Skirmish), -1,
+        int(UnitRole::Riot), -1, -1, int(UnitRole::Assault), -1
+    };
+    static constexpr int tail[] = {
+        -1, -1, int(UnitRole::Raider), -1, int(UnitRole::Assault), -1,
+        int(UnitRole::Riot), -1, int(UnitRole::Raider), -1,
+        int(UnitRole::Skirmish), -1
+    };
+    const int n = int(sizeof(seq) / sizeof(seq[0]));
+    if (index >= 0 && index < n) return seq[index];
+    const int m = int(sizeof(tail) / sizeof(tail[0]));
+    return tail[size_t(std::max(0, index - n)) % size_t(m)];
+}
+
+// Advanced land line: keep a couple of constructors mixed into T2 rather
+// than dumping every slot into heavy units, then settle into a balanced
+// constructor/combat rotation.
+inline int midLandOrderSlot(int index) {
+    static constexpr int seq[] = {
+        int(UnitRole::Artillery), int(UnitRole::AntiAir), -1, int(UnitRole::Heavy),
+        int(UnitRole::Heavy), int(UnitRole::Artillery), -1, int(UnitRole::AntiAir),
+        -1, int(UnitRole::Assault), int(UnitRole::Artillery), -1, -1, -1, -1,
+        int(UnitRole::Artillery), int(UnitRole::Heavy), -1
+    };
+    static constexpr int tail[] = {
+        -1, int(UnitRole::Artillery), -1, int(UnitRole::Heavy), -1,
+        int(UnitRole::Assault), -1, int(UnitRole::AntiAir), int(UnitRole::Raider), -1
+    };
+    const int n = int(sizeof(seq) / sizeof(seq[0]));
+    if (index >= 0 && index < n) return seq[index];
+    const int m = int(sizeof(tail) / sizeof(tail[0]));
+    return tail[size_t(std::max(0, index - n)) % size_t(m)];
+}
+
+// Air line rhythm: one strike aircraft first, then air constructors to feed
+// the expanding ground economy, with fighters/raiders folded in afterwards.
+inline int airOrderSlot(int index) {
+    static constexpr int seq[] = {
+        int(UnitRole::Bomber), -1, -1, -1, -1, int(UnitRole::AntiAir),
+        int(UnitRole::Raider), -1
+    };
+    static constexpr int tail[] = {
+        -1, int(UnitRole::Bomber), -1, int(UnitRole::Raider), -1,
+        -1, int(UnitRole::AntiAir), -1
+    };
+    const int n = int(sizeof(seq) / sizeof(seq[0]));
+    if (index >= 0 && index < n) return seq[index];
+    const int m = int(sizeof(tail) / sizeof(tail[0]));
+    return tail[size_t(std::max(0, index - n)) % size_t(m)];
+}
+
 inline RoleWeights baseRoleWeights(bool airSeen, bool airFactory) {
     RoleWeights rw;
     rw.at(UnitRole::Raider) = 1.25f;
