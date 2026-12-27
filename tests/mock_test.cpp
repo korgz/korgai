@@ -1105,7 +1105,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.3.3/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.3.4/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2662,6 +2662,13 @@ int main() {
         seed44(13, 1650.0f, 950.0f);
         seed44(2, 2600.0f, 1800.0f);
         seed44(2, 3200.0f, 2300.0f);
+        seed44(2, 3600.0f, 2600.0f);
+        seed44(2, 4000.0f, 3000.0f);
+        for (int i = 0; i < 4; ++i) seed44(4, 520.0f + i * 70.0f, 300.0f);
+        seed44(31, 1150.0f, 520.0f);
+        for (int i = 0; i < 2; ++i) seed44(7, 560.0f + i * 80.0f, 420.0f);
+        for (int i = 0; i < 10; ++i)
+            seed44(5, 300.0f + (i % 5) * 40.0f, 900.0f + (i / 5) * 40.0f);
         for (int i = 0; i < 10; ++i) seed44(16, 500.0f + (i % 5) * 60.0f, 470.0f + (i / 5) * 60.0f);
         for (int i = 0; i < 2; ++i) seed44(30, 1050.0f + i * 120.0f, 650.0f);
         for (int i = 0; i < 8; ++i) seed44(23, 1150.0f + (i % 4) * 70.0f, 760.0f + (i / 4) * 70.0f);
@@ -3008,6 +3015,80 @@ int main() {
     std::printf("heavy-band scenario: fusion=%d minX=%.0f bad=%d\n",
                 fusionCount51, fusionX51, g.badCommands);
     ok = ok && ok51;
+
+    // Scenario 52: constructor production must not starve the army. On a high
+    // income start a single T1 lab previously queued only constructors; the
+    // garrison/army-ratio gates must keep real combat units in production.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 100.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(52, &cb) != 0) { std::printf("init52 failed\n"); return 1; }
+    SInitEvent initEvent52{52, &cb, false};
+    pevent(52, EVENT_INIT, &initEvent52);
+    runFrames(52, 3600);
+    pevent(52, EVENT_RELEASE, &rel);
+    prelease(52);
+    int ctor52 = 0, combat52 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d == 5) ctor52++;
+        if (d == 6 || d == 17 || d == 18) combat52++;
+    }
+    bool ok52 = g.badCommands == 0 && ctor52 >= 1 && combat52 >= 5 &&
+                combat52 > ctor52;
+    std::printf("army-not-starved scenario: ctor=%d combat=%d bad=%d\n",
+                ctor52, combat52, g.badCommands);
+    ok = ok && ok52;
+
+    // Scenario 53: while an enemy is near the base, factories must stop making
+    // constructors and fill their queues with combat defenders.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 100.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid53 = 1000;
+        auto seed53 = [&](int def, float x, float z) {
+            Unit u; u.id = nid53++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed53(2, 500.0f + i * 120.0f, 520.0f + (i % 2) * 100.0f);
+        seed53(3, 420.0f, 320.0f);
+        seed53(13, 650.0f, 340.0f);
+        for (int i = 0; i < 4; ++i) seed53(4, 800.0f + i * 70.0f, 300.0f);
+        seed53(31, 1100.0f, 500.0f);
+        for (int i = 0; i < 2; ++i) seed53(7, 560.0f + i * 80.0f, 600.0f);
+        for (int i = 0; i < 3; ++i) seed53(16, 500.0f + i * 60.0f, 450.0f);
+        for (int i = 0; i < 8; ++i)
+            seed53(5, 300.0f + (i % 4) * 40.0f, 800.0f + (i / 4) * 40.0f);
+        for (int i = 0; i < 6; ++i) {
+            Unit foe;
+            foe.id = 5300 + i; foe.def = 22;
+            foe.x = 620.0f + i * 45.0f; foe.z = 620.0f + (i % 2) * 60.0f;
+            foe.maxHealth = 1800.0f; foe.health = 1800.0f; foe.team = 2;
+            g.enemyUnits[foe.id] = foe;
+        }
+    }
+    if (pinit(53, &cb) != 0) { std::printf("init53 failed\n"); return 1; }
+    SInitEvent initEvent53{53, &cb, false};
+    pevent(53, EVENT_INIT, &initEvent53);
+    runFrames(53, 900);
+    pevent(53, EVENT_RELEASE, &rel);
+    prelease(53);
+    int ctorOrders53 = g.buildOrdersByDef[5] + g.buildOrdersByDef[39];
+    int combatOrders53 = g.buildOrdersByDef[6] + g.buildOrdersByDef[17] +
+                         g.buildOrdersByDef[18] + g.buildOrdersByDef[15];
+    bool ok53 = g.badCommands == 0 && ctorOrders53 == 0 && combatOrders53 >= 2;
+    std::printf("under-attack-production scenario: ctorOrders=%d combatOrders=%d bad=%d\n",
+                ctorOrders53, combatOrders53, g.badCommands);
+    ok = ok && ok53;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -49,7 +49,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.3.3";
+static constexpr const char* KORGAI_VERSION = "0.3.4";
 
 class KorgAI {
 public:
@@ -5716,22 +5716,34 @@ public:
         // Enemy composition counts for production response.
         int enemyHeavy = 0, enemyArtillery = 0;
         bool enemyNearBase = false;
+        float enemyCombatNearValue = 0.0f;
         for (const EnemyInfo& e : enemies) {
             if (e.role == UnitRole::Heavy) enemyHeavy++;
             if (e.role == UnitRole::Artillery) enemyArtillery++;
-            if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f) enemyNearBase = true;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f) {
+                enemyNearBase = true;
+                if (!e.isConstructor && !e.isExtractor)
+                    enemyCombatNearValue += std::max(0.0f, e.power);
+            }
         }
         // Cap standing army metal value. Without this, many T1 factories
         // continuously spam cheap T1 units (huge unit counts, CPU lag) and
         // consume metal that should fund T2 labs/constructors/economy.
         float armyValue = 0.0f;
+        float homeCombatValue = 0.0f;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || !u.isCombat || u.isMobileBuilder) continue;
             auto dit = defs.find(u.def);
-            if (dit != defs.end()) armyValue += std::max(0.0f, dit->second.costMetal);
+            if (dit != defs.end()) {
+                float mcost = std::max(0.0f, dit->second.costMetal);
+                armyValue += mcost;
+                if (dist2D(u.x, u.z, home[0], home[2]) < 3000.0f)
+                    homeCombatValue += mcost;
+            }
         }
         // Include already queued/in-production combat units so many factories
         // do not all overshoot the cap in the same tick.
+        int queuedCombatCount = 0;
         if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
             for (const UnitInfo& f : ownUnits) {
                 if (!f.isFactory || f.beingBuilt) continue;
@@ -5742,8 +5754,10 @@ public:
                     auto ud = defs.find(-cid);
                     if (ud == defs.end()) continue;
                     const DefInfo& d = ud->second;
-                    if (!d.isBuilder && d.canAttack && d.speed > 0.0f)
+                    if (!d.isBuilder && d.canAttack && d.speed > 0.0f) {
                         armyValue += std::max(0.0f, d.costMetal);
+                        queuedCombatCount++;
+                    }
                 }
             }
         }
@@ -5759,7 +5773,13 @@ public:
         float storageFrac = (mStore > 100.0f) ? std::clamp(mCur / mStore, 0.0f, 1.0f) : 0.0f;
         float armyValueTarget = std::max(1200.0f, mIncome * 42.0f) +
                                 std::min(10000.0f, enemyCombatValue * 0.85f);
-        if (enemyNearBase) armyValueTarget *= 1.45f;
+        if (enemyNearBase) {
+            armyValueTarget *= 1.45f;
+            // Extra home-defence allowance when a remote field army makes the
+            // global cap look satisfied while the base itself has no cover.
+            armyValueTarget += std::max(900.0f, enemyCombatNearValue * 1.25f) +
+                               std::max(0.0f, enemyCombatNearValue * 0.8f - homeCombatValue);
+        }
         if (storageFrac > 0.55f)
             armyValueTarget *= 1.0f + std::min(0.6f, (storageFrac - 0.55f) * 1.6f);
         // Never float a full bank while factories sit idle: keep a hard
@@ -5771,6 +5791,18 @@ public:
         for (const UnitInfo& u : ownUnits) {
             if (!u.beingBuilt && u.isCombat && !u.isMobileBuilder) liveCombat++;
         }
+        int landLabs = 0;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            if (u.def == factoryDef || u.def == advFactoryDef) landLabs++;
+        }
+        // Garrison floor: factories must field a small real army before they
+        // are allowed to keep filling queues with constructors. This prevents
+        // the v0.3.3 1v1 failure where every factory slot became a constructor
+        // and the base had 0-1 combat units at minute 10.
+        int garrisonFloor = 2 + landLabs * 2;
+        if (enemyCombatValue > 0.0f) garrisonFloor += 2;
+        if (enemyNearBase) garrisonFloor += 8;
 
         // Constructor swarm scaling, modelled on the observed opponent
         // economy: continuous cheap builder production from every factory is
@@ -5779,10 +5811,12 @@ public:
         // 7 T2 land / 1 air / 1 resurrect) plateaued around ~20 workers while
         // the opponent fielded 60-66 live constructors by minute 17.
         int totalBuilders = 0;
+        int nonComBuilders = 0;
         for (const UnitInfo& x : ownUnits) {
             if (x.beingBuilt) continue;
             if (isConstructionUnit(x)) {
                 totalBuilders++;
+                nonComBuilders++;
                 continue;
             }
             if (x.isMobileBuilder) {
@@ -5797,7 +5831,10 @@ public:
                 int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, f.id));
                 for (int ci = 0; ci < ncmd; ++ci) {
                     int cid = cb->Unit_CurrentCommand_getId(aiId, f.id, ci);
-                    if (cid < 0 && isRealConstructorDef(-cid)) totalBuilders++;
+                    if (cid < 0 && isRealConstructorDef(-cid)) {
+                        totalBuilders++;
+                        nonComBuilders++;
+                    }
                 }
             }
         }
@@ -5880,6 +5917,25 @@ public:
             std::vector<int> facCombat;
             getFactoryPlan(u.def, facCtor, facCombat);
 
+            // Count constructors already queued on this factory so a single
+            // factory keeps one combat slot free instead of filling both queue
+            // slots with builders.
+            int factoryQueuedCtors = 0;
+            if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
+                int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, u.id));
+                for (int ci = 0; ci < ncmd; ++ci) {
+                    int cid = cb->Unit_CurrentCommand_getId(aiId, u.id, ci);
+                    if (cid < 0 && isRealConstructorDef(-cid)) factoryQueuedCtors++;
+                }
+            }
+            int combatInField = liveCombat + queuedCombatCount;
+            // Under attack, keep constructors paused until a local home army
+            // covers the threat; stop the 1v1 failure of adding builders while
+            // the base has nothing to defend itself.
+            float localNeed = std::max(600.0f, enemyCombatNearValue * 1.5f + 300.0f);
+            bool localDefenseUrgent = enemyNearBase &&
+                (homeCombatValue < localNeed || combatInField < garrisonFloor);
+
             int toBuild = -1;
             if (facCtor >= 0 && u.commands < maxQueue) {
                 int target = t1CtorTarget;
@@ -5891,19 +5947,29 @@ public:
                 else if (u.def == advAirFactoryDef) target = advAirCtorTarget;
                 else target = t1CtorTarget;
                 int have = haveBuilder(facCtor);
-                // While the global builder target is unmet, fill both queue
-                // slots with constructors (even if one is already active)
-                // instead of alternating with combat. This matches the
-                // opponent worker ramp and prevents early expansion stalls.
                 bool specialWaterCtor = (u.def == hoverFactoryDef && have < target);
-                if ((projectedBuilders < totalBuilderTarget || specialWaterCtor) &&
-                    have < target) {
+                // Once a T2 lab stands, the T1 lab switches to army/fodder
+                // unless all constructors have been wiped out.
+                bool t1ShouldYieldCtor = (u.def == factoryDef &&
+                                          nAdvFactoryOwned >= 1 && totalBuilders >= 4);
+                bool ctorSituationOk = !localDefenseUrgent && !t1ShouldYieldCtor;
+                // Keep a minimum real army before allowing more constructors;
+                // always allow the very first builder if the base has none.
+                bool garrisonOk = combatInField >= garrisonFloor ||
+                                  (nConstructors == 0 && !localDefenseUrgent);
+                bool queueSlotOk = factoryQueuedCtors < 1;
+                int maxBuildersByArmy = std::max(2, 2 + combatInField / 2);
+                bool armyRatioOk = nonComBuilders < maxBuildersByArmy;
+                bool targetOk = (projectedBuilders < totalBuilderTarget && have < target) ||
+                                (specialWaterCtor && !localDefenseUrgent);
+                if (ctorSituationOk && garrisonOk && queueSlotOk && armyRatioOk && targetOk) {
                     toBuild = facCtor;
                     ctorHave[facCtor] = have + 1;
                     projectedBuilders++;
                 }
             }
-            if (toBuild < 0 && !rezPlanned && resurrectDef >= 0 && rezHave < rezTarget &&
+            if (toBuild < 0 && !localDefenseUrgent && !rezPlanned &&
+                resurrectDef >= 0 && rezHave < rezTarget &&
                 u.commands < maxQueue && !isProducingDef(u.id, resurrectDef) &&
                 defs.find(u.def) != defs.end()) {
                 for (int opt : defs.at(u.def).buildOptions) {
@@ -5922,7 +5988,9 @@ public:
                 facArmyCap *= 1.8f;
             else if (u.def == navalFactoryDef || u.def == hoverFactoryDef)
                 facArmyCap *= 2.0f;
-            if (toBuild < 0 && armyValue < facArmyCap && !facCombat.empty()) {
+            bool needCombatNow = (armyValue < facArmyCap) || localDefenseUrgent ||
+                                 (combatInField < garrisonFloor);
+            if (toBuild < 0 && needCombatNow && !facCombat.empty()) {
                 bool airFac = (u.def == airFactoryDef || u.def == advAirFactoryDef);
                 bool airSeen = (enemyAir > 0 || enemyAirNear > 0);
                 bool t1FodderOnly = (u.def == factoryDef && nAdvFactoryOwned >= 1);
@@ -6396,7 +6464,7 @@ public:
             float d = dist2D(e.x, e.z, home[0], home[2]);
             if (d < threatD) { threatD = d; threat = &e; }
         }
-        float defendRadius = (aggression == 0) ? 3400.0f : (aggression == 2 ? 2300.0f : 2600.0f);
+        float defendRadius = (aggression == 0) ? 3600.0f : (aggression == 2 ? 2800.0f : 3000.0f);
         bool defend = (threat != nullptr && threatD < defendRadius);
         // Also react when an enemy is attacking an outer extractor, even if
         // that extractor is far from home.

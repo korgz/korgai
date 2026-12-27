@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.3.3**  
+Version: **0.3.4**  
 Short name: **KorgAI**
 
 ## What it does
@@ -231,13 +231,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.3.3/` — built AI files
-- `dist/korgai-v0.3.3.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.3.4/` — built AI files
+- `dist/korgai-v0.3.4.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.3.3.zip` somewhere.
+2. Extract `dist/korgai-v0.3.4.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -245,7 +245,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.3.3\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.3.4\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -270,22 +270,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.3.3` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.3.4` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
 <BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.1.47\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.3.3` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.3.4` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.3.3\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.3.4\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.3.3**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.3.4**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.3.3-0.3.3>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.3.4-0.3.4>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -924,6 +924,27 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.3.4 1v1 army/defence production fix:
+  - Diagnosed the v0.3.3 1v1 log: every factory queue slot went to constructors
+    (7 constructors at 4.5m, 18 at 7.6m, still 16 at 12m) while combat stayed at
+    0-1 units; when the enemy arrived there was nothing to defend except static
+    towers.
+  - Constructor production is now gated by a garrison floor (grows with land
+    labs and enemy presence), an army-ratio cap (`2 + combat/2` constructors),
+    and one constructor queue slot per factory so a single factory alternates
+    builder + combat instead of burying combat behind two builders.
+  - The T1 land lab yields to army/fodder production once a T2 land lab stands
+    (except emergency when constructors were wiped out).
+  - Under a nearby enemy, local home combat value is compared with the enemy
+    combat value near base; factories pause constructors and produce combat
+    defenders until the local threat is covered, with an extra home-defence
+    army value allowance and a wider base-defend radius (3000 normal).
+  - Resurrect-bot production also waits for local defence coverage; army
+    counters exclude new constructor priority changes from stalling garrisons.
+  - Added 52nd army-not-starved scenario (high income single lab produces 25
+    combat vs 11 constructors) and 53rd under-attack production scenario (0
+    constructor orders, 23 combat orders while enemies sit on the base).
+
 - v0.3.3 footprint-pitch blocks, shared streets and power bands:
   - Economy/energy/converter/advanced-solar/nano blocks now pack on their own
     footprint pitch (no extra +12/+18 gaps); buildCellFree also rejects
@@ -1016,7 +1037,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-one fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-three fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
