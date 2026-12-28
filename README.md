@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.5**
+Version: **0.6.6**
 
 Short name: **KorgAI**
 
@@ -141,6 +141,13 @@ Short name: **KorgAI**
   builder/army targets scale with those demand multipliers, and an urgent army gap prevents an
   empty factory queue from leading with a constructor. Logs periodic
   `production targets: builders=... t1ctor=... armyValue=... buildNeed=... armyNeed=...`.
+- **Defence lanes, fighter intercepts and strategic targeting:** static defence seeds a layered
+  approach lane (forward plus two shoulder anchors) from visible enemy forces and recent attack
+  origins, putting heavy towers on the lane when available and logging `defense lane: ...`.
+  AA-capable aircraft intercept visible enemy aircraft near own airspace with attack-unit orders
+  (`air intercept: ...`), even while bombers are held by AA risk. Nuke target selection discounts
+  clusters covered by enemy anti-nuke installations (`strategic target: nuke ...`) so missiles are
+  aimed at interceptable-free high-value clusters instead of the largest guarded one.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -299,13 +306,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.5/` — built AI files
-- `dist/korgai-v0.6.5.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.6/` — built AI files
+- `dist/korgai-v0.6.6.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.5.zip` somewhere.
+2. Extract `dist/korgai-v0.6.6.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -313,7 +320,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.5\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.6\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -338,22 +345,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.5` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.6` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.5\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.6\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.5` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.6` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.5\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.6\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.5**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.6**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.5-0.6.5>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.6-0.6.6>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -998,6 +1005,19 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.6 defence, air and strategic depth:
+  - Defence approach lane: forward + two shoulder anchors toward the weighted visible enemy
+    approach / recent attack origins, heavy defence tier on forward lane anchors, throttled
+    `defense lane: anchor=(...) dir=(...) weight=... standoff=...` log.
+  - Air intercept: AA-capable air units attack visible enemy aircraft near own airspace even while
+    a ground strike is held, logging `air intercept: <unit> -> enemy air#<id>`.
+  - Strategic nuke targeting discounts clusters covered within 950 elmos of enemy anti-nuke
+    installations (factor 1+4*cover, anti-nuke itself slightly preferred), logs
+    `strategic target: nuke (x,z) antiNear=... score=... ready=...`.
+  - Analyzer reports defense-lane, air-intercept and strategic-target events.
+  - Added 73rd defense-lane, 74th strategic-target and 75th air-intercept scenarios; all 75 pass;
+    warning-clean.
+
 - v0.6.5 spend split and production targets:
   - Extended `SpendProfile` with metal/energy fill, active-site load and threat-ratio inputs plus
     `builderNeed`/`armyNeed` factory demand multipliers.
@@ -1252,7 +1272,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-two fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-five fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

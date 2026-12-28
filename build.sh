@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SRC="$ROOT/src/korgai.cpp"
 INC="$ROOT/third_party/recoil"
-OUT="$ROOT/dist/KorgAI/0.6.5"
+OUT="$ROOT/dist/KorgAI/0.6.6"
 
 mkdir -p "$OUT"
 cp "$ROOT/data/AIInfo.lua" "$OUT/AIInfo.lua"

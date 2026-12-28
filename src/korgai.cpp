@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.5";
+static constexpr const char* KORGAI_VERSION = "0.6.6";
 
 class KorgAI {
 public:
@@ -221,6 +221,9 @@ public:
     int lastFightLedgerLogFrame = -100000;
     int lastArmyRoleLogFrame = -100000;
     int lastProductionTargetLogFrame = -100000;
+    int lastDefenseLaneLogFrame = -100000;
+    int lastAirInterceptLogFrame = -100000;
+    int lastStrategicTargetLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -4758,9 +4761,9 @@ public:
                 }
                 return c;
             };
-            struct DefAnchor { float x, z, value; };
+            struct DefAnchor { float x, z, value; bool lane; };
             std::vector<DefAnchor> defAnchors;
-            auto addDefAnchor = [&](float ax, float az, float bonus) {
+            auto addDefAnchor = [&](float ax, float az, float bonus, bool lane = false) {
                 for (const DefAnchor& a : defAnchors) {
                     if (dist2D(a.x, a.z, ax, az) < coverR * 0.45f) return;
                 }
@@ -4769,13 +4772,58 @@ public:
                 float origin = attackOriginBonus(ax, az, coverR * 1.25f);
                 float val = Market::defenseGapValue(prot, threatAt(ax, az), cov) +
                             bonus + origin * 180.0f;
-                defAnchors.push_back({ax, az, val});
+                defAnchors.push_back({ax, az, val, lane});
             };
             float facX = home[0], facZ = home[2];
             if (factoryClusterAnchor(facX, facZ)) addDefAnchor(facX, facZ, 120.0f);
             float ecoX = home[0], ecoZ = home[2];
             if (economyClusterAnchor(ecoX, ecoZ)) addDefAnchor(ecoX, ecoZ, 80.0f);
             addDefAnchor(home[0], home[2], 60.0f);
+            // Layered approach lane: when a visible force or recent attack
+            // origin points at the base, seed forward anchors along that lane
+            // plus two shoulder positions so turrets form a wall facing the
+            // approach instead of scattering around the rear.
+            float laneVX = 0.0f, laneVZ = 0.0f, laneWeight = 0.0f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.radarOnly || e.isEconomy || e.isConstructor || e.isExtractor)
+                    continue;
+                float d = dist2D(home[0], home[2], e.x, e.z);
+                if (d < 150.0f || d > 6500.0f) continue;
+                float w = std::min(1800.0f, std::max(20.0f, e.power));
+                laneVX += (e.x - home[0]) / d * w;
+                laneVZ += (e.z - home[2]) / d * w;
+                laneWeight += w;
+            }
+            for (const AttackOrigin& o : attackOrigins) {
+                if (frame - o.frame > 3600) continue;
+                float d = dist2D(home[0], home[2], o.x, o.z);
+                if (d < 150.0f || d > 6500.0f) continue;
+                float rec = 1.0f - std::clamp(float(frame - o.frame) / 3600.0f, 0.0f, 1.0f);
+                float w = 220.0f * rec * o.weight;
+                laneVX += (o.x - home[0]) / d * w;
+                laneVZ += (o.z - home[2]) / d * w;
+                laneWeight += w;
+            }
+            float laneLen = std::sqrt(laneVX * laneVX + laneVZ * laneVZ);
+            if (laneLen > 0.01f) {
+                float dirX = laneVX / laneLen, dirZ = laneVZ / laneLen;
+                float standoff = std::clamp(coverR * 0.85f, 360.0f, 620.0f);
+                float lx = std::clamp(home[0] + dirX * standoff, 180.0f, mapW - 180.0f);
+                float lz = std::clamp(home[2] + dirZ * standoff, 180.0f, mapH - 180.0f);
+                float laneBonus = 220.0f + std::min(260.0f, laneWeight * 0.12f);
+                addDefAnchor(lx, lz, laneBonus, true);
+                float px = -dirZ, pz = dirX;
+                addDefAnchor(lx + px * 260.0f, lz + pz * 260.0f, laneBonus * 0.65f, true);
+                addDefAnchor(lx - px * 260.0f, lz - pz * 260.0f, laneBonus * 0.65f, true);
+                if (frame - lastDefenseLaneLogFrame >= 900) {
+                    lastDefenseLaneLogFrame = frame;
+                    char lanebuf[190];
+                    std::snprintf(lanebuf, sizeof(lanebuf),
+                                  "defense lane: anchor=(%.0f,%.0f) dir=(%.2f,%.2f) weight=%.0f standoff=%.0f",
+                                  lx, lz, dirX, dirZ, laneWeight, standoff);
+                    log(lanebuf);
+                }
+            }
             for (const UnitInfo& u : ownUnits) {
                 if (u.beingBuilt || u.isMobileBuilder || u.isDefense) continue;
                 bool important = u.isFactory || u.isExtractor || u.isEnergy ||
@@ -4827,12 +4875,16 @@ public:
             for (const DefAnchor& a : defAnchors) {
                 if (anchorsTried++ >= 14) break;
                 if (coveredNear(a.x, a.z, coverR * 0.8f) >= 2) continue;
+                int useDef = towerDef;
+                if (a.lane && heavyDefenseDef >= 0 && doneDef >= 1 &&
+                    canBuilderBuild(builder.def, heavyDefenseDef))
+                    useDef = heavyDefenseDef;
                 float x = 0, z = 0;
-                if (!findBuildSpotAround(a.x, a.z, towerDef, 90.0f, x, z,
+                if (!findBuildSpotAround(a.x, a.z, useDef, 90.0f, x, z,
                                          100.0f, maxSearchR, 70.0f, 90.0f))
                     continue;
-                if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-                pending.push_back({towerDef, x, z, frame, -1, 3, builder.id});
+                if (!issueBuild(builder.id, useDef, x, z, false)) return false;
+                pending.push_back({useDef, x, z, frame, -1, 3, builder.id});
                 return true;
             }
             float x = 0, z = 0;
@@ -7138,10 +7190,13 @@ public:
             nukeMassSinceFrame = -1;
             return;
         }
-        // Choose the highest-value visible enemy cluster for a mass volley;
-        // fall back to the mirrored enemy start when nothing is visible.
+        // Choose the highest-value visible enemy cluster for a mass volley,
+        // discounting clusters covered by enemy anti-nuke so missiles are
+        // spent on a target the shield cannot intercept (or where saturation
+        // is actually worthwhile). Fall back to the mirrored enemy start.
         float tx = enemyBase[0], ty = enemyBase[1], tz = enemyBase[2];
         float bestScore = -1.0f;
+        int bestAntiCover = 0;
         for (const EnemyInfo& e : enemies) {
             if (e.radarOnly) continue;
             if (e.x <= 0.0f || e.z <= 0.0f) continue;
@@ -7152,18 +7207,39 @@ public:
                 if (o.isEconomy || o.isNuke || o.isExtractor) p *= 1.4f;
                 cluster += p;
             }
-            if (cluster > bestScore) { bestScore = cluster; tx = e.x; ty = e.y; tz = e.z; }
+            int antiCover = 0;
+            for (const EnemyInfo& o : enemies) {
+                if (o.isAntiNuke && dist2D(e.x, e.z, o.x, o.z) < 950.0f)
+                    antiCover++;
+            }
+            float score = cluster / (1.0f + 4.0f * float(antiCover));
+            if (e.isAntiNuke) score *= 1.2f;
+            if (score > bestScore) {
+                bestScore = score;
+                bestAntiCover = antiCover;
+                tx = e.x; ty = e.y; tz = e.z;
+            }
         }
         int antiNear = 0;
         for (const EnemyInfo& e : enemies) {
             if (e.isAntiNuke && dist2D(e.x, e.z, tx, tz) < 900.0f) antiNear++;
         }
+        (void)bestAntiCover;
         // Mass missiles so a volley can overwhelm anti-nukes; with no
         // anti-nuke nearby a single ready silo fires right away.
         int need = std::max(1, std::min(4, antiNear));
         if (nukeMassSinceFrame < 0) nukeMassSinceFrame = frame;
         bool timeout = frame - nukeMassSinceFrame > 1800;
         if (int(readyNukes.size()) < need && !timeout) return;
+        if (frame - lastStrategicTargetLogFrame >= 300) {
+            lastStrategicTargetLogFrame = frame;
+            char stbuf[200];
+            std::snprintf(stbuf, sizeof(stbuf),
+                          "strategic target: nuke (%.0f,%.0f) antiNear=%d score=%.0f ready=%d",
+                          tx, tz, antiNear, std::max(0.0f, bestScore),
+                          int(readyNukes.size()));
+            log(stbuf);
+        }
         for (int id : readyNukes) {
             if (issueAttackArea(id, tx, ty, tz, 320.0f))
                 lastNukeLaunchFrame[id] = frame;
@@ -8193,6 +8269,33 @@ public:
             log(ahbuf);
         }
 
+        // Fighter intercept: AA-capable air units break off to engage visible
+        // enemy aircraft threatening own airspace even while bombers are held.
+        int airInterceptId = -1;
+        float airInterceptScore = 1e30f;
+        {
+            float airCX = home[0], airCZ = home[2];
+            int nOwnAirPos = 0;
+            float sxAir = 0.0f, szAir = 0.0f;
+            for (const UnitInfo& u : ownUnits) {
+                auto dit = defs.find(u.def);
+                if (u.beingBuilt || dit == defs.end() || !dit->second.isAir) continue;
+                sxAir += u.x; szAir += u.z; nOwnAirPos++;
+            }
+            if (nOwnAirPos > 0) { airCX = sxAir / nOwnAirPos; airCZ = szAir / nOwnAirPos; }
+            for (const EnemyInfo& e : enemies) {
+                if (e.radarOnly || !e.isAir) continue;
+                float dHome = dist2D(e.x, e.z, home[0], home[2]);
+                float dAir = dist2D(e.x, e.z, airCX, airCZ);
+                if (dHome > 4200.0f && dAir > 2600.0f) continue;
+                float sc = std::min(dHome, dAir + 500.0f);
+                if (sc < airInterceptScore) {
+                    airInterceptScore = sc;
+                    airInterceptId = e.id;
+                }
+            }
+        }
+
         // Explicit squad ownership for this tick: each mobile combat unit gets
         // one role; assignment precedence matches the dispatch order below so
         // overlapping candidates never receive two conflicting roles.
@@ -8251,7 +8354,26 @@ public:
                 }
             }
             bool unitAirNow = false;
-            if (auto dit = defs.find(u.def); dit != defs.end()) unitAirNow = dit->second.isAir;
+            bool unitCanHitAir = false;
+            if (auto dit = defs.find(u.def); dit != defs.end()) {
+                unitAirNow = dit->second.isAir;
+                unitCanHitAir = (u.role == UnitRole::AntiAir ||
+                                 dit->second.aaDps > 0.01f);
+            }
+            if (unitAirNow && unitCanHitAir && airInterceptId >= 0 &&
+                !builderEscorts.count(u.id)) {
+                if (issueAttackUnit(u.id, airInterceptId)) {
+                    if (frame - lastAirInterceptLogFrame >= 300) {
+                        lastAirInterceptLogFrame = frame;
+                        char aibuf[190];
+                        std::snprintf(aibuf, sizeof(aibuf),
+                                      "air intercept: %s#%d -> enemy air#%d",
+                                      defName(u.def).c_str(), u.id, airInterceptId);
+                        log(aibuf);
+                    }
+                    continue;
+                }
+            }
             if (unitAirNow && airHold) {
                 if (dist2D(u.x, u.z, home[0], home[2]) > 350.0f)
                     issueMove(u.id, home[0], home[1], home[2]);
@@ -8374,10 +8496,6 @@ public:
             }
             // Focus fire: use attack-unit on the chosen focus when the unit
             // can engage that target; otherwise use a formation ring point.
-            bool unitCanHitAir = false;
-            if (auto dit = defs.find(u.def); dit != defs.end())
-                unitCanHitAir = (u.role == UnitRole::AntiAir ||
-                                 dit->second.aaDps > 0.01f);
             if (attacking && !defend && focusTargetId >= 0 &&
                 (!focusIsAir || unitCanHitAir)) {
                 if (issueAttackUnit(u.id, focusTargetId)) continue;

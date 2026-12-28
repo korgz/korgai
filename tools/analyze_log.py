@@ -47,6 +47,9 @@ EVENT_MARKERS = {
     "fight_ledger": "KorgAI: fight ledger:",
     "army_roles": "KorgAI: army roles:",
     "production_targets": "KorgAI: production targets:",
+    "defense_lane": "KorgAI: defense lane:",
+    "air_intercept": "KorgAI: air intercept:",
+    "strategic_target": "KorgAI: strategic target: nuke",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

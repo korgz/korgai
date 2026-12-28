@@ -121,6 +121,7 @@ struct World {
     int fightBusyFrames = 300;
     int attackUnitOrders = 0;
     std::map<int, int> attackTargetCounts;
+    std::map<int, std::pair<float, float>> attackAreaTargets;
     int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
@@ -463,6 +464,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         auto uit = g.units.find(c->unitId);
         if (uit == g.units.end() || c->toAttackPos_posF3 == nullptr) { g.badCommands++; return -1; }
         uit->second.busyUntil = g.frame + 120;
+        g.attackAreaTargets[c->unitId] = {c->toAttackPos_posF3[0], c->toAttackPos_posF3[2]};
         if (uit->second.def == 37 && uit->second.stockpile > 0) {
             uit->second.stockpile--;
             g.launchOrders++;
@@ -1197,7 +1199,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.5/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.6/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3998,6 +4000,129 @@ int main() {
     std::printf("spend-threat scenario: calmB=%.2f threatB=%.2f calmA=%.2f threatA=%.2f bad=%d/%d\n",
                 calmB, threatB, calmA, threatA, calmBad, threatBad);
     ok = ok && ok72;
+
+    // Scenario 73: layered defence lane. A visible enemy force to the east
+    // produces a logged approach lane and forward towers biased that way.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 140.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed73 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed73(7300, 3, 450.0f, 320.0f, 1);
+        for (int i = 0; i < 6; ++i)
+            seed73(7390 + i, 18, 2600.0f + (i % 3) * 40.0f,
+                   1200.0f + (i / 3) * 40.0f, 2);
+    }
+    if (pinit(73, &cb) != 0) { std::printf("init73 failed\n"); return 1; }
+    SInitEvent initEvent73{73, &cb, false};
+    pevent(73, EVENT_INIT, &initEvent73);
+    runFrames(73, 1800);
+    pevent(73, EVENT_RELEASE, &rel);
+    prelease(73);
+    bool lane73 = g.logText.find("defense lane:") != std::string::npos;
+    int towers73 = 0;
+    float maxTowerX73 = 0.0f;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 7 || kv.second.def == 59) {
+            towers73++;
+            maxTowerX73 = std::max(maxTowerX73, kv.second.x);
+        }
+    }
+    bool ok73 = g.badCommands == 0 && lane73 && towers73 >= 5 &&
+                maxTowerX73 > 400.0f;
+    std::printf("defense-lane scenario: lane=%d towers=%d maxX=%.0f bad=%d\n",
+                int(lane73), towers73, maxTowerX73, g.badCommands);
+    ok = ok && ok73;
+
+    // Scenario 74: strategic nuke targeting discounts anti-nuke-covered
+    // clusters. Cluster A is larger but guarded by an anti-nuke; cluster B
+    // has no cover and must be selected instead.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit silo;
+        silo.id = 7400; silo.def = 37; silo.x = 500.0f; silo.y = 50.0f; silo.z = 320.0f;
+        silo.maxHealth = g.defs[37].health; silo.health = silo.maxHealth; silo.team = 1;
+        silo.stockpile = 1;
+        g.units[silo.id] = silo;
+        auto seed74 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed74(7440 + i, 18, 4000.0f + (i % 2) * 40.0f,
+                   3000.0f + (i / 2) * 40.0f, 2);
+        seed74(7490, 36, 4020.0f, 3000.0f, 2); // enemy anti-nuke near cluster A
+        for (int i = 0; i < 5; ++i)
+            seed74(7450 + i, 18, 3000.0f + (i % 3) * 40.0f,
+                   1800.0f + (i / 3) * 40.0f, 2);
+    }
+    if (pinit(74, &cb) != 0) { std::printf("init74 failed\n"); return 1; }
+    SInitEvent initEvent74{74, &cb, false};
+    pevent(74, EVENT_INIT, &initEvent74);
+    runFrames(74, 180);
+    pevent(74, EVENT_RELEASE, &rel);
+    prelease(74);
+    bool targetB74 = false;
+    auto at74 = g.attackAreaTargets.find(7400);
+    if (at74 != g.attackAreaTargets.end()) {
+        float dA = std::sqrt((at74->second.first - 4000.0f) * (at74->second.first - 4000.0f) +
+                             (at74->second.second - 3000.0f) * (at74->second.second - 3000.0f));
+        float dB = std::sqrt((at74->second.first - 3000.0f) * (at74->second.first - 3000.0f) +
+                             (at74->second.second - 1800.0f) * (at74->second.second - 1800.0f));
+        targetB74 = dB < 350.0f && dA > 700.0f;
+    }
+    bool ok74 = g.badCommands == 0 && g.launchOrders >= 1 && targetB74 &&
+                g.logText.find("strategic target: nuke") != std::string::npos;
+    std::printf("strategic-target scenario: launched=%d pickedB=%d bad=%d\n",
+                g.launchOrders, int(targetB74), g.badCommands);
+    ok = ok && ok74;
+
+    // Scenario 75: fighter intercept. AA-capable fighters engage a visible
+    // enemy aircraft near home with an attack-unit order and log it.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed75 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed75(7500, 3, 450.0f, 320.0f, 1);
+        seed75(7510, 26, 900.0f, 600.0f, 1);
+        seed75(7511, 26, 940.0f, 620.0f, 1);
+        seed75(7512, 28, 900.0f, 700.0f, 1);
+        seed75(7590, 20, 1500.0f, 1100.0f, 2);
+    }
+    if (pinit(75, &cb) != 0) { std::printf("init75 failed\n"); return 1; }
+    SInitEvent initEvent75{75, &cb, false};
+    pevent(75, EVENT_INIT, &initEvent75);
+    runFrames(75, 180);
+    pevent(75, EVENT_RELEASE, &rel);
+    prelease(75);
+    int hits75 = 0;
+    auto a75 = g.attackTargetCounts.find(7590);
+    if (a75 != g.attackTargetCounts.end()) hits75 = a75->second;
+    bool ok75 = g.badCommands == 0 && hits75 >= 1 &&
+                g.logText.find("air intercept:") != std::string::npos;
+    std::printf("air-intercept scenario: hits=%d bad=%d\n", hits75, g.badCommands);
+    ok = ok && ok75;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
