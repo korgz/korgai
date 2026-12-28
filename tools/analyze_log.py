@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Offline tuning helper for KorgAI infolog files.
 
-Reads one or more BAR infolog.txt files, extracts KorgAI status/summary lines
-and reports averages/peaks per team so thresholds can be tuned after games.
-This is the offline half of the tuning loop; the AI emits structured status
-and end-of-game summary lines suitable for this script.
+Reads BAR infolog.txt files, extracts KorgAI status/summary lines plus the
+newer decision markers (opening plan, defence dispatch, air holds/aborts,
+builder retreats, queue clears, lost structures, fight estimates, remembered
+targets, T2 timing), and reports averages/peaks plus event counts.
 """
 from __future__ import annotations
 
@@ -25,6 +25,25 @@ STATUS_RE = re.compile(r"KorgAI: team=(\d+) mex=(\d+) mex2=(\d+) energy=(\d+) ad
 SUMMARY_RE = re.compile(r"KorgAI: summary team=(\d+) frame=(\d+) buildOrders=(\d+) "
                         r"fightOrders=(\d+) units=(\d+) enemies=(\d+) home=\(([^)]*)\) "
                         r"diff=(\d+) aggr=(\d+)")
+BUILD_ORDER_RE = re.compile(r"KorgAI: build order #(\d+): (\S+)")
+UNIT_ORDER_RE = re.compile(r"KorgAI: unit order #(\d+): (\S+)")
+T2_ORDER_RE = re.compile(r"KorgAI: t2 plan: lab ordered at ([\d.]+)s")
+T2_COMPLETE_RE = re.compile(r"KorgAI: t2 plan: lab complete at ([\d.]+)s")
+
+EVENT_MARKERS = {
+    "opening_preempt": "KorgAI: opening preempted:",
+    "defense_local": "KorgAI: defense dispatch: local",
+    "defense_full": "KorgAI: defense dispatch: full",
+    "air_hold": "KorgAI: air strike held:",
+    "air_abort": "KorgAI: air strike aborted:",
+    "builder_retreat": "KorgAI: builder retreat:",
+    "factory_queue_clear": "KorgAI: factory queue: cleared constructor head",
+    "structure_lost": "KorgAI: structure lost:",
+    "fight_estimate": "KorgAI: fight estimate:",
+    "scout_memory": "KorgAI: scout target: remembered",
+    "raid_memory": "KorgAI: raid target: remembered",
+    "opening_complete": "KorgAI: opening build sequence complete",
+}
 
 STATUS_FIELDS = [
     "mex", "mex2", "energy", "advEnergy", "fusion", "conv", "factory", "advFactory",
@@ -33,7 +52,7 @@ STATUS_FIELDS = [
 ]
 
 
-def parse_file(path: Path) -> dict:
+def parse_file(path: Path) -> tuple[dict, dict]:
     stats = defaultdict(lambda: {
         "samples": 0,
         "peak": defaultdict(float),
@@ -45,6 +64,14 @@ def parse_file(path: Path) -> dict:
         "summary": None,
         "defnames": [],
     })
+    events = {
+        "counts": defaultdict(int),
+        "build_orders": [],
+        "unit_orders": [],
+        "t2_order_s": [],
+        "t2_complete_s": [],
+        "enemy_memory": "",
+    }
     text = path.read_text(errors="replace")
     for line in text.splitlines():
         m = STATUS_RE.search(line)
@@ -83,17 +110,63 @@ def parse_file(path: Path) -> dict:
         if "KorgAI: team=" in line and "defnames" in line:
             team_match = re.search(r"team=(\d+) defnames", line)
             if team_match:
-                stats[int(team_match.group(1))]["defnames"].append(line.split("defnames", 1)[1].strip())
-    return stats
+                stats[int(team_match.group(1))]["defnames"].append(
+                    line.split("defnames", 1)[1].strip())
+            continue
+        bo = BUILD_ORDER_RE.search(line)
+        if bo:
+            events["counts"]["build_order"] += 1
+            if len(events["build_orders"]) < 32:
+                events["build_orders"].append(bo.group(2))
+            continue
+        uo = UNIT_ORDER_RE.search(line)
+        if uo:
+            events["counts"]["unit_order"] += 1
+            if len(events["unit_orders"]) < 32:
+                events["unit_orders"].append(uo.group(2))
+            continue
+        t2o = T2_ORDER_RE.search(line)
+        if t2o:
+            events["t2_order_s"].append(float(t2o.group(1)))
+            continue
+        t2c = T2_COMPLETE_RE.search(line)
+        if t2c:
+            events["t2_complete_s"].append(float(t2c.group(1)))
+            continue
+        for name, marker in EVENT_MARKERS.items():
+            if marker in line:
+                events["counts"][name] += 1
+                break
+        if "KorgAI: enemy memory:" in line:
+            events["counts"]["enemy_memory"] += 1
+            events["enemy_memory"] = line.split("enemy memory:", 1)[1].strip()
+    return stats, events
 
 
 def report(all_stats: dict, as_json: bool) -> int:
     if as_json:
-        print(json.dumps({str(k): v for k, v in all_stats.items()}, indent=2))
+        print(json.dumps(all_stats, indent=2))
         return 0
     total_teams = 0
-    for path, stats in all_stats.items():
+    for path, payload in all_stats.items():
+        stats = payload["teams"]
+        events = payload["events"]
         print(f"== {path} ==")
+        counts = events["counts"]
+        if counts:
+            print("  events: " + " ".join(
+                f"{k}={v}" for k, v in sorted(counts.items()) if k in EVENT_MARKERS or
+                k in {"build_order", "unit_order", "enemy_memory"}))
+        if events["build_orders"]:
+            print("  first build orders: " + " ".join(events["build_orders"][:15]))
+        if events["unit_orders"]:
+            print("  first unit orders: " + " ".join(events["unit_orders"][:12]))
+        if events["t2_order_s"]:
+            print("  T2 ordered at: " + ", ".join(f"{v:.0f}s" for v in events["t2_order_s"][:4]))
+        if events["t2_complete_s"]:
+            print("  T2 complete at: " + ", ".join(f"{v:.0f}s" for v in events["t2_complete_s"][:4]))
+        if events["enemy_memory"]:
+            print("  last enemy memory: " + events["enemy_memory"])
         for team in sorted(stats):
             st = stats[team]
             if not st["samples"] and not st["summary"]:
@@ -118,7 +191,6 @@ def report(all_stats: dict, as_json: bool) -> int:
                       f"diff={su['difficulty']} aggr={su['aggression']}")
             if st["defnames"]:
                 print(f"    defs: {st['defnames'][-1]}")
-            # Basic tuning hints from the observed game.
             hints = []
             if peak["advFactory"] >= 1 and peak["fusion"] < 1:
                 hints.append("T2 exists but no fusion built: check T2 constructor count/income thresholds")
@@ -147,7 +219,18 @@ def main() -> int:
     args = ap.parse_args()
     all_stats = {}
     for p in args.logs:
-        all_stats[str(p)] = parse_file(p)
+        teams, events = parse_file(p)
+        all_stats[str(p)] = {
+            "teams": {str(k): v for k, v in teams.items()},
+            "events": {
+                "counts": dict(events["counts"]),
+                "build_orders": events["build_orders"],
+                "unit_orders": events["unit_orders"],
+                "t2_order_s": events["t2_order_s"],
+                "t2_complete_s": events["t2_complete_s"],
+                "enemy_memory": events["enemy_memory"],
+            },
+        }
     return report(all_stats, args.json)
 
 

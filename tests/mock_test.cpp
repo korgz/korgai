@@ -130,6 +130,8 @@ struct World {
     std::map<std::string, std::string> options;
     bool hasWater = false;
     float waterStartX = 900.0f;
+    bool useVisionMaps = false;
+    int visionLosValue = 0, visionRadarValue = 0;
     std::string logText;
 };
 
@@ -590,6 +592,23 @@ bool fakePossibleBuild(int, int defId, float* pos, int) {
 }
 int fakeMapWidth(int) { return int(g.mapW / 8.0f); }
 int fakeMapHeight(int) { return int(g.mapH / 8.0f); }
+int fakeModMipLevel(int) { return 0; }
+int fakeMapLosMap(int, int* out, int max) {
+    if (!g.useVisionMaps) return 0;
+    int n = int(g.mapW / 8.0f) * int(g.mapH / 8.0f);
+    if (!out) return n;
+    int c = std::min(n, max);
+    for (int i = 0; i < c; ++i) out[i] = g.visionLosValue;
+    return c;
+}
+int fakeMapRadarMap(int, int* out, int max) {
+    if (!g.useVisionMaps) return 0;
+    int n = int(g.mapW / 8.0f) * int(g.mapH / 8.0f);
+    if (!out) return n;
+    int c = std::min(n, max);
+    for (int i = 0; i < c; ++i) out[i] = g.visionRadarValue;
+    return c;
+}
 int fakeResourceSpots(int, int res, float* out, int max) {
     if (res != 0) return 0;
     int n = int(g.spots.size());
@@ -943,6 +962,10 @@ void fillCallback(SSkirmishAICallback& cb) {
     cb.Map_getStartPos = fakeMapStartPos;
     cb.Map_getWidth = fakeMapWidth;
     cb.Map_getHeight = fakeMapHeight;
+    cb.Mod_getLosMipLevel = fakeModMipLevel;
+    cb.Mod_getRadarMipLevel = fakeModMipLevel;
+    cb.Map_getLosMap = fakeMapLosMap;
+    cb.Map_getRadarMap = fakeMapRadarMap;
     cb.Map_getElevationAt = fakeMapElevation;
     cb.Map_getMinWind = fakeMapMinWind;
     cb.Map_getMaxWind = fakeMapMaxWind;
@@ -1138,7 +1161,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.1/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.2/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3570,6 +3593,83 @@ int main() {
     std::printf("queue-clear scenario: stops=%d ctorOrders=%d combatOrders=%d bad=%d\n",
                 g.stopOrders, ctorOrders63, combatOrders63, g.badCommands);
     ok = ok && ok63;
+
+    // Scenario 64: radar-only contacts are not LOS targets. The same AA cluster
+    // that holds an air strike when seen (scenario 60) must not trigger a
+    // precision strike decision while only radar coverage exists.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.useVisionMaps = true;
+    g.visionLosValue = 0;
+    g.visionRadarValue = 1;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed64 = [&](int id, int def, float x, float z, int team, bool enemy) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (enemy) g.enemyUnits[id] = u; else g.units[id] = u;
+        };
+        seed64(6410, 3, 450.0f, 320.0f, 1, false);
+        for (int i = 0; i < 6; ++i)
+            seed64(6411 + i, 18, 420.0f + i * 35.0f, 430.0f, 1, false);
+        seed64(6420, 28, 1600.0f, 1200.0f, 1, false);
+        seed64(6421, 28, 1650.0f, 1220.0f, 1, false);
+        seed64(6430, 19, 3400.0f, 3000.0f, 2, true);
+        seed64(6431, 19, 3520.0f, 3000.0f, 2, true);
+        seed64(6432, 19, 3460.0f, 3120.0f, 2, true);
+    }
+    if (pinit(64, &cb) != 0) { std::printf("init64 failed\n"); return 1; }
+    SInitEvent initEvent64{64, &cb, false};
+    pevent(64, EVENT_INIT, &initEvent64);
+    runFrames(64, 600);
+    pevent(64, EVENT_RELEASE, &rel);
+    prelease(64);
+    bool radarNoStrike64 = g.logText.find("air strike held") == std::string::npos;
+    bool ok64 = g.badCommands == 0 && radarNoStrike64;
+    std::printf("radar-contact scenario: noPrecisionStrike=%d bad=%d\n",
+                int(radarNoStrike64), g.badCommands);
+    ok = ok && ok64;
+
+    // Scenario 65: remembered enemy structure. After an enemy extractor is
+    // seen and then leaves vision, scouting prefers its remembered position
+    // instead of falling back to an arbitrary map waypoint.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit scout;
+        scout.id = 6510; scout.def = 18; scout.x = 300.0f; scout.z = 420.0f;
+        scout.maxHealth = g.defs[18].health; scout.health = scout.maxHealth; scout.team = 1;
+        g.units[scout.id] = scout;
+    }
+    if (pinit(65, &cb) != 0) { std::printf("init65 failed\n"); return 1; }
+    SInitEvent initEvent65{65, &cb, false};
+    pevent(65, EVENT_INIT, &initEvent65);
+    for (int f65 = 0; f65 <= 660; ++f65) {
+        g.frame = f65;
+        advanceWorld();
+        if (f65 == 0) {
+            Unit mex;
+            mex.id = 6590; mex.def = 2; mex.x = 3000.0f; mex.z = 2000.0f;
+            mex.maxHealth = 100.0f; mex.health = 100.0f; mex.team = 2;
+            g.enemyUnits[mex.id] = mex;
+        }
+        if (f65 == 180) g.enemyUnits.clear();
+        SUpdateEvent ev{f65};
+        pevent(65, EVENT_UPDATE, &ev);
+    }
+    pevent(65, EVENT_RELEASE, &rel);
+    prelease(65);
+    bool scoutMem65 = g.logText.find("scout target: remembered armmex") != std::string::npos;
+    bool ok65 = g.badCommands == 0 && scoutMem65;
+    std::printf("contact-memory scenario: scoutRemembered=%d bad=%d\n",
+                int(scoutMem65), g.badCommands);
+    ok = ok && ok65;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

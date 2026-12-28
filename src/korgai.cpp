@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.1";
+static constexpr const char* KORGAI_VERSION = "0.6.2";
 
 class KorgAI {
 public:
@@ -190,6 +190,25 @@ public:
     std::unordered_map<int, int> factoryStopAt;
     int lastFactoryStopLogFrame = -100000;
     int lastBuilderRetreatLogFrame = -100000;
+    struct VisionMapCache {
+        int w = 0, h = 0, mip = 0;
+        std::vector<int> values;
+        bool valid = false;
+    };
+    VisionMapCache losMapCache, radarMapCache;
+    int lastVisionMapFrame = -100000;
+    struct EnemyStructureMemory {
+        int id = -1;
+        int defId = -1;
+        float x = 0.0f, z = 0.0f;
+        int frame = 0;
+        bool radarOnly = false;
+    };
+    std::vector<EnemyStructureMemory> enemyStructureMemory;
+    struct AttackOrigin { float x = 0.0f, z = 0.0f; float weight = 1.0f; int frame = 0; };
+    std::vector<AttackOrigin> attackOrigins;
+    int lastScoutMemoryLogFrame = -100000;
+    int lastRaidMemoryLogFrame = -100000;
     int taskRotation = 0;
     int supportRotation = 0;
     enum class WorkerRole { Support, Extractor, Power, Converter };
@@ -1770,6 +1789,8 @@ public:
             e.maxHealth = maxHealth; e.role = role;
             e.isEconomy = isEconomy; e.isConstructor = isConstructor; e.isExtractor = isExtractor;
             e.isNuke = isNuke; e.isAntiNuke = isAntiNuke;
+            e.seenLos = true; e.radarOnly = false;
+            classifyContact(e.x, e.z, isAir, e.seenLos, e.radarOnly);
             enemies.push_back(e);
         }
     }
@@ -1925,8 +1946,16 @@ public:
             }
             if (!duplicate) {
                 lostStructures.push_back({kv.second.defId, kv.second.x, kv.second.z, frame});
+                noteAttackOrigin(kv.second.x, kv.second.z,
+                                 std::clamp(d.costMetal / 400.0f, 0.6f, 2.0f));
                 addThreatPulse(kv.second.x, kv.second.z,
                                std::max(350.0f, d.costMetal * 0.8f));
+                char slbuf[180];
+                std::snprintf(slbuf, sizeof(slbuf),
+                              "structure lost: %s at (%.0f,%.0f)",
+                              defName(kv.second.defId).c_str(),
+                              kv.second.x, kv.second.z);
+                log(slbuf);
                 if (lostStructures.size() > 64) {
                     lostStructures.erase(lostStructures.begin(),
                                          lostStructures.begin() +
@@ -1938,7 +1967,146 @@ public:
                frame - lostStructures.front().frame > 5400) {
             lostStructures.erase(lostStructures.begin());
         }
+        while (!attackOrigins.empty() &&
+               frame - attackOrigins.front().frame > 5400) {
+            attackOrigins.erase(attackOrigins.begin());
+        }
         trackedBuildings = std::move(current);
+    }
+
+    void noteAttackOrigin(float x, float z, float weight) {
+        for (AttackOrigin& o : attackOrigins) {
+            if (dist2D(o.x, o.z, x, z) < 250.0f) {
+                o.x = x; o.z = z;
+                o.frame = frame;
+                o.weight = std::max(o.weight, weight);
+                return;
+            }
+        }
+        attackOrigins.push_back({x, z, weight, frame});
+        if (attackOrigins.size() > 32) attackOrigins.erase(attackOrigins.begin());
+    }
+
+    float attackOriginBonus(float x, float z, float radius) const {
+        float best = 0.0f;
+        for (const AttackOrigin& o : attackOrigins) {
+            int age = frame - o.frame;
+            if (age < 0 || age > 5400) continue;
+            if (dist2D(o.x, o.z, x, z) > radius) continue;
+            float rec = 1.0f - std::clamp(float(age) / 5400.0f, 0.0f, 1.0f);
+            best = std::max(best, o.weight * rec);
+        }
+        return best;
+    }
+
+    void refreshVisionMaps() {
+        lastVisionMapFrame = frame;
+        auto load = [&](auto getter, auto mipGetter, VisionMapCache& cache) {
+            cache.valid = false;
+            cache.values.clear();
+            cache.w = cache.h = cache.mip = 0;
+            if (!getter) return;
+            int n = getter(aiId, nullptr, 0);
+            if (n <= 0 || n > 4000000) return;
+            int mip = mipGetter ? std::max(0, mipGetter(aiId)) : 0;
+            int sqW = std::max(1, int(std::lround(mapW / 8.0f)));
+            int sqH = std::max(1, int(std::lround(mapH / 8.0f)));
+            int w = std::max(1, sqW >> mip);
+            int h = std::max(1, sqH >> mip);
+            if (w * h != n) return;
+            cache.values.resize(size_t(n));
+            int got = getter(aiId, cache.values.data(), n);
+            if (got <= 0) { cache.values.clear(); return; }
+            cache.values.resize(size_t(std::min(n, got)));
+            cache.w = w; cache.h = h; cache.mip = mip;
+            cache.valid = (int(cache.values.size()) == w * h);
+        };
+        load(cb->Map_getLosMap, cb->Mod_getLosMipLevel, losMapCache);
+        load(cb->Map_getRadarMap, cb->Mod_getRadarMipLevel, radarMapCache);
+    }
+
+    bool sampleVisionMap(const VisionMapCache& cache, float x, float z) const {
+        if (!cache.valid || cache.w <= 0 || cache.h <= 0) return false;
+        int sqx = int(std::floor(x / 8.0f));
+        int sqz = int(std::floor(z / 8.0f));
+        int cx = sqx >> cache.mip;
+        int cz = sqz >> cache.mip;
+        if (cx < 0 || cz < 0 || cx >= cache.w || cz >= cache.h) return false;
+        return cache.values[size_t(cz) * size_t(cache.w) + size_t(cx)] > 0;
+    }
+
+    void classifyContact(float x, float z, bool isAir, bool& seenLos, bool& radarOnly) const {
+        seenLos = true;
+        radarOnly = false;
+        if (isAir) return;
+        bool haveLos = losMapCache.valid;
+        bool haveRadar = radarMapCache.valid;
+        if (!haveLos && !haveRadar) return;
+        bool inLos = haveLos && sampleVisionMap(losMapCache, x, z);
+        bool inRadar = haveRadar && sampleVisionMap(radarMapCache, x, z);
+        if (inLos) {
+            seenLos = true;
+            radarOnly = false;
+        } else if (inRadar) {
+            seenLos = false;
+            radarOnly = true;
+        } else {
+            seenLos = true;
+            radarOnly = false;
+        }
+    }
+
+    void updateEnemyStructureMemory() {
+        for (auto it = enemyStructureMemory.begin();
+             it != enemyStructureMemory.end();) {
+            if (frame - it->frame > 5400) it = enemyStructureMemory.erase(it);
+            else ++it;
+        }
+        for (const EnemyInfo& e : enemies) {
+            auto dit = defs.find(e.def);
+            if (dit == defs.end()) continue;
+            const DefInfo& d = dit->second;
+            if (e.isAir || e.isConstructor || d.costMetal < 25.0f) continue;
+            bool structure = (d.speed <= 1.0f || e.isEconomy || e.isExtractor);
+            if (!structure) continue;
+            bool found = false;
+            for (EnemyStructureMemory& m : enemyStructureMemory) {
+                if (m.id != e.id) continue;
+                m.defId = e.def; m.x = e.x; m.z = e.z;
+                m.frame = frame;
+                m.radarOnly = e.radarOnly;
+                found = true;
+                break;
+            }
+            if (!found) {
+                enemyStructureMemory.push_back({e.id, e.def, e.x, e.z, frame, e.radarOnly});
+                if (enemyStructureMemory.size() > 96) {
+                    enemyStructureMemory.erase(enemyStructureMemory.begin(),
+                                               enemyStructureMemory.begin() +
+                                                   int(enemyStructureMemory.size() - 96));
+                }
+            }
+        }
+    }
+
+    const EnemyStructureMemory* bestRememberedEnemyStructure(float fromX, float fromZ) const {
+        if (enemyStructureMemory.empty()) return nullptr;
+        const EnemyStructureMemory* best = nullptr;
+        float bestScore = 1e30f;
+        for (const EnemyStructureMemory& m : enemyStructureMemory) {
+            auto dit = defs.find(m.defId);
+            if (dit == defs.end()) continue;
+            const DefInfo& d = dit->second;
+            float score = dist2D(fromX, fromZ, m.x, m.z);
+            if (m.radarOnly) score += 180.0f;
+            if (d.extractsMetal > 0.01f) score -= 420.0f;
+            if (d.energyMake > 0.01f || d.energyUpkeep < -0.01f) score -= 260.0f;
+            if (isManufacturingDef(m.defId)) score -= 360.0f;
+            if (d.radarRadius > 0.01f || d.jammerRadius > 0.01f) score -= 120.0f;
+            score += (frame - m.frame) * 0.025f;
+            if (score < bestScore) { bestScore = score; best = &m; }
+        }
+        return best;
     }
 
     // Strongest remembered threat direction around our base. Returns a world
@@ -4561,7 +4729,9 @@ public:
                 }
                 float prot = protectedValueNear(ax, az, coverR);
                 int cov = coveredNear(ax, az, coverR * 0.8f);
-                float val = Market::defenseGapValue(prot, threatAt(ax, az), cov) + bonus;
+                float origin = attackOriginBonus(ax, az, coverR * 1.25f);
+                float val = Market::defenseGapValue(prot, threatAt(ax, az), cov) +
+                            bonus + origin * 180.0f;
                 defAnchors.push_back({ax, az, val});
             };
             float facX = home[0], facZ = home[2];
@@ -4604,6 +4774,12 @@ public:
                 float rec = 1.0f - std::clamp(float(frame - ls.frame) / 3600.0f, 0.0f, 1.0f);
                 addDefAnchor(ls.x, ls.z, 140.0f + rec * (wasDefense ? 280.0f : 180.0f));
                 if (defAnchors.size() >= 44) break;
+            }
+            for (const AttackOrigin& o : attackOrigins) {
+                if (frame - o.frame > 3600) continue;
+                float rec = 1.0f - std::clamp(float(frame - o.frame) / 3600.0f, 0.0f, 1.0f);
+                addDefAnchor(o.x, o.z, 120.0f + rec * 200.0f * o.weight);
+                if (defAnchors.size() >= 52) break;
             }
             std::sort(defAnchors.begin(), defAnchors.end(),
                       [](const DefAnchor& a, const DefAnchor& b) {
@@ -6078,7 +6254,25 @@ public:
             if (!e.isEconomy && !e.isConstructor && !e.isExtractor &&
                 r != int(UnitRole::Other) && r != int(UnitRole::Support) &&
                 r != int(UnitRole::Scout))
-                visibleMix[r] += std::max(10.0f, e.power);
+                visibleMix[r] += std::max(10.0f, e.power) *
+                                 (e.radarOnly ? 0.5f : 1.0f);
+            if (!e.isAir && !e.isConstructor && !e.isEconomy &&
+                !ownUnitGrid.empty()) {
+                gridScratch.clear();
+                ownUnitGrid.query(e.x, e.z, 1000.0f, gridScratch);
+                bool nearOwn = false;
+                for (int idx : gridScratch) {
+                    if (idx < 0 || idx >= int(ownUnits.size())) continue;
+                    const UnitInfo& u = ownUnits[idx];
+                    if (!u.beingBuilt && (u.isFactory || u.isExtractor ||
+                                          u.isDefense || u.isEnergy)) {
+                        if (dist2D(u.x, u.z, e.x, e.z) < 1000.0f) {
+                            nearOwn = true; break;
+                        }
+                    }
+                }
+                if (nearOwn) noteAttackOrigin(e.x, e.z, 0.5f);
+            }
             auto dit = defs.find(e.def);
             if (dit == defs.end()) continue;
             const DefInfo& d = dit->second;
@@ -6797,6 +6991,7 @@ public:
                 float lx = enemyBase[0], ly = enemyBase[1], lz = enemyBase[2];
                 float best = -1.0f;
                 for (const EnemyInfo& e : enemies) {
+                    if (e.radarOnly) continue;
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = std::max(10.0f, e.power);
                     if (e.isEconomy) sc *= 1.5f;
@@ -6844,6 +7039,7 @@ public:
         float tx = enemyBase[0], ty = enemyBase[1], tz = enemyBase[2];
         float bestScore = -1.0f;
         for (const EnemyInfo& e : enemies) {
+            if (e.radarOnly) continue;
             if (e.x <= 0.0f || e.z <= 0.0f) continue;
             float cluster = 0.0f;
             for (const EnemyInfo& o : enemies) {
@@ -7378,6 +7574,21 @@ public:
             sz = scoutPoints[scoutIdx].second;
             sy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, sx, sz) : home[1];
         }
+        if (scouting) {
+            const EnemyStructureMemory* mem = bestRememberedEnemyStructure(home[0], home[2]);
+            if (mem) {
+                sx = mem->x; sz = mem->z;
+                sy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, sx, sz) : home[1];
+                if (frame - lastScoutMemoryLogFrame >= 600) {
+                    lastScoutMemoryLogFrame = frame;
+                    char smbuf[180];
+                    std::snprintf(smbuf, sizeof(smbuf),
+                                  "scout target: remembered %s at (%.0f,%.0f)",
+                                  defName(mem->defId).c_str(), sx, sz);
+                    log(smbuf);
+                }
+            }
+        }
         std::vector<int> scoutIds;
         if (scouting) {
             std::vector<const UnitInfo*> candidates;
@@ -7468,6 +7679,21 @@ public:
                 }
                 if (eco) {
                     rtx = eco->x; rty = eco->y; rtz = eco->z;
+                } else {
+                    const EnemyStructureMemory* mem = bestRememberedEnemyStructure(rcx, rcz);
+                    if (mem) {
+                        rtx = mem->x; rtz = mem->z;
+                        rty = cb->Map_getElevationAt
+                                  ? cb->Map_getElevationAt(aiId, rtx, rtz) : 50.0f;
+                        if (frame - lastRaidMemoryLogFrame >= 600) {
+                            lastRaidMemoryLogFrame = frame;
+                            char rmbuf[180];
+                            std::snprintf(rmbuf, sizeof(rmbuf),
+                                          "raid target: remembered %s at (%.0f,%.0f)",
+                                          defName(mem->defId).c_str(), rtx, rtz);
+                            log(rmbuf);
+                        }
+                    }
                 }
                 raiding = true;
             }
@@ -7557,7 +7783,8 @@ public:
                 }
             }
             for (const EnemyInfo& e : enemies) {
-                // Focus the most killable/high-value visible target near the
+                if (e.radarOnly) continue;
+                // Focus the most killable/high-value LOS target near the
                 // squad; AA-capable squads switch to enemy aircraft first.
                 float frac = (e.maxHealth > 0.0f) ? std::clamp(e.health / e.maxHealth, 0.15f, 1.0f) : 1.0f;
                 float score = dist2D(e.x, e.z, ax, az) * (0.55f + 0.45f * frac);
@@ -7581,6 +7808,7 @@ public:
                 float airBest = -1e30f;
                 float airBestAA = 0.0f;
                 for (const EnemyInfo& e : enemies) {
+                    if (e.radarOnly) continue;
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = 0.0f;
                     if (e.isNuke) sc += 1800.0f;
@@ -7860,10 +8088,12 @@ public:
         collectUnits();
         if (frame == 0 && !rosterLogged0) { rosterLogged0 = true; logRoster("roster@0"); }
         if (frame == 360 && !rosterLogged360) { rosterLogged360 = true; logRoster("roster@360"); }
+        if (lastVisionMapFrame < 0 || frame % 60 == 0) refreshVisionMaps();
         collectEnemies();
         if (!enemies.empty()) lastEnemySeenFrame = frame;
         updateThreatGrid();
         updateStructureMemory();
+        updateEnemyStructureMemory();
         updateStrategyProfile();
         cleanupPending();
 

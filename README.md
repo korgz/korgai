@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.1**
+Version: **0.6.2**
 
 Short name: **KorgAI**
 
@@ -99,6 +99,13 @@ Short name: **KorgAI**
   discounts — instead of summing raw metal cost; air strikes weight nearby AA by its actual AA
   damage. Fallback decisions log `fight estimate: ...`. Heavily damaged units already pull back to
   base for repair, and the home guard/reserve stays behind while waves push.
+- **Vision/contact memory:** uses public `Map_getLosMap` / `Map_getRadarMap` (cached once per two
+  seconds, safe fallback if callbacks are absent) to separate LOS-seen enemy units from radar-only
+  contacts. Precision decisions (focus fire, air strike targets, LRPC/nuke target selection) ignore
+  radar-only units; radar contacts still inform defence and composition memory. Enemy buildings are
+  remembered for three minutes and used as scouting/raid fallback targets (`scout target: remembered`,
+  `raid target: remembered`). Attack-origin history combines enemy sightings near own structures
+  with destroyed-building positions and biases later tower placement.
 - **Loss and attack memory:** destroyed own buildings are remembered without treating intentional
   reclaim as a loss; the attack site gets a short threat pulse, outer extractor spots are reclaimed
   first, and the next wall/AA slot can refill near the old tower or extractor instead of only
@@ -269,13 +276,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.1/` — built AI files
-- `dist/korgai-v0.6.1.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.2/` — built AI files
+- `dist/korgai-v0.6.2.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.1.zip` somewhere.
+2. Extract `dist/korgai-v0.6.2.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -283,7 +290,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.1\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.2\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -308,22 +315,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.1` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.2` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.1\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.2\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.1` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.2` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.1\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.2\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.1**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.2**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.1-0.6.1>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.2-0.6.2>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -968,6 +975,23 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.2 intel / vision / contact memory:
+  - Uses the public `Map_getLosMap` / `Map_getRadarMap` callbacks (cached every 2 s, mip-aware,
+    fallback to flat contacts when absent or dimension-mismatched) to mark enemies as LOS-seen vs
+    radar-only.
+  - Focus fire, air strike targets and LRPC/nuke target selection skip radar-only contacts; radar
+    contacts still count in threat/defence power and composition memory at half weight.
+  - Remembered enemy building list (3-minute window, up to 96 entries): scouting and raiding use
+    remembered extractors/factories/power when no visible economy target exists; reduced
+    composition memory keeps counter-mix after contact loss.
+  - Attack-origin memory from enemy sightings near own structures and destroyed-building positions
+    adds up to 180-weight bonus to defence anchor pricing and extra refill anchors.
+  - `tools/analyze_log.py` now reports build/unit order prefixes, T2 timings, last enemy memory
+    and counts for opening preemption, defence dispatch, air holds/aborts, builder retreats,
+    factory queue clears, structure losses, fight estimates, remembered scout/raid targets.
+  - Added 64th radar-contact and 65th contact-memory scenarios; all 65 pass; warning-clean and
+    ASan/UBSan clean.
+
 - v0.6.1 army response, air safety and builder survival:
   - Proportional defence dispatch: local enemy power vs nearby own army/static defence; small
     raids get the home guard plus a bounded set of nearby responders while the main wave keeps
@@ -1164,7 +1188,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs sixty-three fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs sixty-five fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

@@ -118,6 +118,8 @@ struct EnemyInfo {
     bool isExtractor = false;
     bool isNuke = false;
     bool isAntiNuke = false;
+    bool seenLos = true;
+    bool radarOnly = false;
 };
 
 } // namespace korgai
