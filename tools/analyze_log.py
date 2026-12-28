@@ -59,6 +59,7 @@ EVENT_MARKERS = {
     "antinuke_placement": "KorgAI: antinuke placement:",
     "air_retreat": "KorgAI: air retreat:",
     "resource_share": "KorgAI: resource share:",
+    "raid_choice": "KorgAI: raid target: chose",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

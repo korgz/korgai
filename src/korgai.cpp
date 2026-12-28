@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.16";
+static constexpr const char* KORGAI_VERSION = "0.6.17";
 
 class KorgAI {
 public:
@@ -241,6 +241,7 @@ public:
     int lastNavalLogFrame = -100000;
     int lastAntinukeLogFrame = -100000;
     int lastAirRetreatLogFrame = -100000;
+    int lastRaidChoiceLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -8451,16 +8452,44 @@ public:
                 if (rc > 0) { rcx /= float(rc); rcz /= float(rc); }
                 const EnemyInfo* eco = nullptr;
                 float bestScore = 1e30f;
+                float bestDanger = 0.0f;
                 for (const EnemyInfo& e : enemies) {
                     if (!e.isEconomy) continue;
                     float score = dist2D(e.x, e.z, rcx, rcz);
                     if (e.isConstructor) score -= 500.0f;
                     if (e.isExtractor) score -= 400.0f;
                     score -= std::min(200.0f, e.power * 0.1f);
-                    if (score < bestScore) { bestScore = score; eco = &e; }
+                    // Price nearby enemy defensive cover so raiders prefer a
+                    // safer economy target over one sitting inside a turret
+                    // cluster or AA nest.
+                    float danger = 0.0f;
+                    for (const EnemyInfo& o : enemies) {
+                        if (&o == &e || o.radarOnly || o.isEconomy ||
+                            o.isConstructor || o.isExtractor)
+                            continue;
+                        if (dist2D(e.x, e.z, o.x, o.z) > 900.0f) continue;
+                        auto od = defs.find(o.def);
+                        if (od == defs.end() || !od->second.canAttack) continue;
+                        float w = 300.0f + std::min(400.0f, o.power * 0.5f);
+                        if (od->second.speed <= 1.0f) w += 250.0f;
+                        danger += w;
+                    }
+                    score += danger;
+                    if (score < bestScore) {
+                        bestScore = score; bestDanger = danger; eco = &e;
+                    }
                 }
                 if (eco) {
                     rtx = eco->x; rty = eco->y; rtz = eco->z;
+                    if (frame - lastRaidChoiceLogFrame >= 600) {
+                        lastRaidChoiceLogFrame = frame;
+                        char rcbuf[190];
+                        std::snprintf(rcbuf, sizeof(rcbuf),
+                                      "raid target: chose %s at (%.0f,%.0f) danger=%.0f score=%.0f",
+                                      defName(eco->def).c_str(), rtx, rtz,
+                                      bestDanger, bestScore);
+                        log(rcbuf);
+                    }
                 } else {
                     const EnemyStructureMemory* mem = bestRememberedEnemyStructure(rcx, rcz);
                     if (mem) {

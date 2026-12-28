@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.16/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.17/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4619,6 +4619,52 @@ int main() {
     std::printf("resource-share-critical scenario: shares=%d critical=%d bad=%d\n",
                 g.shareOrders, int(critical85), g.badCommands);
     ok = ok && ok85;
+
+    // Scenario 86: raid target safety pricing. Two visible enemy extractors
+    // are available; the closer one is covered by a defensive tower cluster,
+    // so the raider picks the farther unguarded extractor.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed86 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed86(8610, 6, 1500.0f, 900.0f, 1); // raider away from home guard
+        for (int i = 0; i < 8; ++i)
+            seed86(8620 + i, 18, 420.0f + (i % 4) * 35.0f, 420.0f + (i / 4) * 35.0f, 1);
+        // Closer extractor A guarded by three light AA towers.
+        seed86(8690, 2, 3600.0f, 2200.0f, 2);
+        for (int i = 0; i < 3; ++i)
+            seed86(8691 + i, 19, 3640.0f + i * 45.0f, 2250.0f, 2);
+        // Farther unguarded extractor B.
+        seed86(8699, 2, 4700.0f, 2600.0f, 2);
+    }
+    if (pinit(86, &cb) != 0) { std::printf("init86 failed\n"); return 1; }
+    SInitEvent initEvent86{86, &cb, false};
+    pevent(86, EVENT_INIT, &initEvent86);
+    runFrames(86, 300);
+    pevent(86, EVENT_RELEASE, &rel);
+    prelease(86);
+    bool raidLog86 = g.logText.find("raid target: chose") != std::string::npos;
+    bool pickedB86 = false;
+    auto ft86 = g.fightTargets.find(8610);
+    if (ft86 != g.fightTargets.end()) {
+        float dB = std::sqrt((ft86->second.first - 4700.0f) * (ft86->second.first - 4700.0f) +
+                             (ft86->second.second - 2600.0f) * (ft86->second.second - 2600.0f));
+        pickedB86 = dB < 350.0f;
+    }
+    bool ok86 = g.badCommands == 0 && raidLog86 && pickedB86;
+    float rx86 = -1, rz86 = -1;
+    if (ft86 != g.fightTargets.end()) { rx86 = ft86->second.first; rz86 = ft86->second.second; }
+    std::printf("raid-safety scenario: logged=%d pickedSafe=%d target=(%.0f,%.0f) bad=%d\n",
+                int(raidLog86), int(pickedB86), rx86, rz86, g.badCommands);
+    ok = ok && ok86;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
