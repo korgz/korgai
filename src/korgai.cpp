@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.23";
+static constexpr const char* KORGAI_VERSION = "0.6.24";
 
 class KorgAI {
 public:
@@ -6841,7 +6841,7 @@ public:
     }
 
     void updateStrategyProfile() {
-        int eco = 0, staticDefs = 0;
+        int eco = 0, staticDefs = 0, enemyAirMass = 0;
         bool tech = false;
         float visibleMix[16] = {0.0f};
         for (const EnemyInfo& e : enemies) {
@@ -6875,11 +6875,15 @@ public:
             if (dit == defs.end()) continue;
             const DefInfo& d = dit->second;
             if (d.speed <= 1.0f && d.canAttack) staticDefs++;
+            if (e.isAir) enemyAirMass++;
             if (!e.isEconomy && d.costMetal >= 350.0f && e.role != UnitRole::Other)
                 tech = true;
             if (d.costMetal >= 450.0f && d.canAttack) tech = true;
         }
-        enemyTechSeen = tech;
+        // A mass enemy air force counts as credible tech pressure: pull the
+        // T2 lab emergency gate forward so air plants and AA tiers arrive
+        // before the normal 6:30 transition.
+        enemyTechSeen = tech || enemyAirMass >= 4;
         enemyEcoHeavy = (eco >= 5);
         enemyTurtle = (staticDefs >= 4);
         strategyMode = enemyTechSeen ? 2 : (enemyTurtle ? 3 : (enemyEcoHeavy ? 1 : 0));
