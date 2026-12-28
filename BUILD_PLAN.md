@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.27
+Version: 0.6.28
 Project: `korgai/`
-Package: `dist/korgai-v0.6.27.zip`
+Package: `dist/korgai-v0.6.28.zip`
 
 ## Current build (already in the zip)
 
@@ -77,6 +77,7 @@ Package: `dist/korgai-v0.6.27.zip`
 - [x] v0.6.25: nano towers repair damaged nearby critical buildings when idle
 - [x] v0.6.26: forward field reclaim around far constructors + pre-market field reclaim preemption
 - [x] v0.6.27: value-aware resurrection wreck priority + resurrect priority log
+- [x] v0.6.28: include queued combat roles in multi-factory production portfolio totals
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -162,7 +163,7 @@ Package: `dist/korgai-v0.6.27.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.27.zip
+   dist/korgai-v0.6.28.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -493,4 +494,6 @@ Package: `dist/korgai-v0.6.27.zip`
   jobs for nearby field features, log/analyzer, 95th field-reclaim scenario (95 total).
 - v0.6.27: resurrection value pass: prioritize high-cost/heavy wrecks over closer cheap ones;
   resurrect priority log/analyzer; 96th resurrect-priority scenario (96 total).
+- v0.6.28: production coordination pass: queued combat roles included in roleHave so factories
+  avoid duplicate role overshoot; 97th queued-role-balance scenario (97 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

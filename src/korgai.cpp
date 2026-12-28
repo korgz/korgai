@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.27";
+static constexpr const char* KORGAI_VERSION = "0.6.28";
 
 class KorgAI {
 public:
@@ -7548,6 +7548,26 @@ public:
                         if (dit == defs.end()) continue;
                         int r = std::clamp(int(dit->second.role), 0, 15);
                         roleHave[r] += dit->second.costMetal;
+                    }
+                    // Include already-queued combat units in role totals so
+                    // multiple factories in the same tick do not all chase the
+                    // same missing role and overshoot its gap together.
+                    if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
+                        for (const UnitInfo& qf : ownUnits) {
+                            if (!qf.isFactory || qf.beingBuilt) continue;
+                            int qn = std::min(8, cb->Unit_getCurrentCommands(aiId, qf.id));
+                            for (int qi = 0; qi < qn; ++qi) {
+                                int cid = cb->Unit_CurrentCommand_getId(aiId, qf.id, qi);
+                                if (cid >= 0) continue;
+                                auto qd = defs.find(-cid);
+                                if (qd == defs.end()) continue;
+                                const DefInfo& dd = qd->second;
+                                if (dd.isBuilder || !dd.canAttack || dd.speed <= 0.0f)
+                                    continue;
+                                int r = std::clamp(int(dd.role), 0, 15);
+                                roleHave[r] += std::max(0.0f, dd.costMetal);
+                            }
+                        }
                     }
                     float enemyRoleTotal = 0.0f;
                     for (int r = 0; r < 16; ++r) {

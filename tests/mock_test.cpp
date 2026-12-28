@@ -1234,7 +1234,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.27/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.28/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5117,6 +5117,57 @@ int main() {
     std::printf("resurrect-priority scenario: pickedHeavy=%d logged=%d bad=%d\n",
                 int(pickedHeavy96), int(rezLog96), g.badCommands);
     ok = ok && ok96;
+
+    // Scenario 97: multi-factory queued-role balancing. Once scripted opening
+    // rhythms are exhausted, several factories must see each other's queued
+    // combat roles instead of all duplicating the same missing role.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 300.0f; g.energyIncome = 4000.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed97 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed97(9700 + i, 3, 500.0f + i * 260.0f, 320.0f + (i % 2) * 100.0f);
+        seed97(9710, 12, 550.0f, 650.0f);
+        seed97(9711, 16, 700.0f, 650.0f);
+        seed97(9712, 2, 300.0f, 600.0f);
+        seed97(9713, 4, 300.0f, 750.0f);
+        seed97(9714, 5, 420.0f, 700.0f);
+        seed97(9715, 5, 460.0f, 700.0f);
+    }
+    if (pinit(97, &cb) != 0) { std::printf("init97 failed\n"); return 1; }
+    SInitEvent initEvent97{97, &cb, false};
+    pevent(97, EVENT_INIT, &initEvent97);
+    runFrames(97, 2400);
+    pevent(97, EVENT_RELEASE, &rel);
+    prelease(97);
+    std::map<int, int> roleQ97;
+    int queued97 = 0;
+    for (auto& q : g.factoryQueue) {
+        auto dit = g.defs.find(q.second);
+        if (dit == g.defs.end() || dit->second.builder) continue;
+        int r = int(dit->second.attack ? 1 : 0);
+        (void)r;
+        queued97++;
+    }
+    // Count how many factories hold at least one combat slot and distinct defs.
+    std::set<int> defs97;
+    for (auto& q : g.factoryQueue) {
+        auto dit = g.defs.find(q.second);
+        if (dit == g.defs.end() || dit->second.builder) continue;
+        defs97.insert(q.second);
+    }
+    bool ok97 = g.badCommands == 0 && queued97 >= 2 && defs97.size() >= 2;
+    std::printf("queued-role-balance scenario: queued=%d distinctDefs=%zu bad=%d\n",
+                queued97, defs97.size(), g.badCommands);
+    ok = ok && ok97;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
