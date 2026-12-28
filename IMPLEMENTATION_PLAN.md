@@ -93,7 +93,7 @@ copied and no external AI names are referenced in the shipped AI.
 ## P2 - Air, water, strategic, team play
 
 - [x] Coordinated air wings: mass, strike economy/AA gaps, return/regroup.
-- [x] Water shipyard/defense/air response on relevant maps.
+- [x] Water shipyard/coastal defense and dedicated naval combat-group targeting/patrol on relevant maps.
 - [x] Nuke salvo timing, anti-nuke stockpile, LRPC battery focus, jammers and
       uncovered-value shield-network placement (front/economy/approach anchors).
 - [x] Public-callback ally coordination: duplicate extractor races, allied

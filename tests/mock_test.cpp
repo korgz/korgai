@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.10/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.11/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4357,6 +4357,48 @@ int main() {
     std::printf("ally-defense scenario: logged=%d sent=%d bad=%d\n",
                 int(allyLog79), int(sent79), g.badCommands);
     ok = ok && ok79;
+
+    // Scenario 80: naval group targeting. A water-only combat ship must fight
+    // a visible enemy ship in the water and log the naval group, instead of
+    // receiving a land-army target.
+    g = World{};
+    setupDefs();
+    g.mapW = 5000.0f; g.mapH = 3600.0f;
+    g.hasWater = true; g.waterStartX = 900.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 600.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit yard;
+        yard.id = 8000; yard.def = 40; yard.x = 1500.0f; yard.y = -50.0f; yard.z = 1500.0f;
+        yard.maxHealth = g.defs[40].health; yard.health = yard.maxHealth; yard.team = 1;
+        g.units[yard.id] = yard;
+        Unit foeShip;
+        foeShip.id = 8090; foeShip.def = 41; foeShip.x = 3000.0f; foeShip.y = -50.0f;
+        foeShip.z = 1500.0f; foeShip.maxHealth = g.defs[41].health;
+        foeShip.health = foeShip.maxHealth; foeShip.team = 2;
+        g.enemyUnits[foeShip.id] = foeShip;
+    }
+    if (pinit(80, &cb) != 0) { std::printf("init80 failed\n"); return 1; }
+    SInitEvent initEvent80{80, &cb, false};
+    pevent(80, EVENT_INIT, &initEvent80);
+    runFrames(80, 1200);
+    pevent(80, EVENT_RELEASE, &rel);
+    prelease(80);
+    bool navalLog80 = g.logText.find("naval group:") != std::string::npos;
+    bool ship81 = false;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 41 && kv.second.def != 42) continue;
+        auto ft = g.fightTargets.find(kv.second.id);
+        if (ft == g.fightTargets.end()) continue;
+        float d = std::sqrt((ft->second.first - 3000.0f) * (ft->second.first - 3000.0f) +
+                            (ft->second.second - 1500.0f) * (ft->second.second - 1500.0f));
+        if (d < 350.0f && ft->second.first > 900.0f) ship81 = true;
+    }
+    bool ok80 = g.badCommands == 0 && navalLog80 && ship81;
+    std::printf("naval-group scenario: logged=%d targeted=%d bad=%d\n",
+                int(navalLog80), int(ship81), g.badCommands);
+    ok = ok && ok80;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

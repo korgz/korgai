@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.10";
+static constexpr const char* KORGAI_VERSION = "0.6.11";
 
 class KorgAI {
 public:
@@ -238,6 +238,7 @@ public:
     int lastShieldLogFrame = -100000;
     int lastDefenseTierLogFrame = -100000;
     int lastAllyDefenseLogFrame = -100000;
+    int lastNavalLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -8590,6 +8591,60 @@ public:
             }
         }
 
+        // Naval group: water-only combat units get their own water target
+        // (visible enemy ships or water-borne targets) or patrol the local
+        // water point, instead of being ordered to drive onto land with the
+        // ground army.
+        int ownNaval = 0;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || !u.isCombat) continue;
+            if (isWaterOnlyDef(u.def)) ownNaval++;
+        }
+        const EnemyInfo* navalTarget = nullptr;
+        float navalRallyX = waterPoint[0], navalRallyZ = waterPoint[1];
+        if (ownNaval > 0) {
+            if (!hasWaterNear) {
+                float sx = 0, sz = 0; int n = 0;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt || !u.isCombat || !isWaterOnlyDef(u.def)) continue;
+                    sx += u.x; sz += u.z; n++;
+                }
+                if (n > 0) { navalRallyX = sx / n; navalRallyZ = sz / n; }
+            } else {
+                float dx = waterPoint[0] - home[0], dz = waterPoint[1] - home[2];
+                float len = std::sqrt(dx * dx + dz * dz);
+                if (len > 1.0f) {
+                    navalRallyX = std::clamp(waterPoint[0] + dx / len * 140.0f,
+                                             240.0f, mapW - 240.0f);
+                    navalRallyZ = std::clamp(waterPoint[1] + dz / len * 140.0f,
+                                             240.0f, mapH - 240.0f);
+                }
+            }
+            float bestNavalD = 1e30f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.radarOnly || e.isAir) continue;
+                bool waterEnemy = isWaterOnlyDef(e.def);
+                if (!waterEnemy && cb->Map_getElevationAt &&
+                    cb->Map_getElevationAt(aiId, e.x, e.z) < -1.0f)
+                    waterEnemy = true;
+                if (!waterEnemy) continue;
+                float d = dist2D(e.x, e.z, navalRallyX, navalRallyZ);
+                if (d > 6500.0f) continue;
+                if (d < bestNavalD) { bestNavalD = d; navalTarget = &e; }
+            }
+            if (frame - lastNavalLogFrame >= 900) {
+                lastNavalLogFrame = frame;
+                char nvbuf[190];
+                std::snprintf(nvbuf, sizeof(nvbuf),
+                              "naval group: ships=%d target=%s at (%.0f,%.0f) water=(%.0f,%.0f)",
+                              ownNaval, navalTarget ? "enemy" : "patrol",
+                              navalTarget ? navalTarget->x : navalRallyX,
+                              navalTarget ? navalTarget->z : navalRallyZ,
+                              waterPoint[0], waterPoint[1]);
+                log(nvbuf);
+            }
+        }
+
         // Explicit squad ownership for this tick: each mobile combat unit gets
         // one role; assignment precedence matches the dispatch order below so
         // overlapping candidates never receive two conflicting roles.
@@ -8626,8 +8681,17 @@ public:
 
         for (const UnitInfo& u : ownUnits) {
             if (!u.isCombat || u.beingBuilt) continue;
+            bool unitAirNow = false;
+            bool unitCanHitAir = false;
+            bool unitNaval = false;
+            if (auto dit = defs.find(u.def); dit != defs.end()) {
+                unitAirNow = dit->second.isAir;
+                unitCanHitAir = (u.role == UnitRole::AntiAir ||
+                                 dit->second.aaDps > 0.01f);
+                unitNaval = isWaterOnlyDef(u.def);
+            }
 
-            if (retreatOrderFrame == frame && !defend) {
+            if (retreatOrderFrame == frame && !defend && !unitNaval) {
                 float rgx = rally[0], rgz = rally[2];
                 rallyPointForUnit(u, rgx, rgz);
                 float rgy = cb->Map_getElevationAt
@@ -8637,22 +8701,29 @@ public:
                 continue;
             }
             // Micro-level survival: heavily damaged units pull back to the
-            // base edge and wait for repair instead of feeding the enemy.
+            // base edge (or the naval rally point) and wait for repair.
             if (u.maxHealth > 0.0f) {
                 float threshold = (u.role == UnitRole::Heavy) ? 0.28f : 0.35f;
                 if (u.health < u.maxHealth * threshold) {
-                    if (dist2D(u.x, u.z, home[0], home[2]) > 300.0f && u.commands == 0) {
-                        issueFight(u.id, home[0], home[1], home[2]);
+                    float rX = unitNaval ? navalRallyX : home[0];
+                    float rZ = unitNaval ? navalRallyZ : home[2];
+                    if (dist2D(u.x, u.z, rX, rZ) > 300.0f && u.commands == 0) {
+                        float rY = cb->Map_getElevationAt
+                                       ? cb->Map_getElevationAt(aiId, rX, rZ)
+                                       : home[1];
+                        issueFight(u.id, rX, rY, rZ);
                     }
                     continue;
                 }
             }
-            bool unitAirNow = false;
-            bool unitCanHitAir = false;
-            if (auto dit = defs.find(u.def); dit != defs.end()) {
-                unitAirNow = dit->second.isAir;
-                unitCanHitAir = (u.role == UnitRole::AntiAir ||
-                                 dit->second.aaDps > 0.01f);
+            if (unitNaval) {
+                float ntx = navalTarget ? navalTarget->x : navalRallyX;
+                float ntz = navalTarget ? navalTarget->z : navalRallyZ;
+                float nty = cb->Map_getElevationAt
+                                ? cb->Map_getElevationAt(aiId, ntx, ntz) : 0.0f;
+                if (dist2D(u.x, u.z, ntx, ntz) > 120.0f || (navalTarget && u.commands == 0))
+                    issueFight(u.id, ntx, nty, ntz);
+                continue;
             }
             if (unitAirNow && unitCanHitAir && airInterceptId >= 0 &&
                 !builderEscorts.count(u.id)) {

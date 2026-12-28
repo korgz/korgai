@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.10
+Version: 0.6.11
 Project: `korgai/`
-Package: `dist/korgai-v0.6.10.zip`
+Package: `dist/korgai-v0.6.11.zip`
 
 ## Current build (already in the zip)
 
@@ -60,6 +60,7 @@ Package: `dist/korgai-v0.6.10.zip`
 - [x] v0.6.9: elite T2/T3 ground and AA tower tier detection/selection; value + threat priced AA
       anchor demand; corrected elite-AA accounting
 - [x] v0.6.10: allied static-structure observation and quiet-base ally defense support dispatch
+- [x] v0.6.11: dedicated naval group target/patrol handling for water-only combat ships
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -145,7 +146,7 @@ Package: `dist/korgai-v0.6.10.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.10.zip
+   dist/korgai-v0.6.11.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -434,4 +435,7 @@ Package: `dist/korgai-v0.6.10.zip`
   visible attacker on a nearby ally structure only when own base is quiet and main wave is not
   attacking; exclude support units from main wave; ally defense log/analyzer; 79th ally-defense
   scenario (79 total).
+- v0.6.11: naval control pass: water-only combat ships target visible enemy ships/water targets
+  or patrol a water rally near the shipyard, skip land rally/water-corridor logic, retreat to the
+  water rally when damaged; naval group log/analyzer; 80th naval-group scenario (80 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
