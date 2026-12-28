@@ -68,6 +68,7 @@ EVENT_MARKERS = {
     "nano_repair": "KorgAI: nano repair:",
     "field_reclaim": "KorgAI: field reclaim:",
     "resurrect_priority": "KorgAI: resurrect priority:",
+    "antinuke_reserve": "KorgAI: antinuke reserve:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

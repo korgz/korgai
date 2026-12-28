@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.33/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.34/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5424,6 +5424,44 @@ int main() {
     std::printf("memory-safety scenario: pickedSafe=%d bad=%d\n",
                 int(scoutSafe102), g.badCommands);
     ok = ok && ok102;
+
+    // Scenario 103: anti-nuke stockpile scales with visible enemy nuke silos.
+    // Two enemy silos raise the reserve target to 14 rounds (stockpile queue
+    // steps of 5 -> 15 stocked), and the reserve choice is logged.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit anti;
+        anti.id = 10300; anti.def = 36; anti.x = 500.0f; anti.y = 50.0f; anti.z = 320.0f;
+        anti.maxHealth = g.defs[36].health; anti.health = anti.maxHealth; anti.team = 1;
+        anti.stockpile = 0;
+        g.units[anti.id] = anti;
+        for (int i = 0; i < 2; ++i) {
+            Unit silo;
+            silo.id = 10390 + i; silo.def = 37;
+            silo.x = 3500.0f + i * 120.0f; silo.y = 50.0f; silo.z = 2500.0f;
+            silo.maxHealth = g.defs[37].health; silo.health = silo.maxHealth; silo.team = 2;
+            g.enemyUnits[silo.id] = silo;
+        }
+    }
+    if (pinit(103, &cb) != 0) { std::printf("init103 failed\n"); return 1; }
+    SInitEvent initEvent103{103, &cb, false};
+    pevent(103, EVENT_INIT, &initEvent103);
+    runFrames(103, 180);
+    pevent(103, EVENT_RELEASE, &rel);
+    prelease(103);
+    int antiStock103 = 0;
+    auto ait103 = g.units.find(10300);
+    if (ait103 != g.units.end()) antiStock103 = ait103->second.stockpile;
+    bool reserveLog103 = g.logText.find("antinuke reserve:") != std::string::npos;
+    bool ok103 = g.badCommands == 0 && antiStock103 >= 14 && reserveLog103;
+    std::printf("antinuke-stockpile scenario: stock=%d logged=%d bad=%d\n",
+                antiStock103, int(reserveLog103), g.badCommands);
+    ok = ok && ok103;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.33";
+static constexpr const char* KORGAI_VERSION = "0.6.34";
 
 class KorgAI {
 public:
@@ -250,6 +250,7 @@ public:
     int lastNanoRepairLogFrame = -100000;
     int lastFieldReclaimLogFrame = -100000;
     int lastResurrectLogFrame = -100000;
+    int lastAntinukeReserveLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -7865,6 +7866,9 @@ public:
                 lastLrpcFocusFrame = frame;
             }
         }
+        int enemyNukesVisible = 0;
+        for (const EnemyInfo& e : enemies)
+            if (e.isNuke && !e.radarOnly) enemyNukesVisible++;
         std::vector<int> readyNukes;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || u.stunned) continue;
@@ -7876,7 +7880,16 @@ public:
                 continue;
             int stock = cb->Unit_getStockpile ? cb->Unit_getStockpile(aiId, u.id) : 0;
             int queued = cb->Unit_getStockpileQueued ? cb->Unit_getStockpileQueued(aiId, u.id) : 0;
-            int wantStock = isAnti ? 10 : 4;
+            int wantStock = isNuke ? 4
+                                   : std::clamp(8 + enemyNukesVisible * 3, 8, 20);
+            if (isAnti && frame - lastAntinukeReserveLogFrame >= 600) {
+                lastAntinukeReserveLogFrame = frame;
+                char anrbuf[170];
+                std::snprintf(anrbuf, sizeof(anrbuf),
+                              "antinuke reserve: target=%d enemyNukes=%d stock=%d/%d",
+                              wantStock, enemyNukesVisible, stock, stock + queued);
+                log(anrbuf);
+            }
             if (stock + queued < wantStock) {
                 if (cb->Unit_getStockpile && cb->Unit_getStockpileQueued) {
                     issueStockpile(u.id, true);

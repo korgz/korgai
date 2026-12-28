@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.33
+Version: 0.6.34
 Project: `korgai/`
-Package: `dist/korgai-v0.6.33.zip`
+Package: `dist/korgai-v0.6.34.zip`
 
 ## Current build (already in the zip)
 
@@ -83,6 +83,7 @@ Package: `dist/korgai-v0.6.33.zip`
 - [x] v0.6.31: energy-stalled factory selection includes energy cost to prefer low-energy units
 - [x] v0.6.32: ground focus prioritizes enemy shields, nuke silos and anti-nukes
 - [x] v0.6.33: remembered enemy target scoring penalizes threat-memory clusters
+- [x] v0.6.34: anti-nuke stockpile target scales with visible enemy nuke silos
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -168,7 +169,7 @@ Package: `dist/korgai-v0.6.33.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.33.zip
+   dist/korgai-v0.6.34.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -511,4 +512,6 @@ Package: `dist/korgai-v0.6.33.zip`
   ground-focus-strategic scenario (101 total).
 - v0.6.33: scouting safety pass: threat-memory penalty and shield bonus for remembered enemy
   structures; 102nd memory-safety scenario (102 total).
+- v0.6.34: strategic defense reserve pass: scaled anti-nuke stockpile target and log/analyzer;
+  103rd antinuke-stockpile scenario (103 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
