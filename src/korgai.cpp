@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.29";
+static constexpr const char* KORGAI_VERSION = "0.6.30";
 
 class KorgAI {
 public:
@@ -7645,6 +7645,19 @@ public:
                         float score = efficiency * (0.35f + 1.65f * gapFactor) *
                                       (0.5f + targetW[r]);
                         score *= Production::counterMixBonus(cd.role, enemyRole);
+                        // Once T2 land production stands, T1 labs act as a
+                        // cheap fodder/meat-shield stream: favor low-cost
+                        // raider/riot bodies and leave heavies/artillery to T2.
+                        if (u.def == factoryDef && nAdvFactoryOwned >= 1) {
+                            score *= std::clamp(220.0f / std::max(50.0f, cd.costMetal),
+                                                0.55f, 1.45f);
+                            if (cd.role == UnitRole::Raider || cd.role == UnitRole::Riot)
+                                score *= 1.25f;
+                            else if (cd.role == UnitRole::Heavy ||
+                                     cd.role == UnitRole::Artillery ||
+                                     cd.role == UnitRole::Skirmish)
+                                score *= 0.70f;
+                        }
                         if (score > bestScore || (std::fabs(score - bestScore) < 1e-5f &&
                                                   cd.costMetal < defs[bestId].costMetal)) {
                             bestScore = score; bestId = id;

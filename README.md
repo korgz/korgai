@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.29**
+Version: **0.6.30**
 
 Short name: **KorgAI**
 
@@ -226,6 +226,9 @@ Short name: **KorgAI**
 - **Air plant hold retreat:** aircraft held from a risky strike now return to the nearest own air
   plant instead of the land base center when a plant exists (home fallback), sharing the same
   nearest-plant helper as damaged-aircraft retreat.
+- **T1 fodder bias after T2:** once a T2 land lab stands, T1 labs favor low-cost
+  raider/riot bodies as a meat-shield stream and de-emphasize heavy/artillery/skirmish units,
+  leaving high-tier damage to T2 production.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -392,13 +395,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.29/` — built AI files
-- `dist/korgai-v0.6.29.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.30/` — built AI files
+- `dist/korgai-v0.6.30.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.29.zip` somewhere.
+2. Extract `dist/korgai-v0.6.30.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -406,7 +409,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.29\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.30\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -431,22 +434,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.29` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.30` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.29\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.30\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.29` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.30` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.29\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.30\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.29**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.30**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.29-0.6.29>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.30-0.6.30>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1091,6 +1094,11 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.30 T1 fodder bias after T2:
+  - T1 land labs bias portfolio selection toward cheap units and raider/riot roles once a T2 land
+    lab exists, while discounting heavy/artillery/skirmish picks.
+  - Added 99th t1-fodder-bias scenario; all 99 pass; warning-clean.
+
 - v0.6.29 air plant hold retreat:
   - Added nearest-air-plant helper shared by damaged aircraft retreat and air-strike hold return.
   - Added 98th air-hold-retreat scenario; all 98 pass; warning-clean.
@@ -1509,7 +1517,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs ninety-eight fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs ninety-nine fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

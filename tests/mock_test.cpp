@@ -125,6 +125,7 @@ struct World {
     std::map<int, std::pair<float, float>> attackAreaTargets;
     std::map<int, std::pair<float, float>> fightTargets;
     std::map<int, int> repairTargets;
+    std::map<int, std::vector<std::pair<int, int>>> factoryOrdersByFactory;
     std::vector<std::pair<float, float>> resurrectTargets;
     int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
@@ -391,6 +392,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
             // Factory production is handled through factoryQueue only; it does
             // not also create a ground-builder Order.
             g.factoryQueue.push_back({c->unitId, c->toBuildUnitDefId});
+            g.factoryOrdersByFactory[c->unitId].push_back({c->toBuildUnitDefId, g.frame});
             if (g.factoryQueue.size() == 1) g.factoryFinish[c->unitId] = g.frame + g.factoryBuildFrames;
         }
         if (c->toBuildUnitDefId == 3) g.labOrders++;
@@ -1234,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.29/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.30/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5212,6 +5214,65 @@ int main() {
     std::printf("air-hold-retreat scenario: held=%d toPlant=%d moves=%d bad=%d\n",
                 int(held98), int(movedToPlant98), g.moveOrders, g.badCommands);
     ok = ok && ok98;
+
+    // Scenario 99: T1 fodder bias once T2 land production stands. Late T1 lab
+    // orders should favor cheap raider bodies over heavier assault units.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 300.0f; g.energyIncome = 4000.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid99 = 9900;
+        auto seed99 = [&](int def, float x, float z) {
+            Unit u; u.id = nid99++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+            return u.id;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed99(3, 500.0f + i * 260.0f, 320.0f + (i % 2) * 100.0f);
+        seed99(13, 700.0f, 600.0f);
+        for (int i = 0; i < 4; ++i)
+            seed99(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 10; ++i)
+            seed99(4, 1100.0f + (i % 5) * 65.0f, 460.0f + (i / 5) * 65.0f);
+        for (int i = 0; i < 5; ++i)
+            seed99(31, 1450.0f + (i % 3) * 65.0f, 500.0f + (i / 3) * 65.0f);
+        for (int i = 0; i < 12; ++i)
+            seed99(16, 1650.0f + (i % 4) * 50.0f, 750.0f + (i / 4) * 50.0f);
+        for (int i = 0; i < 11; ++i)
+            seed99(23, 1850.0f + (i % 4) * 65.0f, 1050.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 9; ++i)
+            seed99(7, 850.0f + (i % 3) * 75.0f, 1150.0f + (i / 3) * 75.0f);
+        seed99(12, 650.0f, 650.0f);
+        seed99(5, 420.0f, 700.0f);
+        seed99(5, 460.0f, 700.0f);
+    }
+    if (pinit(99, &cb) != 0) { std::printf("init99 failed\n"); return 1; }
+    SInitEvent initEvent99{99, &cb, false};
+    pevent(99, EVENT_INIT, &initEvent99);
+    runFrames(99, 2400);
+    pevent(99, EVENT_RELEASE, &rel);
+    prelease(99);
+    int cheapRaiders99 = 0, otherCombat99 = 0;
+    for (auto& kv : g.factoryOrdersByFactory) {
+        auto fit = g.units.find(kv.first);
+        if (fit == g.units.end() || fit->second.def != 3) continue;
+        for (const auto& of : kv.second) {
+            if (of.second < 1200) continue;
+            auto dit = g.defs.find(of.first);
+            if (dit == g.defs.end() || dit->second.builder) continue;
+            if (dit->second.metal <= 80.0f) cheapRaiders99++;
+            else otherCombat99++;
+        }
+    }
+    bool ok99 = g.badCommands == 0 && cheapRaiders99 >= 4 &&
+                cheapRaiders99 > otherCombat99;
+    std::printf("t1-fodder-bias scenario: cheap=%d other=%d bad=%d\n",
+                cheapRaiders99, otherCombat99, g.badCommands);
+    ok = ok && ok99;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
