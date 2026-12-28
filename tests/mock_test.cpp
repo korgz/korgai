@@ -119,6 +119,7 @@ struct World {
     int buildOrders = 0, fightOrders = 0, chatCount = 0, badCommands = 0, reclaimOrders = 0;
     int fightBusyFrames = 300;
     int attackUnitOrders = 0;
+    std::map<int, int> attackTargetCounts;
     int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
@@ -469,6 +470,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         uit->second.busyUntil = g.frame + 300;
         g.fightOrders++;
         g.attackUnitOrders++;
+        g.attackTargetCounts[c->toAttackUnitId]++;
         return 0;
     }
     if (topic == COMMAND_UNIT_FIGHT) {
@@ -1161,7 +1163,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.3/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.4/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3751,6 +3753,125 @@ int main() {
     std::printf("builder-escort scenario: assigned=%d guards=%d stops=%d bad=%d\n",
                 int(escortAssigned67), g.guardOrders, g.stopOrders, g.badCommands);
     ok = ok && ok67;
+
+    // Scenario 68: fight ledger calibration. While own and LOS enemy combat
+    // units are engaged, enemy health falls much faster than own health; after
+    // disengaging, the ledger records the exchange and lowers the attack
+    // retreat ratio in bounded steps.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed68 = [&](int id, int def, float x, float z, int team, float hp) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = hp; u.health = hp; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed68(6810, 6, 900.0f, 620.0f, 1, 600.0f);
+        seed68(6811, 6, 960.0f, 650.0f, 1, 600.0f);
+        seed68(6890, 18, 1150.0f, 720.0f, 2, 5000.0f);
+    }
+    if (pinit(68, &cb) != 0) { std::printf("init68 failed\n"); return 1; }
+    SInitEvent initEvent68{68, &cb, false};
+    pevent(68, EVENT_INIT, &initEvent68);
+    for (int f68 = 0; f68 <= 1260; ++f68) {
+        g.frame = f68;
+        advanceWorld();
+        if (f68 <= 600) {
+            for (int id : {6810, 6811}) {
+                auto it = g.units.find(id);
+                if (it != g.units.end()) it->second.health -= 0.3f;
+            }
+            auto eit = g.enemyUnits.find(6890);
+            if (eit != g.enemyUnits.end()) eit->second.health -= 5.0f;
+        }
+        if (f68 == 601) g.enemyUnits.clear();
+        SUpdateEvent ev{f68};
+        pevent(68, EVENT_UPDATE, &ev);
+    }
+    pevent(68, EVENT_RELEASE, &rel);
+    prelease(68);
+    bool ledger68 = g.logText.find("fight ledger:") != std::string::npos &&
+                    g.logText.find("threshold=1.43") != std::string::npos;
+    bool ok68 = g.badCommands == 0 && ledger68;
+    std::printf("fight-ledger scenario: logged=%d bad=%d\n",
+                int(ledger68), g.badCommands);
+    ok = ok && ok68;
+
+    // Scenario 69: focus target priority. A visible armed defender slightly
+    // farther away must be focused before a closer unarmed structure.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4000.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    for (int i = 0; i < 4; ++i) {
+        Unit u;
+        u.id = 690 + i; u.def = 6;
+        u.x = 830.0f + i * 20.0f; u.y = 50.0f; u.z = 610.0f;
+        u.maxHealth = 100.0f; u.health = 100.0f; u.team = 1;
+        g.units[u.id] = u;
+    }
+    {
+        Unit armed;
+        armed.id = 6991; armed.def = 19; armed.x = 5000.0f; armed.y = 50.0f;
+        armed.z = 3000.0f; armed.maxHealth = 220.0f; armed.health = 220.0f; armed.team = 2;
+        g.enemyUnits[armed.id] = armed;
+        Unit unarmed;
+        unarmed.id = 6992; unarmed.def = 4; unarmed.x = 4970.0f; unarmed.y = 50.0f;
+        unarmed.z = 3000.0f; unarmed.maxHealth = 100.0f; unarmed.health = 100.0f; unarmed.team = 2;
+        g.enemyUnits[unarmed.id] = unarmed;
+    }
+    if (pinit(69, &cb) != 0) { std::printf("init69 failed\n"); return 1; }
+    SInitEvent initEvent69{69, &cb, false};
+    pevent(69, EVENT_INIT, &initEvent69);
+    runFrames(69, 240);
+    pevent(69, EVENT_RELEASE, &rel);
+    prelease(69);
+    int armedHits69 = 0, unarmedHits69 = 0;
+    auto a69 = g.attackTargetCounts.find(6991);
+    if (a69 != g.attackTargetCounts.end()) armedHits69 = a69->second;
+    auto u69 = g.attackTargetCounts.find(6992);
+    if (u69 != g.attackTargetCounts.end()) unarmedHits69 = u69->second;
+    bool ok69 = g.badCommands == 0 && armedHits69 >= 1 &&
+                armedHits69 > unarmedHits69;
+    std::printf("target-priority scenario: armedHits=%d unarmedHits=%d bad=%d\n",
+                armedHits69, unarmedHits69, g.badCommands);
+    ok = ok && ok69;
+
+    // Scenario 70: squad role ownership. A permanent visible threat near a far
+    // builder keeps one raider as its escort; periodic army role logs must
+    // report exactly one escort role for it.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed70 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed70(7000, 3, 450.0f, 320.0f, 1);
+        seed70(7010, 5, 2800.0f, 2200.0f, 1);
+        seed70(7011, 6, 2700.0f, 2100.0f, 1);
+        seed70(7090, 18, 3900.0f, 2900.0f, 2);
+    }
+    if (pinit(70, &cb) != 0) { std::printf("init70 failed\n"); return 1; }
+    SInitEvent initEvent70{70, &cb, false};
+    pevent(70, EVENT_INIT, &initEvent70);
+    runFrames(70, 1000);
+    pevent(70, EVENT_RELEASE, &rel);
+    prelease(70);
+    bool roles70 = g.logText.find("escort=1") != std::string::npos &&
+                   g.logText.find("army roles:") != std::string::npos;
+    bool ok70 = g.badCommands == 0 && roles70;
+    std::printf("role-ownership scenario: escortRoleLogged=%d bad=%d\n",
+                int(roles70), g.badCommands);
+    ok = ok && ok70;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

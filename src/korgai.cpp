@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.3";
+static constexpr const char* KORGAI_VERSION = "0.6.4";
 
 class KorgAI {
 public:
@@ -212,6 +212,15 @@ public:
     int crewJoinLogCount = 0;
     int lastEscortLogFrame = -100000;
     std::unordered_map<int, int> builderEscorts;
+    float fightRetreatRatio = 1.45f;
+    std::unordered_map<int, float> prevOwnCombatHealth;
+    std::unordered_map<int, float> prevEnemyLosHealth;
+    float ledgerOwnLost = 0.0f, ledgerEnemyLost = 0.0f;
+    int ledgerFrames = 0, ledgerQuietFrames = 0;
+    bool ledgerActive = false;
+    int lastFightLedgerLogFrame = -100000;
+    int lastArmyRoleLogFrame = -100000;
+    std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
     enum class WorkerRole { Support, Extractor, Power, Converter };
@@ -7299,6 +7308,101 @@ public:
         }
     }
 
+    // Lightweight fight ledger: watch own combat health and LOS enemy health
+    // while forces are in contact, then nudge the fallback ratio within a
+    // bounded range based on the observed health exchange.
+    void updateFightLedger() {
+        auto enemyCombat = [&](const EnemyInfo& e) -> bool {
+            if (e.radarOnly || e.isEconomy || e.isConstructor || e.isExtractor)
+                return false;
+            auto dit = defs.find(e.def);
+            if (dit == defs.end()) return true;
+            const DefInfo& d = dit->second;
+            return d.canAttack &&
+                   (d.weaponRange > 1.0f || d.dps > 0.01f || d.aaDps > 0.01f);
+        };
+        std::unordered_map<int, float> ownNow, enemyNow;
+        float ownSum = 0.0f, enemySum = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (!u.isCombat || u.beingBuilt || u.isMobileBuilder) continue;
+            float hp = (u.maxHealth > 0.0f && u.health > 0.0f)
+                           ? std::min(u.health, u.maxHealth) : 0.0f;
+            if (hp <= 0.0f) continue;
+            ownNow[u.id] = hp;
+            ownSum += hp;
+        }
+        for (const EnemyInfo& e : enemies) {
+            if (e.radarOnly) continue;
+            if (!enemyCombat(e)) continue;
+            float hp = (e.maxHealth > 0.0f && e.health > 0.0f)
+                           ? std::min(e.health, e.maxHealth) : 0.0f;
+            if (hp <= 0.0f) continue;
+            enemyNow[e.id] = hp;
+            enemySum += hp;
+        }
+        bool engaged = false;
+        if (!ownNow.empty() && !enemyNow.empty() && !ownUnitGrid.empty()) {
+            for (const EnemyInfo& e : enemies) {
+                if (!enemyCombat(e)) continue;
+                gridScratch.clear();
+                ownUnitGrid.query(e.x, e.z, 1800.0f, gridScratch);
+                for (int idx : gridScratch) {
+                    if (idx < 0 || idx >= int(ownUnits.size())) continue;
+                    const UnitInfo& u = ownUnits[idx];
+                    if (u.isCombat && !u.beingBuilt && !u.isMobileBuilder) {
+                        engaged = true; break;
+                    }
+                }
+                if (engaged) break;
+            }
+        }
+        if (engaged) {
+            float ownLost = 0.0f, enemyLost = 0.0f;
+            for (const auto& kv : prevOwnCombatHealth) {
+                auto it = ownNow.find(kv.first);
+                float left = (it == ownNow.end()) ? 0.0f : it->second;
+                if (left < kv.second) ownLost += kv.second - left;
+            }
+            for (const auto& kv : prevEnemyLosHealth) {
+                auto it = enemyNow.find(kv.first);
+                float left = (it == enemyNow.end()) ? 0.0f : it->second;
+                if (left < kv.second) enemyLost += kv.second - left;
+            }
+            ledgerOwnLost += ownLost;
+            ledgerEnemyLost += enemyLost;
+            ledgerFrames++;
+            ledgerQuietFrames = 0;
+            ledgerActive = true;
+        } else if (ledgerActive) {
+            ledgerQuietFrames++;
+            if (ledgerQuietFrames >= 20) {
+                if (ledgerFrames >= 3 &&
+                    ledgerOwnLost + ledgerEnemyLost > 100.0f &&
+                    frame - lastFightLedgerLogFrame >= 300) {
+                    float ratio = ledgerEnemyLost / std::max(1.0f, ledgerOwnLost);
+                    if (ratio < 0.8f) fightRetreatRatio += 0.04f;
+                    else if (ratio > 1.2f) fightRetreatRatio -= 0.02f;
+                    fightRetreatRatio = std::clamp(fightRetreatRatio, 1.20f, 1.75f);
+                    lastFightLedgerLogFrame = frame;
+                    char flbuf[220];
+                    std::snprintf(flbuf, sizeof(flbuf),
+                                  "fight ledger: ownHealthLost=%.0f enemyHealthLost=%.0f ratio=%.2f threshold=%.2f",
+                                  ledgerOwnLost, ledgerEnemyLost, ratio,
+                                  fightRetreatRatio);
+                    log(flbuf);
+                }
+                ledgerOwnLost = ledgerEnemyLost = 0.0f;
+                ledgerFrames = 0;
+                ledgerQuietFrames = 0;
+                ledgerActive = false;
+            }
+        }
+        prevOwnCombatHealth = std::move(ownNow);
+        prevEnemyLosHealth = std::move(enemyNow);
+        (void)ownSum;
+        (void)enemySum;
+    }
+
     void runArmy(int nMex, int nFactory, int nCombat) {
         if (nCombat <= 0) {
             attacking = false;
@@ -7682,7 +7786,7 @@ public:
             float enemyAirLeft = std::max(0.0f, enemyAirPower - ownAA * 0.85f);
             float ownPower = ownGround;
             float enemyPower = enemyGround + enemyAirLeft * 0.9f;
-            if (enemyPower > ownPower * 1.45f) {
+            if (enemyPower > ownPower * fightRetreatRatio) {
                 if (frame - lastFightEstimateLogFrame >= 300) {
                     lastFightEstimateLogFrame = frame;
                     char fbuf[220];
@@ -7729,7 +7833,9 @@ public:
             std::vector<const UnitInfo*> candidates;
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    builderEscorts.count(u.id))
+                    continue;
                 if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.40f) continue;
                 candidates.push_back(&u);
             }
@@ -7770,7 +7876,9 @@ public:
                 std::vector<const UnitInfo*> candidates;
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
+                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                        builderEscorts.count(u.id))
+                        continue;
                     if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.45f) continue;
                     candidates.push_back(&u);
                 }
@@ -7843,7 +7951,9 @@ public:
         if (attacking && !defend) {
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    builderEscorts.count(u.id))
+                    continue;
                 if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end()) continue;
                 if (std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end()) continue;
                 if (waveCommitted.count(u.id)) continue;
@@ -7874,7 +7984,9 @@ public:
                 // this committed wave; later arrivals wait for the next one.
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
+                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                        builderEscorts.count(u.id))
+                        continue;
                     if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end()) continue;
                     if (std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end()) continue;
                     if (airAbortUntilFrame > frame) {
@@ -7925,6 +8037,26 @@ public:
                 float score = dist2D(e.x, e.z, ax, az) * (0.55f + 0.45f * frac);
                 if (e.isAir && ownAA > 0) score -= 700.0f;
                 score -= std::min(300.0f, e.power * 0.25f);
+                bool armed = false;
+                float danger = 0.0f;
+                auto dit = defs.find(e.def);
+                if (dit != defs.end()) {
+                    const DefInfo& d = dit->second;
+                    armed = d.canAttack &&
+                            (d.weaponRange > 1.0f || d.dps > 0.01f ||
+                             d.aaDps > 0.01f) && !e.isEconomy;
+                    if (armed) {
+                        danger = Military::combatPower(d, false, d.speed <= 1.0f);
+                        score -= 380.0f + std::min(360.0f, danger * 3.5f);
+                        if (d.role == UnitRole::Artillery ||
+                            d.role == UnitRole::Heavy ||
+                            d.role == UnitRole::AntiAir)
+                            score -= 160.0f;
+                    }
+                }
+                if (!armed) score += 260.0f;
+                score -= 180.0f * (1.0f - frac);
+                if (frac < 0.35f) score -= 180.0f;
                 if (score < bestScore) { bestScore = score; focus = &e; }
             }
             if (focus) {
@@ -8007,6 +8139,40 @@ public:
                           ownAir, airRiskAA, airBudget,
                           int(airAbortUntilFrame > frame));
             log(ahbuf);
+        }
+
+        // Explicit squad ownership for this tick: each mobile combat unit gets
+        // one role; assignment precedence matches the dispatch order below so
+        // overlapping candidates never receive two conflicting roles.
+        armyRoleByUnit.clear();
+        int roleCounts[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (const UnitInfo& u : ownUnits) {
+            if (!u.isCombat || u.beingBuilt) continue;
+            int role = 7; // holding/forming
+            if (builderEscorts.count(u.id)) role = 6;
+            else if (localDefIds.count(u.id)) role = 2;
+            else if (homeGuardIds.count(u.id) && !defend) role = 3;
+            else if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end())
+                role = 4;
+            else if (std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end())
+                role = 5;
+            else if (defend || attacking) role = 1;
+            armyRoleByUnit[u.id] = role;
+            roleCounts[role]++;
+        }
+        if (frame - lastArmyRoleLogFrame >= 900) {
+            int totalRoles = 0;
+            for (int r = 1; r <= 7; ++r) totalRoles += roleCounts[r];
+            if (totalRoles > 0) {
+                lastArmyRoleLogFrame = frame;
+                char rbuf[200];
+                std::snprintf(rbuf, sizeof(rbuf),
+                              "army roles: main=%d local=%d guard=%d scout=%d raid=%d escort=%d hold=%d",
+                              roleCounts[1], roleCounts[2], roleCounts[3],
+                              roleCounts[4], roleCounts[5], roleCounts[6],
+                              roleCounts[7]);
+                log(rbuf);
+            }
         }
 
         for (const UnitInfo& u : ownUnits) {
@@ -8156,8 +8322,12 @@ public:
             }
             // Focus fire: use attack-unit on the chosen focus when the unit
             // can engage that target; otherwise use a formation ring point.
+            bool unitCanHitAir = false;
+            if (auto dit = defs.find(u.def); dit != defs.end())
+                unitCanHitAir = (u.role == UnitRole::AntiAir ||
+                                 dit->second.aaDps > 0.01f);
             if (attacking && !defend && focusTargetId >= 0 &&
-                (!focusIsAir || u.role == UnitRole::AntiAir)) {
+                (!focusIsAir || unitCanHitAir)) {
                 if (issueAttackUnit(u.id, focusTargetId)) continue;
             }
             float mx = uTx, my = uTy, mz = uTz;
@@ -8304,6 +8474,7 @@ public:
         runNanoAssist();
         runStrategic();
         runBuilderEscorts();
+        updateFightLedger();
         runResourceShare();
         {
             auto t1 = std::chrono::steady_clock::now();

@@ -44,6 +44,8 @@ EVENT_MARKERS = {
     "raid_memory": "KorgAI: raid target: remembered",
     "crew_join": "KorgAI: crew join:",
     "escort_assigned": "KorgAI: escort assigned:",
+    "fight_ledger": "KorgAI: fight ledger:",
+    "army_roles": "KorgAI: army roles:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 
