@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.36
+Version: 0.6.37
 Project: `korgai/`
-Package: `dist/korgai-v0.6.36.zip`
+Package: `dist/korgai-v0.6.37.zip`
 
 ## Current build (already in the zip)
 
@@ -86,6 +86,7 @@ Package: `dist/korgai-v0.6.36.zip`
 - [x] v0.6.34: anti-nuke stockpile target scales with visible enemy nuke silos
 - [x] v0.6.35: independent naval fleet budget decoupled from land army cap
 - [x] v0.6.36: independent air wing budget decoupled from land army cap
+- [x] v0.6.37: defer obsolete T1 building reclaim until five fusion reactors exist
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -171,7 +172,7 @@ Package: `dist/korgai-v0.6.36.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.36.zip
+   dist/korgai-v0.6.37.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -520,4 +521,7 @@ Package: `dist/korgai-v0.6.36.zip`
   naval-fleet-cap scenario (104 total).
 - v0.6.36: air production pass: independent wing value target/log/analyzer; 105th air-wing-cap
   scenario (105 total).
+- v0.6.37: real-log regression fix: premature obsolete solar/basic-converter reclaim in a
+  no-fusion game caused reclaim/rebuild loops; gate obsolete reclaim on 5 fusion reactors, log
+  obsolete reclaim, update scenario 40 and add 106th reclaim-gate scenario (106 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

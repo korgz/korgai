@@ -71,6 +71,7 @@ EVENT_MARKERS = {
     "antinuke_reserve": "KorgAI: antinuke reserve:",
     "naval_build": "KorgAI: naval build:",
     "air_build": "KorgAI: air build:",
+    "obsolete_reclaim": "KorgAI: obsolete reclaim:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

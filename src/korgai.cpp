@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.36";
+static constexpr const char* KORGAI_VERSION = "0.6.37";
 
 class KorgAI {
 public:
@@ -253,6 +253,7 @@ public:
     int lastAntinukeReserveLogFrame = -100000;
     int lastNavalBuildLogFrame = -100000;
     int lastAirBuildLogFrame = -100000;
+    int lastObsoleteReclaimLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3585,15 +3586,20 @@ public:
             else if (isBasicEnergy(u.def)) basicEnergy++;
             if (advFactoryDef >= 0 && u.def == advFactoryDef) advFactory++;
         }
+        // Do not reclaim standing solar/fusion-era T1 power or old converters
+        // early: wait until five fusion reactors are actually built. Earlier
+        // reclaim against mid-game targets caused solar to be reclaimed and
+        // immediately rebuilt in a loop while the base was still fighting.
+        if (fusion < 5) return false;
         bool t2Power = advFactory >= 1 || fusion >= 1 || advEnergy >= 2 || advFusion >= 1;
         float eIncNow = (cb->Economy_getIncome && energyId >= 0)
                             ? cb->Economy_getIncome(aiId, energyId) : 0.0f;
         float eUseNow = (cb->Economy_getUsage && energyId >= 0)
                             ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
         bool powerHeadroom = eIncNow > eUseNow * 1.15f + 10.0f;
-        // Once T2 power stands with real headroom, clear out excess T1
-        // generators and basic converters to free land for units and traversal.
-        // Advanced fusion lets us reclaim almost all basic energy.
+        // Once five fusion reactors stand and provide headroom, clear out
+        // excess T1 generators and basic converters to free land for units and
+        // traversal. Advanced fusion lets us reclaim almost all basic energy.
         int basicEnergyKeep = 1000000;
         if (advFusion >= 1 && (powerHeadroom || advFusion >= 2)) basicEnergyKeep = 2;
         else if (t2Power && (fusion >= 1 || advEnergy >= 2) && powerHeadroom)
@@ -3617,6 +3623,15 @@ public:
         }
         if (!best) return false;
         if (!issueReclaimUnit(builder.id, best->id)) return false;
+        if (frame - lastObsoleteReclaimLogFrame >= 300) {
+            lastObsoleteReclaimLogFrame = frame;
+            char orbuf[200];
+            std::snprintf(orbuf, sizeof(orbuf),
+                          "obsolete reclaim: %s#%d -> %s#%d fusion=%d",
+                          defName(builder.def).c_str(), builder.id,
+                          defName(best->def).c_str(), best->id, fusion);
+            log(orbuf);
+        }
         obsoleteReclaimAt[best->id] = frame;
         selfReclaimedBuildings[best->id] = frame;
         if (obsoleteReclaimAt.size() > 256) {

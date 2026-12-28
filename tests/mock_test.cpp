@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.36/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.37/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2624,7 +2624,8 @@ int main() {
     ok = ok && ok39;
 
     // Scenario 40: obsolete building reclaim. With enough replacement
-    // converters already standing, idle builders reclaim old basic converters.
+    // converters and five fusion reactors standing, idle builders reclaim old
+    // basic converters.
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -2646,6 +2647,7 @@ int main() {
     seed40(7, 800.0f, 500.0f); seed40(12, 1200.0f, 400.0f);
     for (int i = 0; i < 8; ++i) seed40(31, 1000.0f + i * 40.0f, 700.0f);
     for (int i = 0; i < 4; ++i) seed40(32, 1300.0f + i * 90.0f, 700.0f);
+    for (int i = 0; i < 5; ++i) seed40(30, 900.0f + i * 120.0f, 1250.0f);
     if (pinit(40, &cb) != 0) { std::printf("init40 failed\n"); return 1; }
     SInitEvent initEvent40{40, &cb, false};
     pevent(40, EVENT_INIT, &initEvent40);
@@ -5541,6 +5543,48 @@ int main() {
     std::printf("air-wing-cap scenario: aircraft=%d logged=%d bad=%d\n",
                 aircraft105, int(airLog105), g.badCommands);
     ok = ok && ok105;
+
+    // Scenario 106: obsolete reclaim waits for five fusion reactors. With
+    // four fusion reactors, excess basic solar/converters must not be
+    // reclaimed and logged; the earlier premature reclaim loop is prevented.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 80.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.features.clear();
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid106 = 10600;
+        auto seed106 = [&](int def, float x, float z) {
+            Unit u; u.id = nid106++; u.def = def; u.x = x; u.z = z;
+            u.health = g.defs[def].health; u.maxHealth = u.health; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed106(3, 500.0f, 300.0f);
+        for (int i = 0; i < 8; ++i)
+            seed106(31, 1000.0f + i * 40.0f, 700.0f);
+        for (int i = 0; i < 4; ++i)
+            seed106(32, 1300.0f + i * 90.0f, 700.0f);
+        for (int i = 0; i < 4; ++i)
+            seed106(30, 900.0f + i * 120.0f, 1250.0f);
+        for (int i = 0; i < 10; ++i)
+            seed106(4, 650.0f + i * 70.0f, 380.0f);
+        seed106(16, 800.0f, 420.0f);
+        seed106(5, 350.0f, 550.0f);
+        seed106(5, 400.0f, 550.0f);
+    }
+    if (pinit(106, &cb) != 0) { std::printf("init106 failed\n"); return 1; }
+    SInitEvent initEvent106{106, &cb, false};
+    pevent(106, EVENT_INIT, &initEvent106);
+    runFrames(106, 240);
+    pevent(106, EVENT_RELEASE, &rel);
+    prelease(106);
+    bool obsoleteLog106 = g.logText.find("obsolete reclaim:") != std::string::npos;
+    bool ok106 = g.badCommands == 0 && g.reclaimOrders == 0 && !obsoleteLog106;
+    std::printf("reclaim-gate scenario: reclaim=%d logged=%d bad=%d\n",
+                g.reclaimOrders, int(obsoleteLog106), g.badCommands);
+    ok = ok && ok106;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
