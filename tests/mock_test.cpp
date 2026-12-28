@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.34/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.35/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5462,6 +5462,44 @@ int main() {
     std::printf("antinuke-stockpile scenario: stock=%d logged=%d bad=%d\n",
                 antiStock103, int(reserveLog103), g.badCommands);
     ok = ok && ok103;
+
+    // Scenario 104: naval fleet cap is independent of the land army value.
+    // A huge land army saturates the land cap, but the shipyard must still
+    // build ships up to the naval fleet target and log the naval budget.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.hasWater = true; g.waterStartX = 1400.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit yard;
+        yard.id = 10400; yard.def = 40; yard.x = 1500.0f; yard.y = -50.0f; yard.z = 1500.0f;
+        yard.maxHealth = g.defs[40].health; yard.health = yard.maxHealth; yard.team = 1;
+        g.units[yard.id] = yard;
+        for (int i = 0; i < 60; ++i) {
+            Unit land;
+            land.id = 10410 + i; land.def = 18;
+            land.x = 300.0f + (i % 10) * 40.0f; land.z = 400.0f + (i / 10) * 40.0f;
+            land.maxHealth = g.defs[18].health; land.health = land.maxHealth; land.team = 1;
+            g.units[land.id] = land;
+        }
+    }
+    if (pinit(104, &cb) != 0) { std::printf("init104 failed\n"); return 1; }
+    SInitEvent initEvent104{104, &cb, false};
+    pevent(104, EVENT_INIT, &initEvent104);
+    runFrames(104, 1200);
+    pevent(104, EVENT_RELEASE, &rel);
+    prelease(104);
+    int ships104 = 0;
+    for (auto& kv : g.units)
+        if (kv.second.def == 41 || kv.second.def == 42) ships104++;
+    bool navLog104 = g.logText.find("naval build:") != std::string::npos;
+    bool ok104 = g.badCommands == 0 && ships104 >= 1 && navLog104;
+    std::printf("naval-fleet-cap scenario: ships=%d logged=%d bad=%d\n",
+                ships104, int(navLog104), g.badCommands);
+    ok = ok && ok104;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.34";
+static constexpr const char* KORGAI_VERSION = "0.6.35";
 
 class KorgAI {
 public:
@@ -251,6 +251,7 @@ public:
     int lastFieldReclaimLogFrame = -100000;
     int lastResurrectLogFrame = -100000;
     int lastAntinukeReserveLogFrame = -100000;
+    int lastNavalBuildLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -7202,6 +7203,40 @@ public:
         float mStore = (cb->Economy_getStorage && metalId >= 0)
                            ? cb->Economy_getStorage(aiId, metalId) : 0.0f;
         float storageFrac = (mStore > 100.0f) ? std::clamp(mCur / mStore, 0.0f, 1.0f) : 0.0f;
+        float navyValue = 0.0f;
+        int navyShips = 0;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || !u.isCombat) continue;
+            if (!isWaterOnlyDef(u.def)) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end()) continue;
+            navyValue += std::max(0.0f, dit->second.costMetal);
+            navyShips++;
+        }
+        float enemyNavyPower = 0.0f;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAir) continue;
+            bool waterEnemy = isWaterOnlyDef(e.def);
+            if (!waterEnemy && cb->Map_getElevationAt &&
+                cb->Map_getElevationAt(aiId, e.x, e.z) < -1.0f)
+                waterEnemy = true;
+            if (waterEnemy) enemyNavyPower += std::max(0.0f, e.power) * 0.5f;
+        }
+        float navyValueTarget = std::max(800.0f, mIncome * 18.0f + enemyNavyPower);
+        if (frame - lastNavalBuildLogFrame >= 600 && !ownUnits.empty()) {
+            bool haveNavyFactory = false;
+            for (const UnitInfo& u : ownUnits)
+                if (u.def == navalFactoryDef || u.def == hoverFactoryDef)
+                    haveNavyFactory = true;
+            if (haveNavyFactory) {
+                lastNavalBuildLogFrame = frame;
+                char nfbuf[170];
+                std::snprintf(nfbuf, sizeof(nfbuf),
+                              "naval build: fleet=%.0f/%.0f ships=%d income=%.0f",
+                              navyValue, navyValueTarget, navyShips, mIncome);
+                log(nfbuf);
+            }
+        }
         float armyValueTarget = (std::max(1200.0f, mIncome * 42.0f) +
                                  std::min(10000.0f, enemyCombatValue * 0.85f)) *
                                 spendProfile.armyNeed;
@@ -7471,19 +7506,23 @@ public:
                     }
                 }
             }
-            float facArmyCap = armyValueTarget;
-            if (u.def == advFactoryDef || u.def == gantDef || u.def == advAirFactoryDef)
-                facArmyCap *= 2.5f;
-            else if (u.def == airFactoryDef)
-                facArmyCap *= 1.8f;
-            else if (u.def == navalFactoryDef || u.def == hoverFactoryDef)
-                facArmyCap *= 2.0f;
+            bool navalFac = (u.def == navalFactoryDef || u.def == hoverFactoryDef);
+            float facArmyCap = navyValueTarget;
+            if (!navalFac) {
+                facArmyCap = armyValueTarget;
+                if (u.def == advFactoryDef || u.def == gantDef || u.def == advAirFactoryDef)
+                    facArmyCap *= 2.5f;
+                else if (u.def == airFactoryDef)
+                    facArmyCap *= 1.8f;
+            }
             // Scripted combat slots get a modest headroom above the soft army
             // cap so a factory never stalls on a combat slot before the next
             // constructor slot in the rhythm can be queued.
-            bool needCombatNow = (armyValue < facArmyCap) || localDefenseUrgent ||
+            bool needCombatNow = ((navalFac ? navyValue : armyValue) < facArmyCap) ||
+                                 localDefenseUrgent ||
                                  (combatInField < garrisonFloor) ||
-                                 (seqSlot >= 0 && armyValue < facArmyCap * 1.5f);
+                                 (seqSlot >= 0 &&
+                                  (navalFac ? navyValue : armyValue) < facArmyCap * 1.5f);
             if (toBuild < 0 && needCombatNow && !facCombat.empty()) {
                 bool airFac = (u.def == airFactoryDef || u.def == advAirFactoryDef);
                 bool airSeen = (enemyAir > 0 || enemyAirNear > 0);
