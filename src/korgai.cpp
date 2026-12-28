@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.6";
+static constexpr const char* KORGAI_VERSION = "0.6.7";
 
 class KorgAI {
 public:
@@ -86,6 +86,14 @@ public:
     bool preferWind = false;
     int stagingSinceFrame = -1;
     int statsBuildOrders = 0, statsFightOrders = 0;
+    int statsStructureOrders = 0, statsFactoryOrders = 0;
+    int statsReclaimOrders = 0, statsRepairOrders = 0, statsGuardOrders = 0;
+    int statsMoveOrders = 0, statsStopOrders = 0, statsStockpileOrders = 0, statsLaunchOrders = 0;
+    int statsStructureLosses = 0;
+    int statsTicks = 0, statsPeakUnits = 0, statsPeakCombat = 0, statsPeakBuilders = 0;
+    int statsPeakEnemies = 0, statsPeakEnemyAir = 0;
+    double totalTickMs = 0.0, totalTickMaxMs = 0.0;
+    int totalTickSamples = 0;
     float enemyBase[3] = {0.0f, 0.0f, 0.0f};
     float rally[3] = {0.0f, 0.0f, 0.0f};
 
@@ -265,6 +273,7 @@ public:
     int latticeFlushCount = 0, latticeApartCount = 0, latticeIsleCount = 0;
     double perfSumMs = 0.0, perfMaxMs = 0.0;
     int perfSamples = 0;
+    int perfSliceSamples = 0;
     bool openingComplete = false;
     int issuedLogs = 0;
     int nukeMassSinceFrame = -1;
@@ -1961,6 +1970,7 @@ public:
                 }
             }
             if (!duplicate) {
+                statsStructureLosses++;
                 lostStructures.push_back({kv.second.defId, kv.second.x, kv.second.z, frame});
                 noteAttackOrigin(kv.second.x, kv.second.z,
                                  std::clamp(d.costMetal / 400.0f, 0.6f, 2.0f));
@@ -3225,8 +3235,10 @@ public:
         cmd.groupId = -1;
         cmd.options = 0;
         cmd.timeOut = std::numeric_limits<int>::max();
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_STOP, &cmd) == 0;
+        bool ok = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                           COMMAND_UNIT_STOP, &cmd) == 0;
+        if (ok) statsStopOrders++;
+        return ok;
     }
 
     bool issueMove(int unitId, float x, float y, float z) {
@@ -3238,8 +3250,10 @@ public:
         cmd.timeOut = std::numeric_limits<int>::max();
         float pos[3] = {x, y, z};
         cmd.toPos_posF3 = pos;
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_MOVE, &cmd) == 0;
+        bool ok = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                           COMMAND_UNIT_MOVE, &cmd) == 0;
+        if (ok) statsMoveOrders++;
+        return ok;
     }
 
     bool issueBuild(int unitId, int defId, float x, float z, bool factoryOrder,
@@ -3318,7 +3332,11 @@ public:
             cmd.buildPos_posF3 = pos;
         }
         int ret = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1, COMMAND_UNIT_BUILD, &cmd);
-        if (ret == 0) statsBuildOrders++;
+        if (ret == 0) {
+            statsBuildOrders++;
+            if (factoryOrder) statsFactoryOrders++;
+            else statsStructureOrders++;
+        }
         return ret == 0;
     }
 
@@ -3358,8 +3376,10 @@ public:
         cmd.options = 0;
         cmd.timeOut = std::numeric_limits<int>::max();
         cmd.toGuardUnitId = targetId;
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_GUARD, &cmd) == 0;
+        bool ok = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                           COMMAND_UNIT_GUARD, &cmd) == 0;
+        if (ok) statsGuardOrders++;
+        return ok;
     }
 
     bool issueReclaimUnit(int unitId, int targetUnitId) {
@@ -3372,7 +3392,7 @@ public:
         cmd.toReclaimUnitId = targetUnitId;
         int ret = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
                                            COMMAND_UNIT_RECLAIM_UNIT, &cmd);
-        if (ret == 0) statsBuildOrders++;
+        if (ret == 0) statsReclaimOrders++;
         return ret == 0;
     }
 
@@ -3384,8 +3404,10 @@ public:
         cmd.options = 0;
         cmd.timeOut = std::numeric_limits<int>::max();
         cmd.toReclaimFeatureId = featureId;
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_RECLAIM_FEATURE, &cmd) == 0;
+        bool ok = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                           COMMAND_UNIT_RECLAIM_FEATURE, &cmd) == 0;
+        if (ok) statsReclaimOrders++;
+        return ok;
     }
 
     bool issueRepair(int unitId, int targetId) {
@@ -3396,8 +3418,10 @@ public:
         cmd.options = 0;
         cmd.timeOut = std::numeric_limits<int>::max();
         cmd.toRepairUnitId = targetId;
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_REPAIR, &cmd) == 0;
+        bool ok = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                           COMMAND_UNIT_REPAIR, &cmd) == 0;
+        if (ok) statsRepairOrders++;
+        return ok;
     }
 
     bool issueResurrectArea(int unitId, float x, float z, float radius) {
@@ -7076,8 +7100,10 @@ public:
         cmd.groupId = -1;
         cmd.options = queueFive ? UNIT_COMMAND_OPTION_SHIFT_KEY : 0;
         cmd.timeOut = std::numeric_limits<int>::max();
-        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                        COMMAND_UNIT_STOCKPILE, &cmd) == 0;
+        bool ok = cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                           COMMAND_UNIT_STOCKPILE, &cmd) == 0;
+        if (ok) statsStockpileOrders++;
+        return ok;
     }
 
     bool issueAttackArea(int unitId, float x, float y, float z, float radius) {
@@ -7241,8 +7267,10 @@ public:
             log(stbuf);
         }
         for (int id : readyNukes) {
-            if (issueAttackArea(id, tx, ty, tz, 320.0f))
+            if (issueAttackArea(id, tx, ty, tz, 320.0f)) {
                 lastNukeLaunchFrame[id] = frame;
+                statsLaunchOrders++;
+            }
         }
         nukeMassSinceFrame = -1;
     }
@@ -8530,6 +8558,9 @@ public:
         perfSumMs += ms;
         if (ms > perfMaxMs) perfMaxMs = ms;
         perfSamples++;
+        totalTickMs += ms;
+        if (ms > totalTickMaxMs) totalTickMaxMs = ms;
+        totalTickSamples++;
     }
 
     void shutdownLog() const {
@@ -8539,6 +8570,19 @@ public:
                       team, frame, statsBuildOrders, statsFightOrders, ownUnits.size(), enemies.size(),
                       home[0], home[2], difficulty, aggression);
         log(buf);
+        float avgTick = totalTickSamples > 0
+                            ? float(totalTickMs / double(totalTickSamples)) : 0.0f;
+        char mbuf[640];
+        std::snprintf(mbuf, sizeof(mbuf),
+                      "metrics team=%d ticks=%d avgTickMs=%.2f maxTickMs=%.2f structureOrders=%d factoryOrders=%d reclaimOrders=%d repairOrders=%d guardOrders=%d moveOrders=%d stopOrders=%d stockpileOrders=%d launchOrders=%d fightOrders=%d losses=%d peakUnits=%d peakCombat=%d peakBuilders=%d peakEnemies=%d peakEnemyAir=%d totalBuildOrders=%d",
+                      team, statsTicks, avgTick, float(totalTickMaxMs),
+                      statsStructureOrders, statsFactoryOrders, statsReclaimOrders,
+                      statsRepairOrders, statsGuardOrders, statsMoveOrders,
+                      statsStopOrders, statsStockpileOrders, statsLaunchOrders,
+                      statsFightOrders, statsStructureLosses, statsPeakUnits,
+                      statsPeakCombat, statsPeakBuilders, statsPeakEnemies,
+                      statsPeakEnemyAir, statsBuildOrders);
+        log(mbuf);
     }
 
     void tick(int newFrame) {
@@ -8560,6 +8604,7 @@ public:
             sendChat(std::string("KorgAI v") + KORGAI_VERSION + " online");
         }
         if (frame % TICK_FRAMES != 0) return;
+        const auto collectStart = std::chrono::steady_clock::now();
 
         collectUnits();
         if (frame == 0 && !rosterLogged0) { rosterLogged0 = true; logRoster("roster@0"); }
@@ -8572,6 +8617,11 @@ public:
         updateEnemyStructureMemory();
         updateStrategyProfile();
         cleanupPending();
+        {
+            auto t1 = std::chrono::steady_clock::now();
+            perfSlices.collectMs +=
+                std::chrono::duration<double, std::milli>(t1 - collectStart).count();
+        }
 
         int nMex = 0, nAdvMex = 0, nEnergy = 0, nAdvEnergy = 0, nFusion = 0, nAdvFusion = 0;
         int nFactory = 0, nFactoryTotal = 0, nAdvFactory = 0, nGant = 0;
@@ -8608,6 +8658,14 @@ public:
             if (!u.beingBuilt && u.isCombat) nCombat++;
             if (isCombatDefense(u) && u.def != aaDef && u.def != heavyAADef) nDefense++;
         }
+        statsTicks++;
+        statsPeakUnits = std::max(statsPeakUnits, int(ownUnits.size()));
+        statsPeakCombat = std::max(statsPeakCombat, nCombat);
+        statsPeakBuilders = std::max(statsPeakBuilders, nConstructors);
+        statsPeakEnemies = std::max(statsPeakEnemies, int(enemies.size()));
+        int enemyAirNow = 0;
+        for (const EnemyInfo& e : enemies) if (e.isAir) enemyAirNow++;
+        statsPeakEnemyAir = std::max(statsPeakEnemyAir, enemyAirNow);
 
         if (!t2CompleteLogged && nAdvFactory >= 1) {
             t2CompleteLogged = true;
@@ -8657,8 +8715,9 @@ public:
             perfSlices.armyMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
             sliceStart = t1;
         }
+        perfSliceSamples++;
 
-        if (frame - lastChatFrame > 2700) {
+        if (frame >= TICK_FRAMES && frame - lastChatFrame > 2700) {
             lastChatFrame = frame;
             char buf[1280];
             int pendE = pendingCount(1), pendF = pendingCount(2);
@@ -8700,14 +8759,22 @@ public:
                 log(pbuf);
                 perfSumMs = 0.0; perfMaxMs = 0.0; perfSamples = 0;
             }
-            if (perfSlices.total() > 0.0) {
-                char sbuf[320];
+            if (perfSlices.total() > 0.0 && perfSliceSamples > 0) {
+                float n = float(perfSliceSamples);
+                char sbuf[380];
                 std::snprintf(sbuf, sizeof(sbuf),
-                              "perf slice assignMs=%.2f facMs=%.2f armyMs=%.2f otherMs=%.2f strategy=%d %s",
-                              perfSlices.assignMs, perfSlices.factoriesMs, perfSlices.armyMs,
-                              perfSlices.otherMs, strategyMode, spendProfile.summary().c_str());
+                              "perf slice avgMs collectMs=%.2f assignMs=%.2f facMs=%.2f armyMs=%.2f otherMs=%.2f totalMs=%.2f samples=%d mode=%d %s",
+                              float(perfSlices.collectMs) / n,
+                              float(perfSlices.assignMs) / n,
+                              float(perfSlices.factoriesMs) / n,
+                              float(perfSlices.armyMs) / n,
+                              float(perfSlices.otherMs) / n,
+                              float(perfSlices.total()) / n,
+                              perfSliceSamples, strategyMode,
+                              spendProfile.summary().c_str());
                 log(sbuf);
                 perfSlices.reset();
+                perfSliceSamples = 0;
             }
             log(decisions.summary());
             decisions.reset();

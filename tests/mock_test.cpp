@@ -1199,7 +1199,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.6/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.7/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4123,6 +4123,37 @@ int main() {
                 g.logText.find("air intercept:") != std::string::npos;
     std::printf("air-intercept scenario: hits=%d bad=%d\n", hits75, g.badCommands);
     ok = ok && ok75;
+
+    // Scenario 76: measurement cleanup. The end-of-game metrics line reports
+    // separated structure/factory order counts, peaks and lifetime tick cost,
+    // and the perf slice line includes the collection stage total.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(76, &cb) != 0) { std::printf("init76 failed\n"); return 1; }
+    SInitEvent initEvent76{76, &cb, false};
+    pevent(76, EVENT_INIT, &initEvent76);
+    runFrames(76, 900);
+    pevent(76, EVENT_RELEASE, &rel);
+    prelease(76);
+    bool metricsLine76 = g.logText.find("KorgAI: metrics team=1") != std::string::npos;
+    bool perfSlice76 = g.logText.find("perf slice avgMs collectMs=") != std::string::npos &&
+                       g.logText.find("totalMs=") != std::string::npos &&
+                       g.logText.find("mode=") != std::string::npos;
+    float structureOrders76 = lastLogFloat("structureOrders=");
+    float peakUnits76 = lastLogFloat("peakUnits=");
+    float ticks76 = lastLogFloat("ticks=");
+    float losses76 = lastLogFloat("losses=");
+    bool ok76 = g.badCommands == 0 && metricsLine76 && perfSlice76 &&
+                structureOrders76 >= 1.0f && peakUnits76 >= 2.0f &&
+                ticks76 >= 1.0f && losses76 == 0.0f;
+    std::printf("metrics-cleanup scenario: line=%d slice=%d structOrders=%.0f peakUnits=%.0f ticks=%.0f losses=%.0f bad=%d\n",
+                int(metricsLine76), int(perfSlice76), structureOrders76,
+                peakUnits76, ticks76, losses76, g.badCommands);
+    ok = ok && ok76;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

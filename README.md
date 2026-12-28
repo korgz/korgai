@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.6**
+Version: **0.6.7**
 
 Short name: **KorgAI**
 
@@ -191,6 +191,14 @@ Short name: **KorgAI**
     toward home for repair
 - Writes progress to `infolog.txt` (including `anti=`, `nuke=`, `lrpc=`, `naval=`, `rez=`, `diff=`,
   `aggr=` and an end-of-game `summary` line) and announces itself in chat once at start.
+- **Structured metrics and analyzer cleanup:** lifetime counters are split into structure orders,
+  factory unit orders, reclaim/repair/guard/move/stop/stockpile/launch/fight orders, structure
+  losses, peak units/combat/builders/enemies/enemy-air and lifetime tick average/max, emitted as a
+  single `metrics team=...` line at shutdown. Per-interval `perf slice avgMs ...` now includes the
+  collection stage and per-tick averages instead of raw interval sums, and status logging starts
+  after the first decision tick. `tools/analyze_log.py` parses the metrics line, perf tick/slice
+  timings, the corrected full status schema (including advFusion and shield) and JSON output, and
+  reports team samples, peaks, ending metrics and perf averages.
 - `tools/analyze_log.py` parses one or more `infolog.txt` files offline and prints per-team peaks,
   ending stats and tuning hints (the offline tuning half of the loop).
 
@@ -306,13 +314,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.6/` — built AI files
-- `dist/korgai-v0.6.6.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.7/` — built AI files
+- `dist/korgai-v0.6.7.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.6.zip` somewhere.
+2. Extract `dist/korgai-v0.6.7.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -320,7 +328,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.6\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.7\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -345,22 +353,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.6` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.7` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.6\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.7\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.6` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.7` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.6\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.7\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.6**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.7**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.6-0.6.6>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.7-0.6.7>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1005,6 +1013,17 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.7 measurement cleanup:
+  - Split lifetime command counters in `metrics` (structure vs factory orders, reclaim, repair,
+    guard, move, stop, stockpile, launch, fight, losses, peak units/combat/builders/enemies/air,
+    lifetime avg/max tick ms) while keeping the legacy `summary` line.
+  - Perf slices now time collection/update too, log per-tick averages with sample count and
+    mode/total, and status/perf logging waits for the first decision tick so the spend profile is
+    populated.
+  - Fixed `analyze_log.py` status parsing (it had drifted from the full status field schema),
+    added metrics/perf tick/perf slice parsing, advFusion/shield peaks and JSON perf output.
+  - Added 76th metrics-cleanup scenario; all 76 pass; warning-clean.
+
 - v0.6.6 defence, air and strategic depth:
   - Defence approach lane: forward + two shoulder anchors toward the weighted visible enemy
     approach / recent attack origins, heavy defence tier on forward lane anchors, throttled
@@ -1272,7 +1291,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-five fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-six fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
