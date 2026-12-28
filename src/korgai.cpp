@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.14";
+static constexpr const char* KORGAI_VERSION = "0.6.15";
 
 class KorgAI {
 public:
@@ -240,6 +240,7 @@ public:
     int lastAllyDefenseLogFrame = -100000;
     int lastNavalLogFrame = -100000;
     int lastAntinukeLogFrame = -100000;
+    int lastAirRetreatLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -8792,12 +8793,38 @@ public:
                 continue;
             }
             // Micro-level survival: heavily damaged units pull back to the
-            // base edge (or the naval rally point) and wait for repair.
+            // base edge (or the naval rally point / nearest air plant) and
+            // wait for repair.
             if (u.maxHealth > 0.0f) {
                 float threshold = (u.role == UnitRole::Heavy) ? 0.28f : 0.35f;
                 if (u.health < u.maxHealth * threshold) {
                     float rX = unitNaval ? navalRallyX : home[0];
                     float rZ = unitNaval ? navalRallyZ : home[2];
+                    if (unitAirNow) {
+                        float bestD = 1e30f;
+                        float ax = rX, az = rZ;
+                        bool haveAirPlant = false;
+                        for (const UnitInfo& v : ownUnits) {
+                            if (v.beingBuilt) continue;
+                            if (v.def != airFactoryDef && v.def != advAirFactoryDef)
+                                continue;
+                            float d = dist2D(u.x, u.z, v.x, v.z);
+                            if (d < bestD) {
+                                bestD = d; ax = v.x; az = v.z; haveAirPlant = true;
+                            }
+                        }
+                        if (haveAirPlant) { rX = ax; rZ = az; }
+                        if (frame - lastAirRetreatLogFrame >= 300) {
+                            lastAirRetreatLogFrame = frame;
+                            char arbuf[190];
+                            std::snprintf(arbuf, sizeof(arbuf),
+                                          "air retreat: %s#%d hp=%.0f%% -> %s(%.0f,%.0f)",
+                                          defName(u.def).c_str(), u.id,
+                                          100.0f * u.health / std::max(1.0f, u.maxHealth),
+                                          haveAirPlant ? "air plant" : "home", rX, rZ);
+                            log(arbuf);
+                        }
+                    }
                     if (dist2D(u.x, u.z, rX, rZ) > 300.0f && u.commands == 0) {
                         float rY = cb->Map_getElevationAt
                                        ? cb->Map_getElevationAt(aiId, rX, rZ)

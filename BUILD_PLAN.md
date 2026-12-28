@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.14
+Version: 0.6.15
 Project: `korgai/`
-Package: `dist/korgai-v0.6.14.zip`
+Package: `dist/korgai-v0.6.15.zip`
 
 ## Current build (already in the zip)
 
@@ -64,6 +64,7 @@ Package: `dist/korgai-v0.6.14.zip`
 - [x] v0.6.12: weapon-range-aware artillery/skirmish stand-off formation destinations
 - [x] v0.6.13: uncovered-value anti-nuke coverage placement across high-value base anchors
 - [x] v0.6.14: nuke saturation logic against anti-nuke-covered target clusters
+- [x] v0.6.15: damaged aircraft retreat to nearest own air plant with air retreat log
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -149,7 +150,7 @@ Package: `dist/korgai-v0.6.14.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.14.zip
+   dist/korgai-v0.6.15.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -450,4 +451,6 @@ Package: `dist/korgai-v0.6.14.zip`
 - v0.6.14: strategic strike refinement: nuke target scoring lifts anti-nuke discount when ready
   silos can saturate the cover, retaining uncovered-value choice otherwise; 83rd nuke-saturation
   scenario (83 total).
+- v0.6.15: air survival pass: damaged aircraft retreat to nearest own air plant instead of base
+  center, home fallback, air retreat log/analyzer, 84th air-retreat scenario (84 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

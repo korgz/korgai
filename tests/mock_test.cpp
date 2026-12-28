@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.14/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.15/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4558,6 +4558,42 @@ int main() {
     std::printf("nuke-saturation scenario: launches=%d atA=%d bad=%d\n",
                 g.launchOrders, atA83, g.badCommands);
     ok = ok && ok83;
+
+    // Scenario 82b/84: damaged aircraft retreat to the nearest air plant
+    // instead of the land base center, and log the retreat.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit plant;
+        plant.id = 8400; plant.def = 24; plant.x = 800.0f; plant.y = 50.0f; plant.z = 600.0f;
+        plant.maxHealth = g.defs[24].health; plant.health = plant.maxHealth; plant.team = 1;
+        g.units[plant.id] = plant;
+        Unit plane;
+        plane.id = 8410; plane.def = 26; plane.x = 2000.0f; plane.y = 50.0f; plane.z = 1400.0f;
+        plane.maxHealth = 130.0f; plane.health = 20.0f; plane.team = 1;
+        g.units[plane.id] = plane;
+    }
+    if (pinit(84, &cb) != 0) { std::printf("init84 failed\n"); return 1; }
+    SInitEvent initEvent84{84, &cb, false};
+    pevent(84, EVENT_INIT, &initEvent84);
+    runFrames(84, 240);
+    pevent(84, EVENT_RELEASE, &rel);
+    prelease(84);
+    bool airRetreatLog84 = g.logText.find("air retreat:") != std::string::npos;
+    float airRetreatD84 = 1e9f;
+    auto ft84 = g.fightTargets.find(8410);
+    if (ft84 != g.fightTargets.end()) {
+        airRetreatD84 = std::sqrt((ft84->second.first - 800.0f) * (ft84->second.first - 800.0f) +
+                                  (ft84->second.second - 600.0f) * (ft84->second.second - 600.0f));
+    }
+    bool ok84 = g.badCommands == 0 && airRetreatLog84 && airRetreatD84 < 250.0f;
+    std::printf("air-retreat scenario: logged=%d plantDist=%.0f bad=%d\n",
+                int(airRetreatLog84), airRetreatD84, g.badCommands);
+    ok = ok && ok84;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

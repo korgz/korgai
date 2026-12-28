@@ -57,6 +57,7 @@ EVENT_MARKERS = {
     "ally_defense": "KorgAI: ally defense:",
     "naval_group": "KorgAI: naval group:",
     "antinuke_placement": "KorgAI: antinuke placement:",
+    "air_retreat": "KorgAI: air retreat:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 
