@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.0";
+static constexpr const char* KORGAI_VERSION = "0.6.1";
 
 class KorgAI {
 public:
@@ -180,6 +180,16 @@ public:
     std::unordered_map<int, int> selfReclaimedBuildings;
     int lastFightEstimateLogFrame = -100000;
     int lastOpeningEmergencyLogFrame = -100000;
+    int lastDefendMode = 0;
+    int lastDefendLogFrame = -100000;
+    int airAbortUntilFrame = -1;
+    int lastAirHoldLogFrame = -100000;
+    int lastAirLossLogFrame = -100000;
+    std::unordered_set<int> prevAirIds;
+    std::unordered_map<int, int> builderFleeUntil;
+    std::unordered_map<int, int> factoryStopAt;
+    int lastFactoryStopLogFrame = -100000;
+    int lastBuilderRetreatLogFrame = -100000;
     int taskRotation = 0;
     int supportRotation = 0;
     enum class WorkerRole { Support, Extractor, Power, Converter };
@@ -3024,6 +3034,17 @@ public:
         return false;
     }
 
+    bool issueStop(int unitId) {
+        if (!cb->Engine_handleCommand || unitId < 0) return false;
+        SStopUnitCommand cmd{};
+        cmd.unitId = unitId;
+        cmd.groupId = -1;
+        cmd.options = 0;
+        cmd.timeOut = std::numeric_limits<int>::max();
+        return cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                        COMMAND_UNIT_STOP, &cmd) == 0;
+    }
+
     bool issueMove(int unitId, float x, float y, float z) {
         if (!cb->Engine_handleCommand || unitId < 0) return false;
         SMoveUnitCommand cmd{};
@@ -3475,6 +3496,78 @@ public:
                 workerRoles[u.id] = advPattern[(advWorkerRoleCounter++) % 6];
             } else {
                 workerRoles[u.id] = pattern[(workerRoleCounter++) % 16];
+            }
+        }
+    }
+
+    // Constructor survival only: pull mobile builders away from nearby enemy
+    // ground units toward a safer factory/home or directly out of reach. The
+    // commander is deliberately excluded (its recall/stuck safety stays off).
+    void runBuilderSafety() {
+        if (ownUnits.empty() || enemies.empty()) return;
+        if (builderFleeUntil.size() > 256) {
+            for (auto it = builderFleeUntil.begin(); it != builderFleeUntil.end();) {
+                if (frame >= it->second + 300) it = builderFleeUntil.erase(it);
+                else ++it;
+            }
+        }
+        for (UnitInfo& u : ownUnits) {
+            if (!isConstructionUnit(u) || u.stunned) continue;
+            auto fit = builderFleeUntil.find(u.id);
+            if (fit != builderFleeUntil.end() && frame < fit->second) continue;
+            const EnemyInfo* close = nullptr;
+            float best = 1e30f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.isAir || e.isEconomy || e.isConstructor || e.isExtractor)
+                    continue;
+                auto ed = defs.find(e.def);
+                if (ed != defs.end() && !ed->second.canAttack &&
+                    ed->second.weaponRange <= 1.0f)
+                    continue;
+                float d = dist2D(u.x, u.z, e.x, e.z);
+                if (d < 750.0f && d < best) { best = d; close = &e; }
+            }
+            if (!close) continue;
+            float tx = home[0], tz = home[2];
+            bool found = false;
+            const UnitInfo* safeFac = nullptr;
+            float bestFacD = 1e30f;
+            for (const UnitInfo& v : ownUnits) {
+                if (v.beingBuilt || v.isMobileBuilder) continue;
+                if (!isManufacturingDef(v.def)) continue;
+                if (dist2D(v.x, v.z, close->x, close->z) < 700.0f) continue;
+                float d = dist2D(u.x, u.z, v.x, v.z);
+                if (d < bestFacD) { bestFacD = d; safeFac = &v; }
+            }
+            if (safeFac) {
+                tx = safeFac->x; tz = safeFac->z; found = true;
+            } else if (dist2D(home[0], home[2], close->x, close->z) > 700.0f) {
+                tx = home[0]; tz = home[2]; found = true;
+            }
+            if (!found ||
+                dist2D(tx, tz, close->x, close->z) <= best + 50.0f) {
+                float dx = u.x - close->x, dz = u.z - close->z;
+                float len = std::sqrt(dx * dx + dz * dz);
+                if (len < 1.0f) { dx = -baseAxisX; dz = -baseAxisZ; len = 1.0f; }
+                tx = std::clamp(u.x + dx / len * 520.0f, 220.0f, mapW - 220.0f);
+                tz = std::clamp(u.z + dz / len * 520.0f, 220.0f, mapH - 220.0f);
+            }
+            float ty = cb->Map_getElevationAt
+                           ? cb->Map_getElevationAt(aiId, tx, tz) : u.y;
+            if (!issueMove(u.id, tx, ty, tz)) continue;
+            builderFleeUntil[u.id] = frame + 90;
+            // Keep the same-tick idle dispatch from immediately replacing the
+            // retreat move with a new build job.
+            u.commands = std::max(1, u.commands);
+            if (frame - lastBuilderRetreatLogFrame >= 300) {
+                lastBuilderRetreatLogFrame = frame;
+                char brbuf[200];
+                std::snprintf(brbuf, sizeof(brbuf),
+                              "builder retreat: %s#%d from %s#%d at (%.0f,%.0f) -> (%.0f,%.0f)",
+                              defName(u.def).c_str(), u.id,
+                              defName(close->def).c_str(), close->id,
+                              u.x, u.z, tx, tz);
+                log(brbuf);
             }
         }
     }
@@ -6302,15 +6395,6 @@ public:
             // army/advanced lines already field a large force.
             if (u.def == factoryDef && liveCombat >= 180) continue;
             if (liveCombat >= 300) continue;
-            // Keep larger factories busier: T2/T3 factories queue several units
-            // instead of stopping at two, so expensive production never leaves
-            // a big factory idle between ticks or after one unit finishes.
-            // Queue depth 2 keeps one unit active and one queued (continuous
-            // production) without burying constructor orders behind a long
-            // combat backlog on T2/air/naval factories.
-            int maxQueue = (u.def == airFactoryDef) ? 6 : 4;
-            if (u.commands >= maxQueue) continue;
-
             int facCtor = -1;
             std::vector<int> facCombat;
             getFactoryPlan(u.def, facCtor, facCombat);
@@ -6328,24 +6412,50 @@ public:
                      airOrderIndex < 8)
                 seqSlot = Production::airOrderSlot(airOrderIndex);
 
-            // Count constructors already queued on this factory so generic
-            // production keeps a combat slot free instead of filling every
-            // queue slot with builders.
+            // Count constructors already queued on this factory and remember
+            // the head order: under base attack a constructor at the head is
+            // cleared so defenders can be queued immediately.
             int factoryQueuedCtors = 0;
+            int firstFactoryCmd = 0;
             if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
                 int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, u.id));
                 for (int ci = 0; ci < ncmd; ++ci) {
                     int cid = cb->Unit_CurrentCommand_getId(aiId, u.id, ci);
+                    if (ci == 0) firstFactoryCmd = cid;
                     if (cid < 0 && isRealConstructorDef(-cid)) factoryQueuedCtors++;
                 }
             }
             int combatInField = liveCombat + queuedCombatCount;
-            // Under attack, keep constructors paused until a local home army
-            // covers the threat; stop the 1v1 failure of adding builders while
-            // the base has nothing to defend itself.
             float localNeed = std::max(600.0f, enemyCombatNearValue * 1.5f + 300.0f);
             bool localDefenseUrgent = enemyNearBase &&
-                (homeCombatValue < localNeed || combatInField < garrisonFloor);
+                (homeCombatValue < localNeed * 1.15f ||
+                 combatInField < garrisonFloor + 2);
+            bool landLab = (u.def == factoryDef || u.def == advFactoryDef);
+            bool headCtor = (firstFactoryCmd < 0 &&
+                             isRealConstructorDef(-firstFactoryCmd));
+            if (localDefenseUrgent && landLab && headCtor) {
+                auto sit = factoryStopAt.find(u.id);
+                if (sit == factoryStopAt.end() || frame - sit->second >= 120) {
+                    if (issueStop(u.id)) {
+                        factoryStopAt[u.id] = frame;
+                        if (frame - lastFactoryStopLogFrame >= 300) {
+                            lastFactoryStopLogFrame = frame;
+                            char fsbuf[180];
+                            std::snprintf(fsbuf, sizeof(fsbuf),
+                                          "factory queue: cleared constructor head on %s#%d under base attack",
+                                          defName(u.def).c_str(), u.id);
+                            log(fsbuf);
+                        }
+                    }
+                    continue;
+                }
+            }
+            // Queue depth shrinks under base pressure so stale orders do not
+            // bury the next defenders behind a long production queue.
+            int maxQueue = (u.def == airFactoryDef) ? 6 : 4;
+            if (enemyNearBase && landLab) maxQueue = std::min(maxQueue, 2);
+            if (localDefenseUrgent && landLab) maxQueue = std::min(maxQueue, 1);
+            if (u.commands >= maxQueue) continue;
 
             int toBuild = -1;
             if (facCtor >= 0 && u.commands < maxQueue) {
@@ -6868,7 +6978,33 @@ public:
             waveCommitted.clear();
             homeGuardIds.clear();
             stuckUnits.clear();
+            prevAirIds.clear();
             return;
+        }
+        // Track own aircraft losses: a strike that just lost planes pauses at
+        // home for 30 s instead of feeding the next sortie into the same AA.
+        {
+            std::unordered_set<int> airNow;
+            for (const UnitInfo& u : ownUnits) {
+                if (!u.isCombat || u.beingBuilt) continue;
+                auto dit = defs.find(u.def);
+                if (dit != defs.end() && dit->second.isAir) airNow.insert(u.id);
+            }
+            int airLost = 0;
+            for (int id : prevAirIds)
+                if (!airNow.count(id)) airLost++;
+            if (airLost > 0) {
+                airAbortUntilFrame = std::max(airAbortUntilFrame, frame + 900);
+                if (frame - lastAirLossLogFrame >= 300) {
+                    lastAirLossLogFrame = frame;
+                    char albuf[160];
+                    std::snprintf(albuf, sizeof(albuf),
+                                  "air strike aborted: lost=%d -> hold at home for 30s",
+                                  airLost);
+                    log(albuf);
+                }
+            }
+            prevAirIds = std::move(airNow);
         }
         if (frame % 300 == 0 && !waveCommitted.empty()) {
             std::unordered_set<int> alive;
@@ -6891,8 +7027,9 @@ public:
         }
         updateScoutTarget();
 
-        // Nearest visible enemy to home: if it is close, home defence takes
-        // priority over any push (when the base is pushed, meet that army).
+        // Nearest visible enemy to home; outer extractor hits are also tracked,
+        // but the response is proportional: only an enemy that outweighs local
+        // defenders (or reaches the core) recalls the whole main army.
         const EnemyInfo* threat = nullptr;
         float threatD = 1e30f;
         for (const EnemyInfo& e : enemies) {
@@ -6900,10 +7037,11 @@ public:
             if (d < threatD) { threatD = d; threat = &e; }
         }
         float defendRadius = (aggression == 0) ? 3600.0f : (aggression == 2 ? 2800.0f : 3000.0f);
-        bool defend = (threat != nullptr && threatD < defendRadius);
-        // Also react when an enemy is attacking an outer extractor, even if
-        // that extractor is far from home.
-        if (!defend && threat != nullptr) {
+        bool anyThreat = (threat != nullptr && threatD < defendRadius);
+        bool outerExtractorThreat = false;
+        if (!anyThreat) {
+            threat = nullptr;
+            float bestOuter = 1e30f;
             for (const EnemyInfo& e : enemies) {
                 if (e.isAir) continue;
                 bool hitsOuterMex = false;
@@ -6912,8 +7050,77 @@ public:
                     if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
                     if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) { hitsOuterMex = true; break; }
                 }
-                if (hitsOuterMex) { threat = &e; defend = true; break; }
+                if (hitsOuterMex && dist2D(e.x, e.z, home[0], home[2]) < bestOuter) {
+                    bestOuter = dist2D(e.x, e.z, home[0], home[2]);
+                    threat = &e;
+                    anyThreat = true;
+                    outerExtractorThreat = true;
+                }
             }
+        }
+        bool defend = false;
+        bool localDefend = false;
+        float localEnemyPower = 0.0f, localOwnPower = 0.0f;
+        if (anyThreat && threat) {
+            auto enemyP = [&](const EnemyInfo& e) -> float {
+                float hpFrac = (e.maxHealth > 0.0f)
+                                   ? std::clamp(e.health / e.maxHealth, 0.25f, 1.0f)
+                                   : 1.0f;
+                float healthF = 0.55f + 0.45f * hpFrac;
+                auto dit = defs.find(e.def);
+                if (dit == defs.end()) return std::max(10.0f, e.power) * 0.25f * healthF;
+                const DefInfo& d = dit->second;
+                return Military::combatPower(d, false, d.speed <= 1.0f) * healthF;
+            };
+            auto ownP = [&](const UnitInfo& u) -> float {
+                float hpFrac = (u.maxHealth > 0.0f)
+                                   ? std::clamp(u.health / u.maxHealth, 0.25f, 1.0f)
+                                   : 1.0f;
+                float healthF = 0.55f + 0.45f * hpFrac;
+                auto dit = defs.find(u.def);
+                if (dit == defs.end()) return 20.0f * healthF;
+                return Military::combatPower(dit->second, false, false) * healthF;
+            };
+            float refX = outerExtractorThreat ? threat->x : home[0];
+            float refZ = outerExtractorThreat ? threat->z : home[2];
+            for (const EnemyInfo& e : enemies) {
+                if (dist2D(e.x, e.z, refX, refZ) < 1800.0f ||
+                    dist2D(e.x, e.z, home[0], home[2]) < 1600.0f)
+                    localEnemyPower += enemyP(e);
+            }
+            for (const UnitInfo& u : ownUnits) {
+                if (u.isCombat && !u.beingBuilt &&
+                    dist2D(u.x, u.z, refX, refZ) < 2200.0f)
+                    localOwnPower += ownP(u);
+                auto dit = defs.find(u.def);
+                if (dit != defs.end() && !u.beingBuilt && dit->second.canAttack &&
+                    dit->second.speed <= 1.0f &&
+                    dist2D(u.x, u.z, refX, refZ) < 1000.0f)
+                    localOwnPower += Military::combatPower(dit->second, false, true);
+            }
+            (void)enemyP;
+            (void)ownP;
+            float ratio = localEnemyPower / std::max(1.0f, localOwnPower);
+            float baseD = dist2D(threat->x, threat->z, home[0], home[2]);
+            // Full recall when the threat clearly outweighs local defenders,
+            // or when it is on the base core and locals are already losing.
+            if (localEnemyPower > 250.0f && ratio > 1.25f) defend = true;
+            if (baseD < 1100.0f && ratio > 0.70f) defend = true;
+            localDefend = !defend;
+            int modeNow = defend ? 2 : (localDefend ? 1 : 0);
+            if (modeNow != lastDefendMode ||
+                frame - lastDefendLogFrame >= 600) {
+                lastDefendMode = modeNow;
+                lastDefendLogFrame = frame;
+                char dbuf[220];
+                std::snprintf(dbuf, sizeof(dbuf),
+                              "defense dispatch: %s threat=%.0f enemyPower=%.0f localPower=%.0f",
+                              defend ? "full" : "local", baseD,
+                              localEnemyPower, localOwnPower);
+                log(dbuf);
+            }
+        } else {
+            lastDefendMode = 0;
         }
 
         // Form a squad at the rally point first; attack once it is big enough.
@@ -7024,11 +7231,74 @@ public:
             }
         }
 
+        // Local responders: keep the main push alive and send only the home
+        // guard plus the nearest enough units to handle a bounded raid.
+        std::unordered_set<int> localDefIds;
+        if (localDefend && threat) {
+            auto responderPower = [&](const UnitInfo& u) -> float {
+                float hpFrac = (u.maxHealth > 0.0f)
+                                   ? std::clamp(u.health / u.maxHealth, 0.25f, 1.0f)
+                                   : 1.0f;
+                float healthF = 0.55f + 0.45f * hpFrac;
+                auto dit = defs.find(u.def);
+                if (dit == defs.end()) return 20.0f * healthF;
+                return Military::combatPower(dit->second, false, false) * healthF;
+            };
+            float needPower = localEnemyPower * 1.15f;
+            float gotPower = 0.0f;
+            int cap = attacking ? std::max(2, nCombat / 2) : std::max(1, nCombat);
+            cap = std::min(cap, std::max(1, nCombat));
+            cap = std::max(cap, std::min(std::max(1, nCombat),
+                                         int(homeGuardIds.size())));
+            auto addResponder = [&](const UnitInfo& u) -> bool {
+                if (int(localDefIds.size()) >= cap) return false;
+                if (localDefIds.insert(u.id).second) {
+                    gotPower += responderPower(u);
+                    waveCommitted.erase(u.id);
+                }
+                return gotPower < needPower;
+            };
+            for (const UnitInfo& u : ownUnits) {
+                if (!u.isCombat || u.beingBuilt) continue;
+                if (!homeGuardIds.count(u.id)) continue;
+                addResponder(u);
+            }
+            if (gotPower < needPower) {
+                std::vector<const UnitInfo*> cands;
+                for (const UnitInfo& u : ownUnits) {
+                    if (!u.isCombat || u.beingBuilt) continue;
+                    if (localDefIds.count(u.id)) continue;
+                    if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.25f) continue;
+                    cands.push_back(&u);
+                }
+                std::sort(cands.begin(), cands.end(),
+                          [&](const UnitInfo* a, const UnitInfo* b) {
+                    float da = dist2D(a->x, a->z, threat->x, threat->z);
+                    float db = dist2D(b->x, b->z, threat->x, threat->z);
+                    if (attacking && waveCommitted.count(a->id)) da += 1500.0f;
+                    if (attacking && waveCommitted.count(b->id)) db += 1500.0f;
+                    if (std::fabs(da - db) > 1.0f) return da < db;
+                    return a->id < b->id;
+                });
+                for (const UnitInfo* c : cands) {
+                    if (!addResponder(*c)) break;
+                }
+            }
+            if (frame - lastDefendLogFrame >= 600) {
+                lastDefendLogFrame = frame;
+                char rbuf[200];
+                std::snprintf(rbuf, sizeof(rbuf),
+                              "defense dispatch: local responders=%d power=%.0f/%.0f",
+                              int(localDefIds.size()), gotPower, needPower);
+                log(rbuf);
+            }
+        }
+
         float ax = 0.0f, az = 0.0f;
         int armyCount = 0;
         for (const UnitInfo& u : ownUnits) {
             if (u.isCombat && !u.beingBuilt) {
-                if (homeGuardIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
                 ax += u.x; az += u.z; armyCount++;
             }
         }
@@ -7063,7 +7333,7 @@ public:
             }
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
                 if (dist2D(u.x, u.z, ax, az) >= 2200.0f) continue;
                 float hpFrac = (u.maxHealth > 0.0f)
                                    ? std::clamp(u.health / u.maxHealth, 0.25f, 1.0f)
@@ -7113,7 +7383,7 @@ public:
             std::vector<const UnitInfo*> candidates;
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
                 if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.40f) continue;
                 candidates.push_back(&u);
             }
@@ -7154,7 +7424,7 @@ public:
                 std::vector<const UnitInfo*> candidates;
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id)) continue;
+                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
                     if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.45f) continue;
                     candidates.push_back(&u);
                 }
@@ -7212,10 +7482,14 @@ public:
         if (attacking && !defend) {
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
                 if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end()) continue;
                 if (std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end()) continue;
                 if (waveCommitted.count(u.id)) continue;
+                if (airAbortUntilFrame > frame) {
+                    auto ud = defs.find(u.def);
+                    if (ud != defs.end() && ud->second.isAir) continue;
+                }
                 if (dist2D(u.x, u.z, rally[0], rally[2]) < 480.0f) {
                     stagedCount++;
                     auto dit = defs.find(u.def);
@@ -7239,9 +7513,13 @@ public:
                 // this committed wave; later arrivals wait for the next one.
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id)) continue;
+                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
                     if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end()) continue;
                     if (std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end()) continue;
+                    if (airAbortUntilFrame > frame) {
+                        auto ud = defs.find(u.def);
+                        if (ud != defs.end() && ud->second.isAir) continue;
+                    }
                     if (dist2D(u.x, u.z, rally[0], rally[2]) < 480.0f)
                         waveCommitted.insert(u.id);
                 }
@@ -7252,6 +7530,9 @@ public:
         float tx = rally[0], ty = rally[1], tz = rally[2];
         float airTx = 0.0f, airTy = 0.0f, airTz = 0.0f;
         bool useAirTarget = false;
+        bool airHold = false;
+        int ownAir = 0;
+        float airRiskAA = 0.0f, airBudget = 1.4f;
         bool atTarget = false;
         int focusTargetId = -1;
         bool focusIsAir = false;
@@ -7263,12 +7544,17 @@ public:
             // centroid; with no enemy in sight, search the next map waypoint.
             const EnemyInfo* focus = nullptr;
             float bestScore = 1e30f;
-            int ownAA = 0, ownAir = 0;
+            int ownAA = 0, ownAirFighters = 0;
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
                 if (u.role == UnitRole::AntiAir) ownAA++;
                 auto dit = defs.find(u.def);
-                if (dit != defs.end() && dit->second.isAir) ownAir++;
+                if (dit != defs.end() && dit->second.isAir) {
+                    ownAir++;
+                    if (dit->second.role == UnitRole::AntiAir ||
+                        dit->second.aaDps > 0.01f)
+                        ownAirFighters++;
+                }
             }
             for (const EnemyInfo& e : enemies) {
                 // Focus the most killable/high-value visible target near the
@@ -7293,6 +7579,7 @@ public:
             if (ownAir >= 2 && !enemies.empty()) {
                 const EnemyInfo* airFocus = nullptr;
                 float airBest = -1e30f;
+                float airBestAA = 0.0f;
                 for (const EnemyInfo& e : enemies) {
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = 0.0f;
@@ -7325,14 +7612,38 @@ public:
                     }
                     sc -= std::min(3200.0f, aaThreat * 700.0f);
                     sc -= dist2D(e.x, e.z, home[0], home[2]) * 0.12f;
-                    if (sc > airBest) { airBest = sc; airFocus = &e; }
+                    if (sc > airBest) {
+                        airBest = sc;
+                        airFocus = &e;
+                        airBestAA = aaThreat;
+                    }
                 }
                 if (airFocus) {
-                    airTx = airFocus->x; airTy = airFocus->y; airTz = airFocus->z;
-                    useAirTarget = true;
+                    float fighterCover = float(ownAirFighters) * 0.45f;
+                    float riskAA = std::max(0.0f, airBestAA - fighterCover);
+                    float budget = std::max(1.4f, 0.55f * float(ownAir));
+                    airRiskAA = riskAA;
+                    airBudget = budget;
+                    if (riskAA > budget || airAbortUntilFrame > frame) {
+                        airHold = true;
+                    } else {
+                        airTx = airFocus->x; airTy = airFocus->y; airTz = airFocus->z;
+                        useAirTarget = true;
+                    }
                 }
             }
             atTarget = true;
+        }
+        if (airAbortUntilFrame > frame && ownAir > 0) airHold = true;
+        if (airHold && ownAir > 0 &&
+            frame - lastAirHoldLogFrame >= 600) {
+            lastAirHoldLogFrame = frame;
+            char ahbuf[220];
+            std::snprintf(ahbuf, sizeof(ahbuf),
+                          "air strike held: ownAir=%d riskAA=%.1f budget=%.1f abort=%d",
+                          ownAir, airRiskAA, airBudget,
+                          int(airAbortUntilFrame > frame));
+            log(ahbuf);
         }
 
         for (const UnitInfo& u : ownUnits) {
@@ -7358,13 +7669,25 @@ public:
                     continue;
                 }
             }
+            bool unitAirNow = false;
+            if (auto dit = defs.find(u.def); dit != defs.end()) unitAirNow = dit->second.isAir;
+            if (unitAirNow && airHold) {
+                if (dist2D(u.x, u.z, home[0], home[2]) > 350.0f)
+                    issueMove(u.id, home[0], home[1], home[2]);
+                continue;
+            }
+            if (localDefend && threat && localDefIds.count(u.id)) {
+                float lx = threat->x, ly = threat->y, lz = threat->z;
+                int curGuard = currentGuardTarget(u.id);
+                if (curGuard >= 0 || dist2D(u.x, u.z, lx, lz) > 120.0f)
+                    issueFight(u.id, lx, ly, lz);
+                continue;
+            }
             if (homeGuardIds.count(u.id) && !defend) {
                 if (u.commands == 0 && guardTargetId >= 0)
                     issueGuard(u.id, guardTargetId);
                 continue;
             }
-            bool unitAirNow = false;
-            if (auto dit = defs.find(u.def); dit != defs.end()) unitAirNow = dit->second.isAir;
 
             // Unstick stationary combat units that still hold a stale move/
             // fight order on a cliff/water chokepoint. Skip units near enemies
@@ -7588,6 +7911,7 @@ public:
             log(tbuf);
         }
         float mIncome = cb->Economy_getIncome ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
+        runBuilderSafety();
 
         auto sliceStart = std::chrono::steady_clock::now();
         assignBuilderTasks(nMex, nEnergy, nAdvEnergy, nFusion, nFactory, nAdvFactory, nGant,

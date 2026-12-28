@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.0**
+Version: **0.6.1**
 
 Short name: **KorgAI**
 
@@ -103,14 +103,24 @@ Short name: **KorgAI**
   reclaim as a loss; the attack site gets a short threat pulse, outer extractor spots are reclaimed
   first, and the next wall/AA slot can refill near the old tower or extractor instead of only
   stacking fresh cluster towers.
+- **Proportional defence dispatch:** base/outer-extractor threats are compared against local
+  defenders using the stats-based power estimate. Small raids trigger only the home guard and a
+  bounded set of nearby units while the main wave keeps attacking; only a threat that outweighs
+  local defenders or reaches the base core recalls the whole army. Logs `defense dispatch: local/full`.
+- **Constructor survival and queue discipline:** mobile constructors (never the commander) retreat
+  from nearby enemy ground units toward a safe factory/home or directly out of reach; under base
+  attack a constructor at the head of a land-lab queue is cleared with `COMMAND_UNIT_STOP` so
+  defenders can be queued immediately, and queue depth shrinks while enemies are near.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
   build options: the first air plant starts once T2 is complete (about 9 min in a normal build),
   a second plant follows at strong income, and the advanced air plant waits for a completed fusion
   reactor. Air production opens with a bomber and a run of air constructors (which feed the ground
-  economy), then mixes fighters/AA, raiders and bombers; air units join the same squad/attack gate
-  so they strike with the army instead of trickling individually.
+  economy), then mixes fighters/AA, raiders and bombers. Air strikes compare target AA strength
+  with the wing size and fighter cover: risky sorties are held at home (`air strike held`), and
+  losing aircraft aborts strikes for 30 s and returns surviving planes (`air strike aborted`).
+  Air units join the squad/attack gate when committed so they strike together.
 - **Spatial threat memory:** a decaying 400-elmo threat grid records visible enemy power. Turrets and
   AA are placed toward the strongest remembered threat direction in successive approach lines; far
   expansion spots under heavy threat are skipped, outer extractors get local turret cover, the army
@@ -259,13 +269,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.0/` — built AI files
-- `dist/korgai-v0.6.0.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.1/` — built AI files
+- `dist/korgai-v0.6.1.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.0.zip` somewhere.
+2. Extract `dist/korgai-v0.6.1.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -273,7 +283,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.1\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -298,22 +308,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.1` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.1\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.0` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.1` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.0\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.1\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.0**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.1**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.0-0.6.0>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.1-0.6.1>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -958,6 +968,20 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.1 army response, air safety and builder survival:
+  - Proportional defence dispatch: local enemy power vs nearby own army/static defence; small
+    raids get the home guard plus a bounded set of nearby responders while the main wave keeps
+    attacking; only a threat that outweighs local defenders or reaches the core triggers full
+    recall/regroup. Logs `defense dispatch: local/full` and responder power.
+  - Air strike risk control: compare target AA risk (reduced by fighter cover) against a wing-size
+    budget; hold aircraft at home when too risky (`air strike held`), abort 30 s on aircraft loss
+    and return survivors home (`air strike aborted`).
+  - Constructor-only retreat from nearby enemy ground units (commander excluded); under base
+    attack clear a constructor head order from land-lab queues with `COMMAND_UNIT_STOP`, shrink
+    queue depth, and keep local-defence thresholds tighter.
+  - Added 60th air-hold, 61st builder-retreat, 62nd proportional-defence and 63rd queue-clear
+    scenarios; all 63 pass; warning-clean and ASan/UBSan clean.
+
 - v0.6.0 combat/intel/defence pass before the next real test:
   - Opening emergency preemption: when enemies are near base, aircraft are overhead or a
     building was just destroyed, builders switch to repair/AA/tower cover before resuming the
@@ -1140,7 +1164,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-nine fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs sixty-three fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

@@ -123,7 +123,8 @@ struct World {
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
     int mexOrdersAtBlockedSpot = 0;
-    int guardOrders = 0, repairOrders = 0;
+    int guardOrders = 0, repairOrders = 0, moveOrders = 0, stopOrders = 0;
+    std::map<int, std::pair<float, float>> moveTargets;
     int resurrectOrders = 0, stockpileOrders = 0, launchOrders = 0, specialBuildOrders = 0;
     std::map<int, Feature> features;
     std::map<std::string, std::string> options;
@@ -431,6 +432,32 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         }
         return 0;
     }
+    if (topic == COMMAND_UNIT_STOP) {
+        auto* c = static_cast<SStopUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end()) { g.badCommands++; return -1; }
+        for (auto it = g.factoryQueue.begin(); it != g.factoryQueue.end();) {
+            if (it->first == c->unitId) it = g.factoryQueue.erase(it);
+            else ++it;
+        }
+        g.factoryFinish.erase(c->unitId);
+        uit->second.guardTarget = -1;
+        uit->second.busyUntil = -1;
+        g.stopOrders++;
+        return 0;
+    }
+    if (topic == COMMAND_UNIT_MOVE) {
+        auto* c = static_cast<SMoveUnitCommand*>(data);
+        auto uit = g.units.find(c->unitId);
+        if (uit == g.units.end()) { g.badCommands++; return -1; }
+        if (c->toPos_posF3) {
+            g.moveTargets[c->unitId] = {c->toPos_posF3[0], c->toPos_posF3[2]};
+        }
+        uit->second.guardTarget = -1;
+        uit->second.busyUntil = g.frame + 60;
+        g.moveOrders++;
+        return 0;
+    }
     if (topic == COMMAND_UNIT_ATTACK) {
         auto* c = static_cast<SAttackUnitCommand*>(data);
         auto uit = g.units.find(c->unitId);
@@ -458,8 +485,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         g.fightOrders++;
         return 0;
     }
-    if (topic == COMMAND_UNIT_ATTACK || topic == COMMAND_UNIT_MOVE ||
-        topic == COMMAND_UNIT_ATTACK_AREA) {
+    if (topic == COMMAND_UNIT_ATTACK || topic == COMMAND_UNIT_ATTACK_AREA) {
         g.fightOrders++;
         return 0;
     }
@@ -1112,7 +1138,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.1/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3380,6 +3406,170 @@ int main() {
     std::printf("enemy-memory scenario: remembered=%d bad=%d\n",
                 int(memoryLog59), g.badCommands);
     ok = ok && ok59;
+
+    // Scenario 60: air strike risk hold and loss abort. Two aircraft near a
+    // cluster of enemy AA towers must hold at home and return; losing a plane
+    // after that extends the abort window.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed60 = [&](int id, int def, float x, float z, int team, bool enemy) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (enemy) g.enemyUnits[id] = u; else g.units[id] = u;
+        };
+        seed60(6010, 3, 450.0f, 320.0f, 1, false); // lab
+        for (int i = 0; i < 6; ++i)
+            seed60(6011 + i, 18, 420.0f + i * 35.0f, 430.0f, 1, false);
+        seed60(6020, 28, 1600.0f, 1200.0f, 1, false);
+        seed60(6021, 28, 1650.0f, 1220.0f, 1, false);
+        seed60(6030, 19, 3400.0f, 3000.0f, 2, true);
+        seed60(6031, 19, 3520.0f, 3000.0f, 2, true);
+        seed60(6032, 19, 3460.0f, 3120.0f, 2, true);
+    }
+    if (pinit(60, &cb) != 0) { std::printf("init60 failed\n"); return 1; }
+    SInitEvent initEvent60{60, &cb, false};
+    pevent(60, EVENT_INIT, &initEvent60);
+    for (int f60 = 0; f60 <= 1000; ++f60) {
+        g.frame = f60;
+        advanceWorld();
+        if (f60 == 600) g.units.erase(6020);
+        SUpdateEvent ev{f60};
+        pevent(60, EVENT_UPDATE, &ev);
+    }
+    pevent(60, EVENT_RELEASE, &rel);
+    prelease(60);
+    bool held60 = g.logText.find("air strike held") != std::string::npos;
+    bool aborted60 = g.logText.find("air strike aborted") != std::string::npos;
+    bool ok60 = g.badCommands == 0 && held60 && aborted60 && g.moveOrders >= 1;
+    std::printf("air-hold scenario: held=%d aborted=%d moves=%d bad=%d\n",
+                int(held60), int(aborted60), g.moveOrders, g.badCommands);
+    ok = ok && ok60;
+
+    // Scenario 61: constructor-only retreat. A builder near an enemy ground
+    // unit moves away while the commander is not recalled.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed61 = [&](int id, int def, float x, float z, int team, bool enemy) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (enemy) g.enemyUnits[id] = u; else g.units[id] = u;
+        };
+        seed61(6100, 3, 450.0f, 320.0f, 1, false);
+        seed61(6110, 5, 500.0f, 500.0f, 1, false);
+        seed61(6111, 5, 600.0f, 520.0f, 1, false);
+        seed61(6190, 18, 750.0f, 500.0f, 2, true);
+    }
+    if (pinit(61, &cb) != 0) { std::printf("init61 failed\n"); return 1; }
+    SInitEvent initEvent61{61, &cb, false};
+    pevent(61, EVENT_INIT, &initEvent61);
+    runFrames(61, 120);
+    pevent(61, EVENT_RELEASE, &rel);
+    prelease(61);
+    bool builderFled61 = false;
+    auto mt61 = g.moveTargets.find(6110);
+    if (mt61 != g.moveTargets.end()) {
+        float dAfter = std::sqrt((mt61->second.first - 750.0f) * (mt61->second.first - 750.0f) +
+                                 (mt61->second.second - 500.0f) * (mt61->second.second - 500.0f));
+        builderFled61 = dAfter > 250.0f;
+    }
+    bool commanderStayed61 = g.moveTargets.count(10) == 0;
+    bool ok61 = g.badCommands == 0 && builderFled61 && commanderStayed61 &&
+                g.logText.find("builder retreat") != std::string::npos;
+    std::printf("builder-retreat scenario: fled=%d commanderStayed=%d bad=%d\n",
+                int(builderFled61), int(commanderStayed61), g.badCommands);
+    ok = ok && ok61;
+
+    // Scenario 62: proportional defence dispatch. A small raid with the main
+    // army nearby stays a local response; a large force on the base core
+    // switches to a full recall.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed62 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed62(6200, 3, 450.0f, 320.0f, 1);
+        for (int i = 0; i < 8; ++i)
+            seed62(6210 + i, 18, 1800.0f + (i % 4) * 35.0f,
+                   700.0f + (i / 4) * 35.0f, 1);
+        seed62(6290, 18, 1900.0f, 1500.0f, 2);
+    }
+    if (pinit(62, &cb) != 0) { std::printf("init62 failed\n"); return 1; }
+    SInitEvent initEvent62{62, &cb, false};
+    pevent(62, EVENT_INIT, &initEvent62);
+    for (int f62 = 0; f62 <= 900; ++f62) {
+        g.frame = f62;
+        advanceWorld();
+        if (f62 == 450) {
+            g.enemyUnits.erase(6290);
+            for (int i = 0; i < 5; ++i) {
+                Unit u; u.id = 6291 + i; u.def = 22;
+                u.x = 700.0f + i * 45.0f; u.z = 800.0f + (i % 2) * 50.0f;
+                u.maxHealth = g.defs[22].health; u.health = u.maxHealth; u.team = 2;
+                g.enemyUnits[u.id] = u;
+            }
+        }
+        SUpdateEvent ev{f62};
+        pevent(62, EVENT_UPDATE, &ev);
+    }
+    pevent(62, EVENT_RELEASE, &rel);
+    prelease(62);
+    bool local62 = g.logText.find("defense dispatch: local") != std::string::npos;
+    bool full62 = g.logText.find("defense dispatch: full") != std::string::npos;
+    bool ok62 = g.badCommands == 0 && local62 && full62;
+    std::printf("proportional-defence scenario: local=%d full=%d bad=%d\n",
+                int(local62), int(full62), g.badCommands);
+    ok = ok && ok62;
+
+    // Scenario 63: under base attack a queued constructor head on the lab is
+    // cancelled so the factory can immediately fill its queue with defenders.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed63 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed63(6300, 3, 420.0f, 320.0f, 1);
+        for (int i = 0; i < 3; ++i) seed63(6390 + i, 18, 620.0f + i * 45.0f, 600.0f, 2);
+    }
+    g.factoryQueue.push_back({6300, 5});
+    g.factoryFinish[6300] = 600;
+    if (pinit(63, &cb) != 0) { std::printf("init63 failed\n"); return 1; }
+    SInitEvent initEvent63{63, &cb, false};
+    pevent(63, EVENT_INIT, &initEvent63);
+    runFrames(63, 600);
+    pevent(63, EVENT_RELEASE, &rel);
+    prelease(63);
+    int ctorOrders63 = g.buildOrdersByDef[5] + g.buildOrdersByDef[39];
+    int combatOrders63 = g.buildOrdersByDef[6] + g.buildOrdersByDef[17] +
+                         g.buildOrdersByDef[18] + g.buildOrdersByDef[15];
+    bool ok63 = g.badCommands == 0 && g.stopOrders >= 1 &&
+                ctorOrders63 == 0 && combatOrders63 >= 1;
+    std::printf("queue-clear scenario: stops=%d ctorOrders=%d combatOrders=%d bad=%d\n",
+                g.stopOrders, ctorOrders63, combatOrders63, g.badCommands);
+    ok = ok && ok63;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
