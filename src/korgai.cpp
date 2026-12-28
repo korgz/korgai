@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.9";
+static constexpr const char* KORGAI_VERSION = "0.6.10";
 
 class KorgAI {
 public:
@@ -153,6 +153,7 @@ public:
     std::vector<UnitInfo> ownUnits;
     std::vector<EnemyInfo> enemies;
     std::vector<std::pair<float, float>> allyExtractors;
+    std::vector<std::pair<float, float>> allyStructures;
     std::vector<std::pair<float, float>> otherTeamExtractors;
     std::vector<std::pair<float, float>> humanStructures;
     int unitBuffer[UNIT_BUFFER];
@@ -236,6 +237,7 @@ public:
     int lastStrategicTargetLogFrame = -100000;
     int lastShieldLogFrame = -100000;
     int lastDefenseTierLogFrame = -100000;
+    int lastAllyDefenseLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -1707,6 +1709,7 @@ public:
     void collectUnits() {
         ownUnits.clear();
         allyExtractors.clear();
+        allyStructures.clear();
         otherTeamExtractors.clear();
         humanStructures.clear();
         if (!cb->getFriendlyUnits) return;
@@ -1740,6 +1743,14 @@ public:
                 if (!aiControlled && humanStructures.size() < 160 &&
                     (ad.speed <= 1.0f || contains(aln, "com"))) {
                     humanStructures.push_back({apos[0], apos[2]});
+                }
+                // Remember allied AI/human static positions so an attack on a
+                // nearby ally base can draw a small support force when our own
+                // base is quiet.
+                if (allyStructures.size() < 200 &&
+                    (ad.speed <= 1.0f || ad.isBuilder ||
+                     ad.extractsMetal > 0.0f)) {
+                    allyStructures.push_back({apos[0], apos[2]});
                 }
                 continue;
             }
@@ -7930,6 +7941,8 @@ public:
         // Home guard: keep a small reserve near the base while the main army
         // attacks, so an undefended base does not fall to a raid. When enemies
         // come near, the guard set is released and everyone defends together.
+        std::unordered_set<int> allyDefIds;
+        const EnemyInfo* allyThreat = nullptr;
         int guardTargetId = -1;
         float guardX = home[0], guardZ = home[2];
         if (!attacking || defend) {
@@ -8013,6 +8026,64 @@ public:
             }
         }
 
+        // Allied support: when our own base is quiet and the main wave is not
+        // attacking, send a small nearby element to help an ally structure
+        // under visible ground attack within reasonable distance.
+        if (!anyThreat && !defend && !attacking && nCombat >= 2 &&
+            !allyStructures.empty()) {
+            float bestAllyD = 1e30f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.radarOnly || e.isAir || e.isEconomy ||
+                    e.isConstructor || e.isExtractor)
+                    continue;
+                float dHome = dist2D(e.x, e.z, home[0], home[2]);
+                if (dHome > 4200.0f) continue;
+                bool nearAlly = false;
+                for (const auto& sp : allyStructures) {
+                    if (dist2D(e.x, e.z, sp.first, sp.second) < 750.0f) {
+                        nearAlly = true; break;
+                    }
+                }
+                if (nearAlly && dHome < bestAllyD) {
+                    bestAllyD = dHome;
+                    allyThreat = &e;
+                }
+            }
+            if (allyThreat) {
+                int maxResp = std::clamp(nCombat / 2, 1, 4);
+                std::vector<const UnitInfo*> cands;
+                for (const UnitInfo& u : ownUnits) {
+                    if (!u.isCombat || u.beingBuilt) continue;
+                    if (builderEscorts.count(u.id)) continue;
+                    if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.25f) continue;
+                    cands.push_back(&u);
+                }
+                std::sort(cands.begin(), cands.end(),
+                          [&](const UnitInfo* a, const UnitInfo* b) {
+                    float da = dist2D(a->x, a->z, allyThreat->x, allyThreat->z);
+                    float db = dist2D(b->x, b->z, allyThreat->x, allyThreat->z);
+                    if (std::fabs(da - db) > 1.0f) return da < db;
+                    return a->id < b->id;
+                });
+                for (const UnitInfo* c : cands) {
+                    if (int(allyDefIds.size()) >= maxResp) break;
+                    allyDefIds.insert(c->id);
+                    waveCommitted.erase(c->id);
+                }
+                if (allyDefIds.empty()) allyThreat = nullptr;
+                if (allyThreat && frame - lastAllyDefenseLogFrame >= 600) {
+                    lastAllyDefenseLogFrame = frame;
+                    char alybuf[210];
+                    std::snprintf(alybuf, sizeof(alybuf),
+                                  "ally defense: ally structure under attack at (%.0f,%.0f) responders=%d enemyPower=%.0f",
+                                  allyThreat->x, allyThreat->z,
+                                  int(allyDefIds.size()),
+                                  std::max(0.0f, allyThreat->power));
+                    log(alybuf);
+                }
+            }
+        }
+
         // Local responders: keep the main push alive and send only the home
         // guard plus the nearest enough units to handle a bounded raid.
         std::unordered_set<int> localDefIds;
@@ -8049,7 +8120,7 @@ public:
                 std::vector<const UnitInfo*> cands;
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (localDefIds.count(u.id) || builderEscorts.count(u.id)) continue;
+                    if ((localDefIds.count(u.id) || allyDefIds.count(u.id)) || builderEscorts.count(u.id)) continue;
                     if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.25f) continue;
                     cands.push_back(&u);
                 }
@@ -8080,7 +8151,7 @@ public:
         int armyCount = 0;
         for (const UnitInfo& u : ownUnits) {
             if (u.isCombat && !u.beingBuilt) {
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
                     builderEscorts.count(u.id))
                     continue;
                 ax += u.x; az += u.z; armyCount++;
@@ -8117,7 +8188,7 @@ public:
             }
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
                     builderEscorts.count(u.id))
                     continue;
                 if (dist2D(u.x, u.z, ax, az) >= 2200.0f) continue;
@@ -8184,7 +8255,7 @@ public:
             std::vector<const UnitInfo*> candidates;
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
                     builderEscorts.count(u.id))
                     continue;
                 if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.40f) continue;
@@ -8227,7 +8298,7 @@ public:
                 std::vector<const UnitInfo*> candidates;
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
                         builderEscorts.count(u.id))
                         continue;
                     if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.45f) continue;
@@ -8302,7 +8373,7 @@ public:
         if (attacking && !defend) {
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
                     builderEscorts.count(u.id))
                     continue;
                 if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end()) continue;
@@ -8335,7 +8406,7 @@ public:
                 // this committed wave; later arrivals wait for the next one.
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
                         builderEscorts.count(u.id))
                         continue;
                     if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end()) continue;
@@ -8528,7 +8599,7 @@ public:
             if (!u.isCombat || u.beingBuilt) continue;
             int role = 7; // holding/forming
             if (builderEscorts.count(u.id)) role = 6;
-            else if (localDefIds.count(u.id)) role = 2;
+            else if ((localDefIds.count(u.id) || allyDefIds.count(u.id))) role = 2;
             else if (homeGuardIds.count(u.id) && !defend) role = 3;
             else if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end())
                 role = 4;
@@ -8603,7 +8674,11 @@ public:
                 continue;
             }
             if (builderEscorts.count(u.id)) continue;
-            if (localDefend && threat && localDefIds.count(u.id)) {
+            if (allyThreat && allyDefIds.count(u.id)) {
+                if (issueFight(u.id, allyThreat->x, allyThreat->y, allyThreat->z))
+                    continue;
+            }
+            if (localDefend && threat && (localDefIds.count(u.id) || allyDefIds.count(u.id))) {
                 float lx = threat->x, ly = threat->y, lz = threat->z;
                 int curGuard = currentGuardTarget(u.id);
                 if (curGuard >= 0 || dist2D(u.x, u.z, lx, lz) > 120.0f)

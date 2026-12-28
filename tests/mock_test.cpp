@@ -123,6 +123,7 @@ struct World {
     int attackUnitOrders = 0;
     std::map<int, int> attackTargetCounts;
     std::map<int, std::pair<float, float>> attackAreaTargets;
+    std::map<int, std::pair<float, float>> fightTargets;
     int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
@@ -515,6 +516,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         auto uit = g.units.find(c->unitId);
         if (uit == g.units.end()) { g.badCommands++; return -1; }
         if (c->toPos_posF3) {
+            g.fightTargets[uit->second.id] = {c->toPos_posF3[0], c->toPos_posF3[2]};
             float dx = uit->second.x - c->toPos_posF3[0];
             float dz = uit->second.z - c->toPos_posF3[2];
             float d = std::sqrt(dx * dx + dz * dz);
@@ -1227,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.9/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.10/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4311,6 +4313,50 @@ int main() {
     std::printf("defense-tiers scenario: eliteGround=%d eliteAA=%d logged=%d bad=%d\n",
                 eliteDef78, eliteAA78, int(tierLog78), g.badCommands);
     ok = ok && ok78;
+
+    // Scenario 79: allied defense support. With our own base quiet and the
+    // main wave not attacking, a visible enemy attacking a nearby ally
+    // structure draws a small support element and logs ally defense.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit u;
+        u.id = 7901; u.def = 3; u.x = 3300.0f; u.y = 50.0f; u.z = 2000.0f;
+        u.maxHealth = g.defs[3].health; u.health = u.maxHealth; u.team = 0;
+        g.allyUnits[7901] = u; // allied AI base
+    }
+    {
+        auto seed79 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed79(7910, 6, 800.0f, 600.0f, 1);
+        seed79(7911, 6, 850.0f, 630.0f, 1);
+        seed79(7990, 18, 3420.0f, 2070.0f, 2);
+    }
+    if (pinit(79, &cb) != 0) { std::printf("init79 failed\n"); return 1; }
+    SInitEvent initEvent79{79, &cb, false};
+    pevent(79, EVENT_INIT, &initEvent79);
+    runFrames(79, 360);
+    pevent(79, EVENT_RELEASE, &rel);
+    prelease(79);
+    bool allyLog79 = g.logText.find("ally defense:") != std::string::npos;
+    bool sent79 = false;
+    for (auto& kv : g.fightTargets) {
+        if (kv.first != 7910 && kv.first != 7911) continue;
+        float d = std::sqrt((kv.second.first - 3420.0f) * (kv.second.first - 3420.0f) +
+                            (kv.second.second - 2070.0f) * (kv.second.second - 2070.0f));
+        if (d < 250.0f) sent79 = true;
+    }
+    bool ok79 = g.badCommands == 0 && allyLog79 && sent79;
+    std::printf("ally-defense scenario: logged=%d sent=%d bad=%d\n",
+                int(allyLog79), int(sent79), g.badCommands);
+    ok = ok && ok79;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

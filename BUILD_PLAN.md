@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.9
+Version: 0.6.10
 Project: `korgai/`
-Package: `dist/korgai-v0.6.9.zip`
+Package: `dist/korgai-v0.6.10.zip`
 
 ## Current build (already in the zip)
 
@@ -59,6 +59,7 @@ Package: `dist/korgai-v0.6.9.zip`
       with threat-facing anchors and shield placement log
 - [x] v0.6.9: elite T2/T3 ground and AA tower tier detection/selection; value + threat priced AA
       anchor demand; corrected elite-AA accounting
+- [x] v0.6.10: allied static-structure observation and quiet-base ally defense support dispatch
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -144,7 +145,7 @@ Package: `dist/korgai-v0.6.9.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.9.zip
+   dist/korgai-v0.6.10.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -429,4 +430,8 @@ Package: `dist/korgai-v0.6.9.zip`
   light/heavy; select them under T2 tech/income/tower count/enemy air including lane anchors;
   price AA anchor wants by protected building value and threat; count elite AA as AA not ground
   defence; analyzer defense_tier; 78th defense-tiers scenario (78 total).
+- v0.6.10: team-play pass: remember ally static structures; dispatch small support element to a
+  visible attacker on a nearby ally structure only when own base is quiet and main wave is not
+  attacking; exclude support units from main wave; ally defense log/analyzer; 79th ally-defense
+  scenario (79 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
