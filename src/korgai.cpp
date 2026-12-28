@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.26";
+static constexpr const char* KORGAI_VERSION = "0.6.27";
 
 class KorgAI {
 public:
@@ -249,6 +249,7 @@ public:
     int lastStrategicDeferLogFrame = -100000;
     int lastNanoRepairLogFrame = -100000;
     int lastFieldReclaimLogFrame = -100000;
+    int lastResurrectLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3724,6 +3725,7 @@ public:
         }
         int bestId = -1;
         float bestD = 1e30f, bx = 0.0f, bz = 0.0f;
+        int bestResDef = -1;
         for (int ci = 0; ci < nCenters; ++ci) {
             int featureIds[128];
             int n = cb->getFeaturesIn(aiId, centers[ci], 2400.0f, false, featureIds, 128);
@@ -3732,17 +3734,37 @@ public:
                 int fid = featureIds[i];
                 if (std::find(usedFeatures.begin(), usedFeatures.end(), fid) != usedFeatures.end()) continue;
                 if (featureOrderCooling(fid)) continue;
-                if (cb->Feature_getResurrectDef(aiId, fid) < 0) continue;
+                int rdef = cb->Feature_getResurrectDef(aiId, fid);
+                if (rdef < 0) continue;
                 float pos[3] = {0, 0, 0};
                 cb->Feature_getPosition(aiId, fid, pos);
                 float d = dist2D(builder.x, builder.z, pos[0], pos[2]);
-                if (d < bestD) { bestD = d; bestId = fid; bx = pos[0]; bz = pos[2]; }
+                if (auto rdit = defs.find(rdef); rdit != defs.end()) {
+                    float val = std::max(20.0f, rdit->second.costMetal) * 1.5f;
+                    d -= std::min(700.0f, val);
+                    if (rdit->second.role == UnitRole::Heavy ||
+                        rdit->second.role == UnitRole::Artillery)
+                        d -= 120.0f;
+                }
+                if (d < bestD) {
+                    bestD = d; bestId = fid; bx = pos[0]; bz = pos[2];
+                    bestResDef = rdef;
+                }
             }
         }
         if (bestId < 0) return false;
         if (!issueResurrectArea(builder.id, bx, bz, 80.0f)) return false;
         usedFeatures.push_back(bestId);
         markFeatureOrder(bestId);
+        if (frame - lastResurrectLogFrame >= 300) {
+            lastResurrectLogFrame = frame;
+            char rzbuf[190];
+            std::snprintf(rzbuf, sizeof(rzbuf),
+                          "resurrect priority: %s#%d -> %s#%d score=%.0f at (%.0f,%.0f)",
+                          defName(builder.def).c_str(), builder.id,
+                          defName(bestResDef).c_str(), bestResDef, bestD, bx, bz);
+            log(rzbuf);
+        }
         return true;
     }
 

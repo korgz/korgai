@@ -67,6 +67,7 @@ EVENT_MARKERS = {
     "strategic_defer": "KorgAI: strategic defer:",
     "nano_repair": "KorgAI: nano repair:",
     "field_reclaim": "KorgAI: field reclaim:",
+    "resurrect_priority": "KorgAI: resurrect priority:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 
