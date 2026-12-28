@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.18";
+static constexpr const char* KORGAI_VERSION = "0.6.19";
 
 class KorgAI {
 public:
@@ -243,6 +243,7 @@ public:
     int lastAirRetreatLogFrame = -100000;
     int lastRaidChoiceLogFrame = -100000;
     int lastAirTargetLogFrame = -100000;
+    int lastCoastalLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -5607,14 +5608,84 @@ public:
         };
 
         auto tryCoastalDefense = [&](const UnitInfo& builder) -> bool {
-            if (!hasWaterNear || nNavalFactory < 1 || defenseDef < 0 ||
-                !canBuilderBuild(builder.def, defenseDef)) return false;
+            if (!hasWaterNear || nNavalFactory < 1) return false;
+            if (defenseDef < 0 && aaDef < 0) return false;
+            auto coastalTowerCount = [&](int limitRadius) -> int {
+                int c = 0;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt) continue;
+                    if (u.def != defenseDef && u.def != heavyDefenseDef &&
+                        u.def != eliteDefenseDef && u.def != aaDef &&
+                        u.def != heavyAADef && u.def != eliteAADef)
+                        continue;
+                    if (dist2D(u.x, u.z, waterPoint[0], waterPoint[1]) <= limitRadius) c++;
+                }
+                for (const Pending& q : pending) {
+                    if ((q.kind == 3 || q.kind == 7) &&
+                        dist2D(q.x, q.z, waterPoint[0], waterPoint[1]) <= limitRadius) c++;
+                }
+                return c;
+            };
+            bool airPressure = (enemyAir > 0 || enemyAirNear > 0);
+            int towerDef = defenseDef;
+            const char* kind = "ground";
+            if (airPressure && aaDef >= 0) {
+                // Prefer a coastal AA tower when enemy air is active and the
+                // shipyard area has no AA coverage yet.
+                bool haveCoastalAA = false;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt) continue;
+                    if ((u.def == aaDef || u.def == heavyAADef || u.def == eliteAADef) &&
+                        dist2D(u.x, u.z, waterPoint[0], waterPoint[1]) <= 900.0f) {
+                        haveCoastalAA = true; break;
+                    }
+                }
+                for (const Pending& q : pending) {
+                    if (q.kind == 7 && dist2D(q.x, q.z, waterPoint[0], waterPoint[1]) <= 900.0f)
+                        haveCoastalAA = true;
+                }
+                if (!haveCoastalAA) {
+                    towerDef = aaDef;
+                    if (heavyAADef >= 0 && nAdvFactory >= 1 && effIncome >= 120.0f &&
+                        canBuilderBuild(builder.def, heavyAADef))
+                        towerDef = heavyAADef;
+                    if (eliteAADef >= 0 && nAdvFactory >= 1 && effIncome >= 180.0f &&
+                        enemyAir >= 3 && canBuilderBuild(builder.def, eliteAADef))
+                        towerDef = eliteAADef;
+                    if (!canBuilderBuild(builder.def, towerDef)) towerDef = aaDef;
+                    if (!canBuilderBuild(builder.def, towerDef) || towerDef < 0)
+                        towerDef = defenseDef;
+                    kind = "aa";
+                }
+            }
+            if (towerDef < 0 || !canBuilderBuild(builder.def, towerDef)) {
+                towerDef = defenseDef;
+                kind = "ground";
+            }
+            if (towerDef < 0 || !canBuilderBuild(builder.def, towerDef)) return false;
+            if (kind[0] == 'g' && nAdvFactory >= 1 && effIncome >= 120.0f) {
+                if (eliteDefenseDef >= 0 && (inDanger || enemyTurtle) &&
+                    canBuilderBuild(builder.def, eliteDefenseDef))
+                    towerDef = eliteDefenseDef;
+                else if (heavyDefenseDef >= 0 && coastalTowerCount(900) >= 1 &&
+                         canBuilderBuild(builder.def, heavyDefenseDef))
+                    towerDef = heavyDefenseDef;
+            }
             float x = 0, z = 0;
-            if (!findBuildSpotAround(waterPoint[0], waterPoint[1], defenseDef, 95.0f,
+            if (!findBuildSpotAround(waterPoint[0], waterPoint[1], towerDef, 95.0f,
                                      x, z, 140.0f, 950.0f, 60.0f, 90.0f))
                 return false;
-            if (!issueBuild(builder.id, defenseDef, x, z, false)) return false;
-            pending.push_back({defenseDef, x, z, frame, -1, 3, builder.id});
+            if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
+            pending.push_back({towerDef, x, z, frame, -1, kind[0] == 'a' ? 7 : 3, builder.id});
+            if (frame - lastCoastalLogFrame >= 300) {
+                lastCoastalLogFrame = frame;
+                char cdbuf[190];
+                std::snprintf(cdbuf, sizeof(cdbuf),
+                              "coastal defense: %s(%s) at (%.0f,%.0f) water=(%.0f,%.0f)",
+                              defName(towerDef).c_str(), kind, x, z,
+                              waterPoint[0], waterPoint[1]);
+                log(cdbuf);
+            }
             return true;
         };
 
@@ -6256,7 +6327,8 @@ public:
                                         : 0;
                 desiredShield = std::min(desiredShield, 3);
                 bool wantShield = nShield + nShieldPending < desiredShield;
-                bool wantCoastal = hasWaterNear && nNavalFactory >= 1 && defenseDef >= 0;
+                bool wantCoastal = hasWaterNear && nNavalFactory >= 1 &&
+                                   (defenseDef >= 0 || aaDef >= 0);
                 bool canUpgrade = advMexDef >= 0 && nAdvFactory >= 1 &&
                                   canBuilderBuild(b.def, advMexDef);
                 bool wantMex = nFactory >= 1 && nMex + pendMex < earlyMexTarget;
@@ -6369,7 +6441,8 @@ public:
                     addJob(14, std::max(20.0f, s) * coverFactor * spendProfile.defense);
                 }
                 if (wantCoastal) {
-                    float s = 38.0f + (inDanger ? 80.0f : 0.0f) -
+                    float s = 38.0f + (inDanger ? 80.0f : 0.0f) +
+                              ((enemyAir > 0 || enemyAirNear > 0) ? 120.0f : 0.0f) -
                               walkPenalty(waterPoint[0], waterPoint[1]) * 80.0f;
                     addJob(15, std::max(10.0f, s));
                 }
@@ -6450,7 +6523,10 @@ public:
                         assigned = tryShield(b);
                     } else if (j.id == 15) {
                         assigned = tryCoastalDefense(b);
-                        if (assigned) pendDef++;
+                        if (assigned) {
+                            if (!pending.empty() && pending.back().kind == 7) pendAA++;
+                            else pendDef++;
+                        }
                     } else if (j.id == 16) {
                         assigned = tryAdvFusion(b);
                         if (assigned) {

@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.18/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.19/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4706,6 +4706,67 @@ int main() {
     std::printf("air-target scenario: shieldHits=%d mexHits=%d logged=%d bad=%d\n",
                 hitsShield87, hitsMex87, int(airTargetLog87), g.badCommands);
     ok = ok && ok87;
+
+    // Scenario 88: coastal defense/AA. A water map base with a naval factory
+    // and enemy aircraft nearby builds an AA tower covering the water point and
+    // logs coastal defense placement.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.hasWater = true; g.waterStartX = 2000.0f;
+    g.metalIncome = 260.0f; g.energyIncome = 1500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots = {500.0f, 50.0f, 500.0f, 700.0f, 50.0f, 550.0f,
+               900.0f, 50.0f, 500.0f, 1050.0f, 50.0f, 600.0f};
+    g.units[10] = {10, 1, 300.0f, 50.0f, 300.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid88 = 8800;
+        auto seed88 = [&](int def, float x, float z, int team = 1) {
+            Unit u; u.id = nid88++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[u.id] = u; else g.enemyUnits[u.id] = u;
+        };
+        seed88(3, 500.0f, 320.0f);
+        seed88(13, 720.0f, 340.0f);
+        for (int i = 0; i < 4; ++i)
+            seed88(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 8; ++i)
+            seed88(4, 850.0f + (i % 4) * 65.0f, 450.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 5; ++i)
+            seed88(31, 1100.0f + (i % 3) * 65.0f, 450.0f + (i / 3) * 65.0f);
+        for (int i = 0; i < 12; ++i)
+            seed88(16, 1300.0f + (i % 4) * 50.0f, 700.0f + (i / 4) * 50.0f);
+        for (int i = 0; i < 11; ++i)
+            seed88(23, 1450.0f + (i % 4) * 65.0f, 1000.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 9; ++i)
+            seed88(7, 700.0f + (i % 3) * 75.0f, 1050.0f + (i / 3) * 75.0f);
+        seed88(12, 650.0f, 550.0f);
+        seed88(30, 950.0f, 1250.0f);
+        for (int i = 0; i < 4; ++i)
+            seed88(39, 350.0f + i * 75.0f, 850.0f);
+        for (int i = 0; i < 4; ++i)
+            seed88(5, 350.0f + i * 60.0f, 1200.0f);
+        seed88(40, 2300.0f, 1500.0f); // naval factory on water
+        for (int i = 0; i < 3; ++i)
+            seed88(26, 2400.0f + i * 55.0f, 1400.0f + (i % 2) * 55.0f, 2);
+    }
+    if (pinit(88, &cb) != 0) { std::printf("init88 failed\n"); return 1; }
+    SInitEvent initEvent88{88, &cb, false};
+    pevent(88, EVENT_INIT, &initEvent88);
+    runFrames(88, 1800);
+    pevent(88, EVENT_RELEASE, &rel);
+    prelease(88);
+    bool coastalLog88 = g.logText.find("coastal defense:") != std::string::npos &&
+                        g.logText.find("(aa)") != std::string::npos;
+    int coastalAA88 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 19 && kv.second.def != 62 && kv.second.def != 72) continue;
+        if (kv.second.x > 1750.0f) coastalAA88++;
+    }
+    bool ok88 = g.badCommands == 0 && coastalLog88 && coastalAA88 >= 1;
+    std::printf("coastal-defense scenario: aaNearWater=%d logged=%d bad=%d\n",
+                coastalAA88, int(coastalLog88), g.badCommands);
+    ok = ok && ok88;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -61,6 +61,7 @@ EVENT_MARKERS = {
     "resource_share": "KorgAI: resource share:",
     "raid_choice": "KorgAI: raid target: chose",
     "air_target": "KorgAI: air target:",
+    "coastal_defense": "KorgAI: coastal defense:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 
