@@ -1151,9 +1151,20 @@ void setupDefs() {
     g.defs[5].builds.push_back(58);
     g.defs[5].builds.push_back(59);
     // Shield generator (T2 defensive building).
-    g.defs[70] = {"armguard", 1200, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[70] = {"armguard", 1200, 0, 0, false, false, 0, 0, 0, 0, 0, 350, {}};
     g.defs[70].health = 2500.0f; g.defs[70].shieldRadius = 350.0f;
     g.defs[39].builds.push_back(70);
+    // T2/T3 static ground tower and heavy AA missile tower tiers.
+    g.defs[71] = {"armamb", 750, 0, 0, false, true, 0, 0, 0, 0, 700, 0, {}};
+    g.defs[71].health = 2200.0f;
+    g.defs[72] = {"armmercury", 1600, 0, 0, false, true, 0, 0, 0, 0, 900, 0, {}};
+    g.defs[72].health = 1800.0f;
+    g.defs[39].builds.push_back(71);
+    g.defs[39].builds.push_back(72);
+    g.defs[1].builds.push_back(71);
+    g.defs[1].builds.push_back(72);
+    g.defs[5].builds.push_back(71);
+    g.defs[5].builds.push_back(72);
     g.features[500] = {500, 1, 1300.0f, 900.0f, true, 20.0f, 1.0f, -1};
     g.features[501] = {501, 2, 460.0f, 440.0f, false, 0.0f, 1.0f, 6};
     // Representative build power for builder/plant defs.
@@ -1216,7 +1227,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.8/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.9/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2807,7 +2818,7 @@ int main() {
     int aaCount44 = 0;
     float maxAADist44 = 0.0f;
     for (auto& kv : g.units) {
-        if (kv.second.def != 19 && kv.second.def != 62) continue;
+        if (kv.second.def != 19 && kv.second.def != 62 && kv.second.def != 72) continue;
         aaCount44++;
         float d = std::sqrt((kv.second.x - 200.0f) * (kv.second.x - 200.0f) +
                             (kv.second.z - 200.0f) * (kv.second.z - 200.0f));
@@ -4237,6 +4248,69 @@ int main() {
     std::printf("shield-network scenario: shields=%d maxX=%.0f logged=%d bad=%d\n",
                 shields77, maxShieldX77, int(shieldLog77), g.badCommands);
     ok = ok && ok77;
+
+    // Scenario 78: T2/T3 defence tiers. With T2 tech, income and many existing
+    // light towers, the next ground and AA tower choices escalate to the
+    // detected elite static tiers and log the selection.
+    g = World{};
+    setupDefs();
+    g.defs[69] = {"armart", 200, 0, 18.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[69].health = 180.0f;
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 260.0f; g.energyIncome = 1500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid78 = 7800;
+        auto seed78 = [&](int def, float x, float z, int team = 1) {
+            Unit u; u.id = nid78++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[u.id] = u; else g.enemyUnits[u.id] = u;
+        };
+        seed78(3, 450.0f, 300.0f);
+        seed78(13, 700.0f, 320.0f);
+        for (int i = 0; i < 2; ++i) seed78(3, 950.0f + i * 120.0f, 300.0f);
+        for (int i = 0; i < 4; ++i)
+            seed78(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 8; ++i)
+            seed78(4, 1100.0f + (i % 4) * 70.0f, 450.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 5; ++i)
+            seed78(31, 1350.0f + (i % 3) * 70.0f, 500.0f + (i / 3) * 70.0f);
+        for (int i = 0; i < 12; ++i)
+            seed78(16, 1550.0f + (i % 4) * 55.0f, 700.0f + (i / 4) * 55.0f);
+        for (int i = 0; i < 11; ++i)
+            seed78(23, 1750.0f + (i % 4) * 70.0f, 1000.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 9; ++i)
+            seed78(7, 750.0f + (i % 3) * 80.0f, 1050.0f + (i / 3) * 80.0f);
+        for (int i = 0; i < 4; ++i)
+            seed78(19, 550.0f + (i % 2) * 70.0f, 600.0f + (i / 2) * 70.0f);
+        seed78(12, 550.0f, 500.0f);
+        seed78(30, 900.0f, 1300.0f);
+        for (int i = 0; i < 4; ++i)
+            seed78(39, 300.0f + i * 80.0f, 800.0f);
+        for (int i = 0; i < 4; ++i)
+            seed78(5, 300.0f + i * 60.0f, 1150.0f);
+        seed78(69, 3400.0f, 2200.0f, 2);
+        for (int i = 0; i < 3; ++i)
+            seed78(26, 1300.0f + i * 60.0f, 1300.0f + (i % 2) * 60.0f, 2);
+    }
+    if (pinit(78, &cb) != 0) { std::printf("init78 failed\n"); return 1; }
+    SInitEvent initEvent78{78, &cb, false};
+    pevent(78, EVENT_INIT, &initEvent78);
+    runFrames(78, 1800);
+    pevent(78, EVENT_RELEASE, &rel);
+    prelease(78);
+    int eliteDef78 = 0, eliteAA78 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 71) eliteDef78++;
+        if (kv.second.def == 72) eliteAA78++;
+    }
+    bool tierLog78 = g.logText.find("defense tier: elite") != std::string::npos;
+    bool ok78 = g.badCommands == 0 && eliteDef78 >= 1 && eliteAA78 >= 1 &&
+                tierLog78;
+    std::printf("defense-tiers scenario: eliteGround=%d eliteAA=%d logged=%d bad=%d\n",
+                eliteDef78, eliteAA78, int(tierLog78), g.badCommands);
+    ok = ok && ok78;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

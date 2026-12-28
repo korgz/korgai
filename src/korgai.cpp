@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.8";
+static constexpr const char* KORGAI_VERSION = "0.6.9";
 
 class KorgAI {
 public:
@@ -132,8 +132,10 @@ public:
     int constructorDef = -1;
     int defenseDef = -1;
     int heavyDefenseDef = -1;
+    int eliteDefenseDef = -1;
     int aaDef = -1;
     int heavyAADef = -1;
+    int eliteAADef = -1;
     int radarDef = -1;
     int advRadarDef = -1;
     int nanoDef = -1;
@@ -233,6 +235,7 @@ public:
     int lastAirInterceptLogFrame = -100000;
     int lastStrategicTargetLogFrame = -100000;
     int lastShieldLogFrame = -100000;
+    int lastDefenseTierLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -914,8 +917,8 @@ public:
         mexDef = advMexDef = energyDef = advEnergyDef = fusionDef = advancedFusionDef = factoryDef = advFactoryDef = gantDef = -1;
         airFactoryDef = advAirFactoryDef = -1;
         converterDef = advConverterDef = jammerDef = -1;
-        constructorDef = defenseDef = heavyDefenseDef = radarDef = advRadarDef = -1;
-        aaDef = heavyAADef = nanoDef = advNanoDef = -1;
+        constructorDef = defenseDef = heavyDefenseDef = eliteDefenseDef = radarDef = advRadarDef = -1;
+        aaDef = heavyAADef = eliteAADef = nanoDef = advNanoDef = -1;
         antinukeDef = nukeDef = lrpcDef = resurrectDef = navalFactoryDef = hoverFactoryDef = hoverCtorDef = -1;
         shieldDef = -1;
         combatDefs.clear();
@@ -1251,6 +1254,29 @@ public:
                     heavyDefenseDef = d.id;
             }
         }
+        // Highest affordable T2/T3 ground tower tier (expensive static gun,
+        // excluding strategic LRPC-scale emplacements and eco/radar devices).
+        if (heavyDefenseDef >= 0) {
+            const float heavyCost = defs[heavyDefenseDef].costMetal;
+            for (auto& kv : defs) {
+                const DefInfo& d = kv.second;
+                if (!sameFaction(d)) continue;
+                if (d.isBuilder || !d.canAttack || d.speed > 1.0f || d.costMetal <= 0.0f) continue;
+                if (isWaterOnlyDef(d.id)) continue;
+                if (d.extractsMetal > 0.0f || d.energyMake > 0.0f || d.energyUpkeep < -0.01f ||
+                    d.windGen > 0.01f) continue;
+                if (d.role == UnitRole::AntiAir || d.antiAirOnly) continue;
+                std::string ln = lower(d.name);
+                if (contains(ln, "solar") || contains(ln, "win") || contains(ln, "rad") ||
+                    contains(ln, "jam") || contains(ln, "silo") || contains(ln, "anti") ||
+                    contains(ln, "brtha") || contains(ln, "lrpc"))
+                    continue;
+                if (d.costMetal >= 2500.0f) continue;
+                if (d.costMetal < std::max(heavyCost * 1.8f, heavyCost + 250.0f)) continue;
+                if (eliteDefenseDef < 0 || d.costMetal < defs[eliteDefenseDef].costMetal)
+                    eliteDefenseDef = d.id;
+            }
+        }
 
         // Dedicated static anti-air kept separate from generic defence.
         for (auto& kv : defs) {
@@ -1274,6 +1300,23 @@ public:
                     d.windGen > 0.01f) continue;
                 if (d.role != UnitRole::AntiAir && !d.antiAirOnly) continue;
                 if (heavyAADef < 0 || d.costMetal < defs[heavyAADef].costMetal) heavyAADef = d.id;
+            }
+        }
+        // Highest affordable T2/T3 static AA tier above the medium/heavy one.
+        if (heavyAADef >= 0) {
+            const float heavyAACost = defs[heavyAADef].costMetal;
+            for (auto& kv : defs) {
+                const DefInfo& d = kv.second;
+                if (!sameFaction(d) || d.id == aaDef || d.id == heavyAADef) continue;
+                if (d.isBuilder || !d.canAttack || d.speed > 1.0f || d.costMetal <= 0.0f) continue;
+                if (isWaterOnlyDef(d.id)) continue;
+                if (d.extractsMetal > 0.0f || d.energyMake > 0.0f || d.energyUpkeep < -0.01f ||
+                    d.windGen > 0.01f) continue;
+                if (d.role != UnitRole::AntiAir && !d.antiAirOnly) continue;
+                if (d.costMetal >= 3000.0f) continue;
+                if (d.costMetal < std::max(heavyAACost * 1.7f, heavyAACost + 400.0f)) continue;
+                if (eliteAADef < 0 || d.costMetal < defs[eliteAADef].costMetal)
+                    eliteAADef = d.id;
             }
         }
 
@@ -4725,9 +4768,22 @@ public:
             // steps stay on the light tower until the early line is set.
             int doneDef = nDefense + pendDef;
             int towerDef = defenseDef;
-            if (!forceLight && heavyDefenseDef >= 0 && doneDef >= 2 &&
-                (doneDef % 3 == 2 || inDanger) &&
-                canBuilderBuild(builder.def, heavyDefenseDef)) {
+            if (!forceLight && eliteDefenseDef >= 0 && nAdvFactory >= 1 &&
+                effIncome >= 120.0f && doneDef >= 3 &&
+                (doneDef % 5 == 4 || inDanger) &&
+                canBuilderBuild(builder.def, eliteDefenseDef)) {
+                towerDef = eliteDefenseDef;
+                if (frame - lastDefenseTierLogFrame >= 600) {
+                    lastDefenseTierLogFrame = frame;
+                    char dtbuf[190];
+                    std::snprintf(dtbuf, sizeof(dtbuf),
+                                  "defense tier: elite %s (ground towers=%d income=%.0f)",
+                                  defName(eliteDefenseDef).c_str(), doneDef, effIncome);
+                    log(dtbuf);
+                }
+            } else if (!forceLight && heavyDefenseDef >= 0 && doneDef >= 2 &&
+                       (doneDef % 3 == 2 || inDanger) &&
+                       canBuilderBuild(builder.def, heavyDefenseDef)) {
                 towerDef = heavyDefenseDef;
             }
             // Cluster base defenses around the factory and economy anchors
@@ -4901,8 +4957,12 @@ public:
                 if (anchorsTried++ >= 14) break;
                 if (coveredNear(a.x, a.z, coverR * 0.8f) >= 2) continue;
                 int useDef = towerDef;
-                if (a.lane && heavyDefenseDef >= 0 && doneDef >= 1 &&
-                    canBuilderBuild(builder.def, heavyDefenseDef))
+                if (a.lane && eliteDefenseDef >= 0 && nAdvFactory >= 1 &&
+                    effIncome >= 120.0f && doneDef >= 1 &&
+                    canBuilderBuild(builder.def, eliteDefenseDef))
+                    useDef = eliteDefenseDef;
+                else if (a.lane && heavyDefenseDef >= 0 && doneDef >= 1 &&
+                         canBuilderBuild(builder.def, heavyDefenseDef))
                     useDef = heavyDefenseDef;
                 float x = 0, z = 0;
                 if (!findBuildSpotAround(a.x, a.z, useDef, 90.0f, x, z,
@@ -4927,9 +4987,21 @@ public:
             if (aaDef < 0 || !canBuilderBuild(builder.def, aaDef)) return false;
             int doneAA = nAA + pendAA;
             int towerDef = aaDef;
-            if (heavyAADef >= 0 && doneAA >= 2 &&
-                (doneAA % 3 == 2 || (enemyAir > 0 && (doneAA % 2) == 1)) &&
-                canBuilderBuild(builder.def, heavyAADef)) {
+            if (eliteAADef >= 0 && nAdvFactory >= 1 && effIncome >= 150.0f &&
+                doneAA >= 4 && (doneAA % 4 == 3 || enemyAir >= 3) &&
+                canBuilderBuild(builder.def, eliteAADef)) {
+                towerDef = eliteAADef;
+                if (frame - lastDefenseTierLogFrame >= 600) {
+                    lastDefenseTierLogFrame = frame;
+                    char dtabuf[190];
+                    std::snprintf(dtabuf, sizeof(dtabuf),
+                                  "defense tier: elite AA %s (AA towers=%d enemyAir=%d)",
+                                  defName(eliteAADef).c_str(), doneAA, enemyAir);
+                    log(dtabuf);
+                }
+            } else if (heavyAADef >= 0 && doneAA >= 2 &&
+                       (doneAA % 3 == 2 || (enemyAir > 0 && (doneAA % 2) == 1)) &&
+                       canBuilderBuild(builder.def, heavyAADef)) {
                 towerDef = heavyAADef;
             }
             float coverR = 520.0f;
@@ -4939,7 +5011,8 @@ public:
             auto aaNear = [&](float ax, float az, float r) {
                 int c = 0;
                 for (const UnitInfo& u : ownUnits)
-                    if ((u.def == aaDef || u.def == heavyAADef) &&
+                    if ((u.def == aaDef || u.def == heavyAADef ||
+                         u.def == eliteAADef) &&
                         dist2D(u.x, u.z, ax, az) < r) c++;
                 for (const Pending& q : pending)
                     if (q.kind == 7 && dist2D(q.x, q.z, ax, az) < r) c++;
@@ -4951,12 +5024,21 @@ public:
             float ecoX = home[0], ecoZ = home[2];
             bool haveFac = factoryClusterAnchor(facX, facZ);
             bool haveEco = economyClusterAnchor(ecoX, ecoZ);
-            if (haveFac)
-                anchors.push_back({facX, facZ, 2 + std::min(2, nProduction / 4),
-                                   protectedValueNear(facX, facZ, 620.0f)});
-            if (haveEco)
-                anchors.push_back({ecoX, ecoZ, 2 + std::min(2, nProduction / 3),
-                                   protectedValueNear(ecoX, ecoZ, 620.0f)});
+            auto wantForValue = [&](float ax, float az, float value) -> int {
+                int want = 2 + std::min(2, nProduction / 4);
+                if (value >= 3000.0f) want += 1;
+                if (value >= 6000.0f) want += 1;
+                if (threatAt(ax, az) >= 1800.0f) want += 1;
+                return std::min(5, want);
+            };
+            if (haveFac) {
+                float fv = protectedValueNear(facX, facZ, 620.0f);
+                anchors.push_back({facX, facZ, wantForValue(facX, facZ, fv), fv});
+            }
+            if (haveEco) {
+                float ev = protectedValueNear(ecoX, ecoZ, 620.0f);
+                anchors.push_back({ecoX, ecoZ, wantForValue(ecoX, ecoZ, ev), ev});
+            }
             for (const LostStructure& ls : lostStructures) {
                 if (frame - ls.frame > 3600) continue;
                 auto ld = defs.find(ls.defId);
@@ -8760,7 +8842,7 @@ public:
             if (u.def == radarDef || u.def == advRadarDef) nRadar++;
             if (u.def == converterDef || u.def == advConverterDef) nConverter++;
             if (u.def == jammerDef) nJammer++;
-            if (u.def == aaDef || u.def == heavyAADef) nAA++;
+            if (u.def == aaDef || u.def == heavyAADef || u.def == eliteAADef) nAA++;
             if (u.def == nanoDef || u.def == advNanoDef) nNano++;
             if (u.def == antinukeDef) nAntinuke++;
             if (u.def == nukeDef) nNuke++;
@@ -8769,7 +8851,8 @@ public:
             if (u.def == resurrectDef) nResurrect++;
             if (isConstructionUnit(u)) nConstructors++;
             if (!u.beingBuilt && u.isCombat) nCombat++;
-            if (isCombatDefense(u) && u.def != aaDef && u.def != heavyAADef) nDefense++;
+            if (isCombatDefense(u) && u.def != aaDef && u.def != heavyAADef &&
+                u.def != eliteAADef) nDefense++;
         }
         statsTicks++;
         statsPeakUnits = std::max(statsPeakUnits, int(ownUnits.size()));

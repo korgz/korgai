@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.8
+Version: 0.6.9
 Project: `korgai/`
-Package: `dist/korgai-v0.6.8.zip`
+Package: `dist/korgai-v0.6.9.zip`
 
 ## Current build (already in the zip)
 
@@ -57,6 +57,8 @@ Package: `dist/korgai-v0.6.8.zip`
       collection stage; analyzer status-schema fix plus metrics/perf parsing
 - [x] v0.6.8: shield generator discovery/callbacks and uncovered-value shield-network placement
       with threat-facing anchors and shield placement log
+- [x] v0.6.9: elite T2/T3 ground and AA tower tier detection/selection; value + threat priced AA
+      anchor demand; corrected elite-AA accounting
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -142,7 +144,7 @@ Package: `dist/korgai-v0.6.8.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.8.zip
+   dist/korgai-v0.6.9.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -423,4 +425,8 @@ Package: `dist/korgai-v0.6.8.zip`
   economy/home/approach anchors by uncovered protected building value within discovered radius,
   spreads extra shields and logs shield placement; analyzer marks shield_placement; 77th
   shield-network scenario (77 total).
+- v0.6.9: defence tier pass: discover elite T2/T3 static ground tower and heavy AA tiers above
+  light/heavy; select them under T2 tech/income/tower count/enemy air including lane anchors;
+  price AA anchor wants by protected building value and threat; count elite AA as AA not ground
+  defence; analyzer defense_tier; 78th defense-tiers scenario (78 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
