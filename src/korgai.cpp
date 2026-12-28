@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.32";
+static constexpr const char* KORGAI_VERSION = "0.6.33";
 
 class KorgAI {
 public:
@@ -2196,6 +2196,10 @@ public:
             if (d.energyMake > 0.01f || d.energyUpkeep < -0.01f) score -= 260.0f;
             if (isManufacturingDef(m.defId)) score -= 360.0f;
             if (d.radarRadius > 0.01f || d.jammerRadius > 0.01f) score -= 120.0f;
+            if (d.shieldRadius > 1.0f) score -= 300.0f;
+            // Avoid sending scouts/raiders back to remembered targets that
+            // are still sitting inside a strong threat-memory cluster.
+            score += std::min(1400.0f, threatAt(m.x, m.z) * 0.8f);
             score += (frame - m.frame) * 0.025f;
             if (score < bestScore) { bestScore = score; best = &m; }
         }

@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.32/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.33/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5372,6 +5372,58 @@ int main() {
     std::printf("ground-focus-strategic scenario: shieldHits=%d assaultHits=%d bad=%d\n",
                 hitShield101, hitAssault101, g.badCommands);
     ok = ok && ok101;
+
+    // Scenario 102: remembered-structure safety pricing. Two enemy extractors
+    // are seen, the nearer one covered by a strong enemy cluster; after they
+    // vanish, scouting should prefer the farther but safer remembered target.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit scout;
+        scout.id = 10210; scout.def = 18; scout.x = 400.0f; scout.y = 50.0f; scout.z = 400.0f;
+        scout.maxHealth = g.defs[18].health; scout.health = scout.maxHealth; scout.team = 1;
+        g.units[scout.id] = scout;
+    }
+    if (pinit(102, &cb) != 0) { std::printf("init102 failed\n"); return 1; }
+    SInitEvent initEvent102{102, &cb, false};
+    pevent(102, EVENT_INIT, &initEvent102);
+    for (int f102 = 0; f102 <= 600; ++f102) {
+        g.frame = f102;
+        advanceWorld();
+        if (f102 == 0) {
+            Unit mexNear;
+            mexNear.id = 10290; mexNear.def = 2; mexNear.x = 2200.0f; mexNear.z = 1300.0f;
+            mexNear.maxHealth = 100.0f; mexNear.health = 100.0f; mexNear.team = 2;
+            g.enemyUnits[mexNear.id] = mexNear;
+            Unit mexFar;
+            mexFar.id = 10291; mexFar.def = 2; mexFar.x = 3000.0f; mexFar.z = 2000.0f;
+            mexFar.maxHealth = 100.0f; mexFar.health = 100.0f; mexFar.team = 2;
+            g.enemyUnits[mexFar.id] = mexFar;
+            for (int i = 0; i < 4; ++i) {
+                Unit guard;
+                guard.id = 10280 + i; guard.def = 18;
+                guard.x = 2240.0f + (i % 2) * 30.0f;
+                guard.z = 1330.0f + (i / 2) * 30.0f;
+                guard.maxHealth = g.defs[18].health; guard.health = guard.maxHealth;
+                guard.team = 2;
+                g.enemyUnits[guard.id] = guard;
+            }
+        }
+        if (f102 == 181) g.enemyUnits.clear();
+        SUpdateEvent ev{f102};
+        pevent(102, EVENT_UPDATE, &ev);
+    }
+    pevent(102, EVENT_RELEASE, &rel);
+    prelease(102);
+    bool scoutSafe102 = g.logText.find("scout target: remembered") != std::string::npos &&
+                        g.logText.find("at (3000,2000)") != std::string::npos;
+    bool ok102 = g.badCommands == 0 && scoutSafe102;
+    std::printf("memory-safety scenario: pickedSafe=%d bad=%d\n",
+                int(scoutSafe102), g.badCommands);
+    ok = ok && ok102;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
