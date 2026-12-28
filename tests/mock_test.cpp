@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.30/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.31/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5273,6 +5273,67 @@ int main() {
     std::printf("t1-fodder-bias scenario: cheap=%d other=%d bad=%d\n",
                 cheapRaiders99, otherCombat99, g.badCommands);
     ok = ok && ok99;
+
+    // Scenario 100: energy-stalled production favors low-energy units.
+    // Armrock gets a large energy cost while armpw stays free; under a power
+    // stall late T1 lab production must prefer the cheap-energy unit.
+    g = World{};
+    setupDefs();
+    g.defs[18].energy = 800.0f;
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 300.0f; g.energyIncome = 2.0f; g.energyCurrent = 40.0f;
+    g.metalCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid100 = 10000;
+        auto seed100 = [&](int def, float x, float z) {
+            Unit u; u.id = nid100++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+            return u.id;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed100(3, 500.0f + i * 260.0f, 320.0f + (i % 2) * 100.0f);
+        seed100(13, 700.0f, 600.0f);
+        for (int i = 0; i < 4; ++i)
+            seed100(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 10; ++i)
+            seed100(4, 1100.0f + (i % 5) * 65.0f, 460.0f + (i / 5) * 65.0f);
+        for (int i = 0; i < 5; ++i)
+            seed100(31, 1450.0f + (i % 3) * 65.0f, 500.0f + (i / 3) * 65.0f);
+        for (int i = 0; i < 12; ++i)
+            seed100(16, 1650.0f + (i % 4) * 50.0f, 750.0f + (i / 4) * 50.0f);
+        for (int i = 0; i < 11; ++i)
+            seed100(23, 1850.0f + (i % 4) * 65.0f, 1050.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 9; ++i)
+            seed100(7, 850.0f + (i % 3) * 75.0f, 1150.0f + (i / 3) * 75.0f);
+        seed100(12, 650.0f, 650.0f);
+        seed100(5, 420.0f, 700.0f);
+        seed100(5, 460.0f, 700.0f);
+    }
+    if (pinit(100, &cb) != 0) { std::printf("init100 failed\n"); return 1; }
+    SInitEvent initEvent100{100, &cb, false};
+    pevent(100, EVENT_INIT, &initEvent100);
+    runFrames(100, 2400);
+    pevent(100, EVENT_RELEASE, &rel);
+    prelease(100);
+    int lowEnergy100 = 0, highEnergy100 = 0;
+    for (auto& kv : g.factoryOrdersByFactory) {
+        auto fit = g.units.find(kv.first);
+        if (fit == g.units.end() || fit->second.def != 3) continue;
+        for (const auto& of : kv.second) {
+            if (of.second < 1200) continue;
+            auto dit = g.defs.find(of.first);
+            if (dit == g.defs.end() || dit->second.builder) continue;
+            if (dit->second.energy > 300.0f) highEnergy100++;
+            else lowEnergy100++;
+        }
+    }
+    bool ok100 = g.badCommands == 0 && lowEnergy100 >= 4 &&
+                 lowEnergy100 > highEnergy100;
+    std::printf("energy-stall-production scenario: lowE=%d highE=%d bad=%d\n",
+                lowEnergy100, highEnergy100, g.badCommands);
+    ok = ok && ok100;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

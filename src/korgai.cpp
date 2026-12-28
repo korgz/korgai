@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.30";
+static constexpr const char* KORGAI_VERSION = "0.6.31";
 
 class KorgAI {
 public:
@@ -7128,6 +7128,16 @@ public:
         }
         int enemyAir = countEnemyAir();
         int enemyAirNear = countEnemyAirNear(home[0], home[2], 3200.0f);
+        float eCurNow = (cb->Economy_getCurrent && energyId >= 0)
+                            ? cb->Economy_getCurrent(aiId, energyId) : 0.0f;
+        float eIncNow = (cb->Economy_getIncome && energyId >= 0)
+                            ? cb->Economy_getIncome(aiId, energyId) : 0.0f;
+        float eUseNow = (cb->Economy_getUsage && energyId >= 0)
+                            ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
+        float eStoreNow = (cb->Economy_getStorage && energyId >= 0)
+                              ? cb->Economy_getStorage(aiId, energyId) : 0.0f;
+        bool powerStalled = (eIncNow + 2.0f < eUseNow) ||
+                            (eStoreNow > 0.0f && eCurNow < eStoreNow * 0.10f);
 
         // Enemy composition counts for production response.
         int enemyHeavy = 0, enemyArtillery = 0;
@@ -7635,8 +7645,13 @@ public:
                         float worth = unitCombatWorth(cd);
                         if (worth <= 0.0f) worth = std::max(1.0f, cd.costMetal);
                         // Body/lag cost makes cheap spam less efficient when a
-                        // stronger unit can be built for the same role.
-                        float effCost = std::max(5.0f, cd.costMetal + 70.0f);
+                        // stronger unit can be built for the same role. Under a
+                        // power stall energy cost is included so factories
+                        // keep producing low-energy units instead of eating the
+                        // remaining reserve.
+                        float effCost = std::max(5.0f, cd.costMetal + 70.0f +
+                                  (powerStalled ? std::max(0.0f, cd.costEnergy) * 1.5f
+                                                : 0.0f));
                         float efficiency = worth / effCost;
                         float share = targetW[r] / wsum;
                         float roleTarget = desiredTotal * share * 0.85f;

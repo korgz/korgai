@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.30
+Version: 0.6.31
 Project: `korgai/`
-Package: `dist/korgai-v0.6.30.zip`
+Package: `dist/korgai-v0.6.31.zip`
 
 ## Current build (already in the zip)
 
@@ -80,6 +80,7 @@ Package: `dist/korgai-v0.6.30.zip`
 - [x] v0.6.28: include queued combat roles in multi-factory production portfolio totals
 - [x] v0.6.29: air-strike hold returns aircraft to nearest own air plant
 - [x] v0.6.30: T1 land labs favor cheap fodder/raider bodies once T2 lab stands
+- [x] v0.6.31: energy-stalled factory selection includes energy cost to prefer low-energy units
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -165,7 +166,7 @@ Package: `dist/korgai-v0.6.30.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.30.zip
+   dist/korgai-v0.6.31.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -502,4 +503,6 @@ Package: `dist/korgai-v0.6.30.zip`
   damaged aircraft retreat; 98th air-hold-retreat scenario (98 total).
 - v0.6.30: production composition pass: T2-era T1 fodder bias; 99th t1-fodder-bias scenario
   (99 total).
+- v0.6.31: production energy-awareness pass: power-stall detection and energy-cost-weighted
+  effective unit cost; 100th energy-stall-production scenario (100 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
