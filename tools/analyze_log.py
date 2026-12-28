@@ -46,6 +46,7 @@ EVENT_MARKERS = {
     "escort_assigned": "KorgAI: escort assigned:",
     "fight_ledger": "KorgAI: fight ledger:",
     "army_roles": "KorgAI: army roles:",
+    "production_targets": "KorgAI: production targets:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

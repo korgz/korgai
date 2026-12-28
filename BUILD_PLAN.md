@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.4
+Version: 0.6.5
 Project: `korgai/`
-Package: `dist/korgai-v0.6.4.zip`
+Package: `dist/korgai-v0.6.5.zip`
 
 ## Current build (already in the zip)
 
@@ -48,6 +48,9 @@ Package: `dist/korgai-v0.6.4.zip`
       time crew caps with join-when-worth-it; far-builder escorts with AA/raider selection
 - [x] v0.6.4: fight ledger health-exchange calibration of attack-retreat ratio; explicit per-tick
       squad role ownership and role log; armed-danger/role/finishability focus target priority
+- [x] v0.6.5: spend profile from metal/energy bank fill, active sites and visible home threat;
+      builder/army production target multipliers; budget-derived constructor portfolio caps and
+      production target log; army-gap queue priority
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -133,7 +136,7 @@ Package: `dist/korgai-v0.6.4.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.4.zip
+   dist/korgai-v0.6.5.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -396,4 +399,9 @@ Package: `dist/korgai-v0.6.4.zip`
   scout/raid/escort/hold) with analyzer reporting; focus target armed-danger/role/finishability
   scoring and aaDps-aware AA focus; 68th fight-ledger, 69th target-priority and 70th role-ownership
   scenarios (70 total).
+- v0.6.5: spend split/production targets pass: SpendProfile uses metal/energy fill, active-site
+  load and home threat ratio with builderNeed/armyNeed multipliers; constructor per-type targets
+  derived from global budget; builder and army value targets scale; urgent army gap avoids leading
+  empty queues with constructors; production targets log/analyzer; 71st spend-bank and 72nd
+  spend-threat scenarios (72 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.4";
+static constexpr const char* KORGAI_VERSION = "0.6.5";
 
 class KorgAI {
 public:
@@ -220,6 +220,7 @@ public:
     bool ledgerActive = false;
     int lastFightLedgerLogFrame = -100000;
     int lastArmyRoleLogFrame = -100000;
+    int lastProductionTargetLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3825,9 +3826,33 @@ public:
         for (const EnemyInfo& e : enemies) if (e.isNuke) enemyNukes++;
         float effIncome = std::max(0.0f, mIncome);
 
+        float mCurNow = (cb->Economy_getCurrent && metalId >= 0)
+                            ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
+        float mStoreNow = (cb->Economy_getStorage && metalId >= 0)
+                              ? cb->Economy_getStorage(aiId, metalId) : 0.0f;
+        float metalFill = (mStoreNow > 100.0f)
+                              ? std::clamp(mCurNow / mStoreNow, 0.0f, 1.0f) : -1.0f;
+        float energyFill = (eStorage > 100.0f)
+                               ? std::clamp(eCur / eStorage, 0.0f, 1.0f) : -1.0f;
+        float enemyThreatPower = 0.0f, ownHomePower = 600.0f;
+        for (const EnemyInfo& e : enemies) {
+            if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f)
+                enemyThreatPower += std::max(0.0f, e.power);
+        }
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            if (dist2D(u.x, u.z, home[0], home[2]) >= 3500.0f) continue;
+            if (!u.isCombat && !u.isDefense && !u.isMobileBuilder) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end() || !dit->second.canAttack) continue;
+            ownHomePower += Military::combatPower(dit->second, false, u.isDefense);
+        }
+        float threatRatio = enemyThreatPower / std::max(600.0f, ownHomePower);
         spendProfile = computeSpendProfile(mIncome, eIncome, eUsage, inDanger,
                                            enemyAir > 0 || enemyAirNear > 0,
-                                           nMex, nFactory + nAirFactory);
+                                           nMex, nFactory + nAirFactory,
+                                           metalFill, energyFill,
+                                           int(pending.size()), threatRatio);
         // Derived targets from real income/factory counts so production and
         // economy scale continuously instead of stopping at small fixed caps.
         // Actual production buildings and converter mix. Previously nFactory
@@ -6508,8 +6533,9 @@ public:
         float mStore = (cb->Economy_getStorage && metalId >= 0)
                            ? cb->Economy_getStorage(aiId, metalId) : 0.0f;
         float storageFrac = (mStore > 100.0f) ? std::clamp(mCur / mStore, 0.0f, 1.0f) : 0.0f;
-        float armyValueTarget = std::max(1200.0f, mIncome * 42.0f) +
-                                std::min(10000.0f, enemyCombatValue * 0.85f);
+        float armyValueTarget = (std::max(1200.0f, mIncome * 42.0f) +
+                                 std::min(10000.0f, enemyCombatValue * 0.85f)) *
+                                spendProfile.armyNeed;
         if (enemyNearBase) {
             armyValueTarget *= 1.45f;
             // Extra home-defence allowance when a remote field army makes the
@@ -6582,19 +6608,24 @@ public:
         int openSpots = std::max(0, int(metalSpotsByHome.size()) - int(ownUnits.size() ? 0 : 0));
         for (const UnitInfo& x : ownUnits) if (x.isExtractor) --openSpots;
         openSpots = std::max(0, openSpots);
-        int incomeTarget = 2 + int(std::max(0.0f, mIncome) / 6.0f) + int(frame / 1800);
+        int incomeTarget = int(std::round(
+            (2.0f + std::max(0.0f, mIncome) / 6.0f + float(frame) / 1800.0f) *
+            spendProfile.builderNeed));
         int workloadTarget = 6 + activeSites * 2 + std::min(10, openSpots / 2) +
                              std::min(24, int(std::max(0.0f, mIncome) / 8.0f)) +
                              std::min(16, std::max(0, nFactory) * 3);
+        workloadTarget = int(std::round(float(workloadTarget) *
+                                        spendProfile.builderNeed));
         int totalBuilderTarget = std::clamp(
             std::min(incomeTarget, std::max(12, workloadTarget)), 2, 64);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
-        int t1CtorTarget = 32;
-        int t2CtorTarget = 14;
-        int airCtorTarget = 30;
-        int advAirCtorTarget = 10;
+        CtorTargets ctorTargets = computeCtorTargets(totalBuilderTarget);
+        int t1CtorTarget = ctorTargets.t1;
+        int t2CtorTarget = ctorTargets.t2;
+        int airCtorTarget = ctorTargets.air;
+        int advAirCtorTarget = ctorTargets.advAir;
         std::unordered_map<int, int> ctorHave;
         auto haveBuilder = [&](int defId) -> int {
             auto it = ctorHave.find(defId);
@@ -6635,6 +6666,18 @@ public:
             if (pa != pb) return pa < pb;
             return a->id < b->id;
         });
+        if (!factoryOrder.empty() && frame >= TICK_FRAMES &&
+            frame - lastProductionTargetLogFrame >= 600) {
+            lastProductionTargetLogFrame = frame;
+            char ptbuf[240];
+            std::snprintf(ptbuf, sizeof(ptbuf),
+                          "production targets: builders=%d/%d t1ctor=%d t2ctor=%d airctor=%d advAirctor=%d armyValue=%.0f/%.0f buildNeed=%.2f armyNeed=%.2f",
+                          totalBuilders, totalBuilderTarget, t1CtorTarget,
+                          t2CtorTarget, airCtorTarget, advAirCtorTarget,
+                          armyValue, armyValueTarget, spendProfile.builderNeed,
+                          spendProfile.armyNeed);
+            log(ptbuf);
+        }
         for (const UnitInfo* fptr : factoryOrder) {
             const UnitInfo& u = *fptr;
             // Keep T1 fodder labs from bloating live unit counts once the
@@ -6726,10 +6769,19 @@ public:
                                 (specialWaterCtor && !localDefenseUrgent);
                 bool ctorAllowed = !localDefenseUrgent && garrisonOk &&
                                    armyRatioOk && targetOk;
+                float armyFill = armyValue / std::max(1.0f, armyValueTarget);
+                bool armyUrgent = localDefenseUrgent ||
+                    combatInField < garrisonFloor ||
+                    (spendProfile.army > spendProfile.buildPower * 1.25f &&
+                     armyFill < 0.82f) ||
+                    (storageFrac > 0.78f && armyFill < 0.90f);
                 // Scripted T1/T2/air slots decide when a constructor is wanted;
-                // other factories keep the generic builder target/queue rule.
+                // other factories keep the generic builder target/queue rule,
+                // but an urgent army gap blocks leading an empty queue with a
+                // constructor instead of combat.
                 bool wantCtor = (seqSlot == -1) ||
-                                (seqSlot == -2 && queueSlotOk);
+                                (seqSlot == -2 && queueSlotOk &&
+                                 !(armyUrgent && factoryQueuedCtors == 0));
                 if (wantCtor && ctorAllowed) {
                     toBuild = facCtor;
                     ctorHave[facCtor] = have + 1;

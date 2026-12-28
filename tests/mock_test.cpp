@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -137,6 +138,39 @@ struct World {
 };
 
 World g;
+
+float lastLogFloat(const std::string& key) {
+    size_t pos = g.logText.rfind(key);
+    if (pos == std::string::npos) return -1.0f;
+    pos += key.size();
+    char* end = nullptr;
+    float v = std::strtof(g.logText.c_str() + pos, &end);
+    return (end == g.logText.c_str() + pos) ? -1.0f : v;
+}
+
+float minLogFloat(const std::string& key) {
+    float best = 1e30f;
+    size_t pos = 0;
+    while ((pos = g.logText.find(key, pos)) != std::string::npos) {
+        pos += key.size();
+        char* end = nullptr;
+        float v = std::strtof(g.logText.c_str() + pos, &end);
+        if (end != g.logText.c_str() + pos) best = std::min(best, v);
+    }
+    return best < 1e29f ? best : -1.0f;
+}
+
+float maxLogFloat(const std::string& key) {
+    float best = -1e30f;
+    size_t pos = 0;
+    while ((pos = g.logText.find(key, pos)) != std::string::npos) {
+        pos += key.size();
+        char* end = nullptr;
+        float v = std::strtof(g.logText.c_str() + pos, &end);
+        if (end != g.logText.c_str() + pos) best = std::max(best, v);
+    }
+    return best > -1e29f ? best : -1.0f;
+}
 
 float worldElevation(float x, float z) {
     if (g.cliffX >= 0.0f)
@@ -1163,7 +1197,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.4/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.5/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3872,6 +3906,98 @@ int main() {
     std::printf("role-ownership scenario: escortRoleLogged=%d bad=%d\n",
                 int(roles70), g.badCommands);
     ok = ok && ok70;
+
+    // Scenario 71: spend split responds to bank fill. The same economy with a
+    // nearly full metal bank must log higher builder/army production demand
+    // than the same economy running with a low bank.
+    auto runSpendBank = [&](float metalCur, float& buildNeed, float& armyNeed,
+                            bool& logged, int& bad) {
+        g = World{};
+        setupDefs();
+        g.mapW = 6000.0f; g.mapH = 4200.0f;
+        g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+        g.metalCurrent = metalCur; g.energyCurrent = 900.0f;
+        g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+        {
+            Unit lab; lab.id = 7100; lab.def = 3; lab.x = 450.0f; lab.z = 320.0f;
+            lab.maxHealth = g.defs[3].health; lab.health = lab.maxHealth; lab.team = 1;
+            g.units[lab.id] = lab;
+            Unit pw; pw.id = 7101; pw.def = 4; pw.x = 300.0f; pw.z = 450.0f;
+            pw.maxHealth = g.defs[4].health; pw.health = pw.maxHealth; pw.team = 1;
+            g.units[pw.id] = pw;
+        }
+        if (pinit(71, &cb) != 0) { logged = false; bad = 1; return; }
+        SInitEvent evInit{71, &cb, false};
+        pevent(71, EVENT_INIT, &evInit);
+        runFrames(71, 720);
+        pevent(71, EVENT_RELEASE, &rel);
+        prelease(71);
+        buildNeed = lastLogFloat("buildNeed=");
+        armyNeed = lastLogFloat("armyNeed=");
+        logged = g.logText.find("production targets:") != std::string::npos;
+        bad = g.badCommands;
+    };
+    float bankLowB = -1.0f, bankLowA = -1.0f, bankHighB = -1.0f, bankHighA = -1.0f;
+    bool bankLowLog = false, bankHighLog = false;
+    int bankLowBad = 0, bankHighBad = 0;
+    runSpendBank(100.0f, bankLowB, bankLowA, bankLowLog, bankLowBad);
+    runSpendBank(900.0f, bankHighB, bankHighA, bankHighLog, bankHighBad);
+    bool ok71 = bankLowLog && bankHighLog && bankLowBad == 0 && bankHighBad == 0 &&
+                bankHighB > bankLowB + 0.15f &&
+                bankHighA > bankLowA + 0.15f;
+    std::printf("spend-bank scenario: lowB=%.2f highB=%.2f lowA=%.2f highA=%.2f bad=%d/%d\n",
+                bankLowB, bankHighB, bankLowA, bankHighA, bankLowBad, bankHighBad);
+    ok = ok && ok71;
+
+    // Scenario 72: threat pressure in the spend profile. A strong visible
+    // enemy force near home must raise army demand and lower builder demand
+    // compared with an otherwise identical quiet base.
+    auto runSpendThreat = [&](bool withEnemies, float& buildNeed, float& armyNeed,
+                              bool& logged, int& bad) {
+        g = World{};
+        setupDefs();
+        g.mapW = 6000.0f; g.mapH = 4200.0f;
+        g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+        g.metalCurrent = 200.0f; g.energyCurrent = 900.0f;
+        g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+        {
+            Unit lab; lab.id = 7200; lab.def = 3; lab.x = 450.0f; lab.z = 320.0f;
+            lab.maxHealth = g.defs[3].health; lab.health = lab.maxHealth; lab.team = 1;
+            g.units[lab.id] = lab;
+            Unit pw; pw.id = 7201; pw.def = 4; pw.x = 300.0f; pw.z = 450.0f;
+            pw.maxHealth = g.defs[4].health; pw.health = pw.maxHealth; pw.team = 1;
+            g.units[pw.id] = pw;
+            if (withEnemies) {
+                for (int i = 0; i < 6; ++i) {
+                    Unit foe; foe.id = 7290 + i; foe.def = 18;
+                    foe.x = 620.0f + i * 40.0f; foe.z = 600.0f;
+                    foe.maxHealth = g.defs[18].health; foe.health = foe.maxHealth;
+                    foe.team = 2;
+                    g.enemyUnits[foe.id] = foe;
+                }
+            }
+        }
+        if (pinit(72, &cb) != 0) { logged = false; bad = 1; return; }
+        SInitEvent evInit{72, &cb, false};
+        pevent(72, EVENT_INIT, &evInit);
+        runFrames(72, 720);
+        pevent(72, EVENT_RELEASE, &rel);
+        prelease(72);
+        buildNeed = minLogFloat("buildNeed=");
+        armyNeed = maxLogFloat("armyNeed=");
+        logged = g.logText.find("production targets:") != std::string::npos;
+        bad = g.badCommands;
+    };
+    float calmB = -1.0f, calmA = -1.0f, threatB = -1.0f, threatA = -1.0f;
+    bool calmLog = false, threatLog = false;
+    int calmBad = 0, threatBad = 0;
+    runSpendThreat(false, calmB, calmA, calmLog, calmBad);
+    runSpendThreat(true, threatB, threatA, threatLog, threatBad);
+    bool ok72 = calmLog && threatLog && calmBad == 0 && threatBad == 0 &&
+                threatA > calmA + 0.08f && threatB < calmB - 0.08f;
+    std::printf("spend-threat scenario: calmB=%.2f threatB=%.2f calmA=%.2f threatA=%.2f bad=%d/%d\n",
+                calmB, threatB, calmA, threatA, calmBad, threatBad);
+    ok = ok && ok72;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

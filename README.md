@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.4**
+Version: **0.6.5**
 
 Short name: **KorgAI**
 
@@ -133,6 +133,14 @@ Short name: **KorgAI**
   with escorted builders excluded from main-wave and responder pools. Focus fire scores visible
   LOS targets for actual armed danger, role (artillery/heavy/AA), damage and finishability instead
   of distance/value alone, and AA capability is checked from stats rather than only role.
+- **Spend split and production targets:** the builder-market spend profile now uses real metal
+  bank fill, energy fill, active-site load and visible threat ratio: a full bank raises build-power
+  and army demand, a low energy reserve raises economy demand, and outnumbered home forces raise
+  army/defence demand while lowering builder demand. Constructor caps scale from the global builder
+  budget (65/35/55/20% shares with floors/caps) instead of fixed 32/14/30/10 constants, factory
+  builder/army targets scale with those demand multipliers, and an urgent army gap prevents an
+  empty factory queue from leading with a constructor. Logs periodic
+  `production targets: builders=... t1ctor=... armyValue=... buildNeed=... armyNeed=...`.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -291,13 +299,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.4/` — built AI files
-- `dist/korgai-v0.6.4.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.5/` — built AI files
+- `dist/korgai-v0.6.5.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.4.zip` somewhere.
+2. Extract `dist/korgai-v0.6.5.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -305,7 +313,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.4\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.5\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -330,22 +338,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.4` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.5` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.4\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.5\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.4` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.5` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.4\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.5\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.4**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.5**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.4-0.6.4>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.5-0.6.5>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -990,6 +998,19 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.5 spend split and production targets:
+  - Extended `SpendProfile` with metal/energy fill, active-site load and threat-ratio inputs plus
+    `builderNeed`/`armyNeed` factory demand multipliers.
+  - Full metal banks raise build power/army/builder targets; low energy fill raises economy and
+    builder demand; high energy fill with surplus trims economy; strong visible home threat raises
+    defence/army demand and suppresses builder demand.
+  - Constructor portfolio caps computed from the global builder target (65% T1 land, 35% T2 land,
+    55% air, 20% advanced air, with floors/caps) instead of fixed constants.
+  - Factory builder target and army value target scale with the spend profile; urgent army gap
+    stops post-scripted factories from leading an empty queue with a constructor.
+  - Periodic `production targets:` log and analyzer count.
+  - Added 71st spend-bank and 72nd spend-threat scenarios; all 72 pass; warning-clean.
+
 - v0.6.4 combat calibration, squad ownership and target priority:
   - Fight ledger samples own and LOS enemy combat health while forces are in contact; after
     disengage it compares health exchange and nudges the attack-retreat ratio (bounded 1.20–1.75),
@@ -1231,7 +1252,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-two fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
