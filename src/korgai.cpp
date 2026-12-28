@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.28";
+static constexpr const char* KORGAI_VERSION = "0.6.29";
 
 class KorgAI {
 public:
@@ -8209,6 +8209,23 @@ public:
         (void)enemySum;
     }
 
+    bool nearestAirPlantPos(float ux, float uz, float& ax, float& ay,
+                            float& az) const {
+        float bestD = 1e30f;
+        const UnitInfo* best = nullptr;
+        for (const UnitInfo& v : ownUnits) {
+            if (v.beingBuilt) continue;
+            if (v.def != airFactoryDef && v.def != advAirFactoryDef) continue;
+            float d = dist2D(ux, uz, v.x, v.z);
+            if (d < bestD) { bestD = d; best = &v; }
+        }
+        if (!best) return false;
+        ax = best->x;
+        az = best->z;
+        ay = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, ax, az) : best->y;
+        return true;
+    }
+
     void runArmy(int nMex, int nFactory, int nCombat) {
         if (nCombat <= 0) {
             attacking = false;
@@ -9204,18 +9221,8 @@ public:
                     float rX = unitNaval ? navalRallyX : home[0];
                     float rZ = unitNaval ? navalRallyZ : home[2];
                     if (unitAirNow) {
-                        float bestD = 1e30f;
-                        float ax = rX, az = rZ;
-                        bool haveAirPlant = false;
-                        for (const UnitInfo& v : ownUnits) {
-                            if (v.beingBuilt) continue;
-                            if (v.def != airFactoryDef && v.def != advAirFactoryDef)
-                                continue;
-                            float d = dist2D(u.x, u.z, v.x, v.z);
-                            if (d < bestD) {
-                                bestD = d; ax = v.x; az = v.z; haveAirPlant = true;
-                            }
-                        }
+                        float ax = rX, ay = home[1], az = rZ;
+                        bool haveAirPlant = nearestAirPlantPos(u.x, u.z, ax, ay, az);
                         if (haveAirPlant) { rX = ax; rZ = az; }
                         if (frame - lastAirRetreatLogFrame >= 300) {
                             lastAirRetreatLogFrame = frame;
@@ -9261,8 +9268,10 @@ public:
                 }
             }
             if (unitAirNow && airHold) {
-                if (dist2D(u.x, u.z, home[0], home[2]) > 350.0f)
-                    issueMove(u.id, home[0], home[1], home[2]);
+                float ax = home[0], ay = home[1], az = home[2];
+                nearestAirPlantPos(u.x, u.z, ax, ay, az);
+                if (dist2D(u.x, u.z, ax, az) > 350.0f)
+                    issueMove(u.id, ax, ay, az);
                 continue;
             }
             if (builderEscorts.count(u.id)) continue;
