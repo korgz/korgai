@@ -62,6 +62,7 @@ EVENT_MARKERS = {
     "raid_choice": "KorgAI: raid target: chose",
     "air_target": "KorgAI: air target:",
     "coastal_defense": "KorgAI: coastal defense:",
+    "lrpc_target": "KorgAI: lrpc target:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

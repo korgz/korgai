@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.19**
+Version: **0.6.20**
 
 Short name: **KorgAI**
 
@@ -195,6 +195,10 @@ Short name: **KorgAI**
   (light/heavy/elite AA depending tech/income/air count), and coastal ground towers escalate to
   heavy/elite tiers under T2 tech/danger. Logs
   `coastal defense: <def>(aa/ground) at (x,z) water=(...)`.
+- **LRPC strategic target priority:** LRPC batteries score visible clusters with bonuses for
+  anti-nuke/nuke installations, shield generators (shield bubbles), artillery/heavy units and
+  economy, plus strategic-neighbor bonuses, and log
+  `lrpc target: <def>#<id> at (...) score=... guns=...`.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -361,13 +365,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.19/` — built AI files
-- `dist/korgai-v0.6.19.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.20/` — built AI files
+- `dist/korgai-v0.6.20.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.19.zip` somewhere.
+2. Extract `dist/korgai-v0.6.20.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -375,7 +379,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.19\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.20\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -400,22 +404,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.19` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.20` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.19\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.20\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.19` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.20` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.19\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.20\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.19**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.20**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.19-0.6.19>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.20-0.6.20>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1060,6 +1064,12 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.20 LRPC strategic target priority:
+  - LRPC cluster scoring adds 1.6x for nuke/anti-nuke, 1.5x for shield generators, and 1.4x
+    strategic-neighbor weight for nearby nukes/anti-nukes.
+  - Logs `lrpc target: ...`; analyzer reports `lrpc_target`; added 89th lrpc-target scenario; all 89
+    pass; warning-clean.
+
 - v0.6.19 coastal defence and AA:
   - Coastal defence placement now prioritizes an AA tower near the water point when enemy air is
     active and no coastal AA exists, with light/heavy/elite AA tier selection by tech/income/air.
@@ -1423,7 +1433,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs eighty-eight fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs eighty-nine fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.19";
+static constexpr const char* KORGAI_VERSION = "0.6.20";
 
 class KorgAI {
 public:
@@ -244,6 +244,7 @@ public:
     int lastRaidChoiceLogFrame = -100000;
     int lastAirTargetLogFrame = -100000;
     int lastCoastalLogFrame = -100000;
+    int lastLrpcTargetLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -7567,18 +7568,40 @@ public:
             if (!lrpcs.empty()) {
                 float lx = enemyBase[0], ly = enemyBase[1], lz = enemyBase[2];
                 float best = -1.0f;
+                int bestDef = -1;
+                int bestId = -1;
                 for (const EnemyInfo& e : enemies) {
                     if (e.radarOnly) continue;
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = std::max(10.0f, e.power);
                     if (e.isEconomy) sc *= 1.5f;
                     if (e.role == UnitRole::Artillery || e.role == UnitRole::Heavy) sc *= 1.4f;
+                    if (e.isNuke || e.isAntiNuke) sc *= 1.6f;
+                    if (auto edef = defs.find(e.def); edef != defs.end() &&
+                        edef->second.shieldRadius > 1.0f)
+                        sc *= 1.5f;
                     for (const EnemyInfo& o : enemies) {
                         if (&o == &e) continue;
-                        if (dist2D(e.x, e.z, o.x, o.z) < 320.0f)
-                            sc += std::max(10.0f, o.power) * 0.5f;
+                        if (dist2D(e.x, e.z, o.x, o.z) < 320.0f) {
+                            float ow = std::max(10.0f, o.power) * 0.5f;
+                            if (o.isAntiNuke || o.isNuke) ow *= 1.4f;
+                            sc += ow;
+                        }
                     }
-                    if (sc > best) { best = sc; lx = e.x; ly = e.y; lz = e.z; }
+                    if (sc > best) {
+                        best = sc; lx = e.x; ly = e.y; lz = e.z;
+                        bestDef = e.def; bestId = e.id;
+                    }
+                }
+                if (frame - lastLrpcTargetLogFrame >= 300) {
+                    lastLrpcTargetLogFrame = frame;
+                    char lrbuf[200];
+                    std::snprintf(lrbuf, sizeof(lrbuf),
+                                  "lrpc target: %s#%d at (%.0f,%.0f) score=%.0f guns=%d",
+                                  bestDef >= 0 ? defName(bestDef).c_str() : "enemy_base",
+                                  bestId, lx, lz, std::max(0.0f, best),
+                                  int(lrpcs.size()));
+                    log(lrbuf);
                 }
                 for (int id : lrpcs) issueAttackArea(id, lx, ly, lz, 320.0f);
                 lastLrpcFocusFrame = frame;

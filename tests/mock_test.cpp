@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.19/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.20/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4767,6 +4767,47 @@ int main() {
     std::printf("coastal-defense scenario: aaNearWater=%d logged=%d bad=%d\n",
                 coastalAA88, int(coastalLog88), g.badCommands);
     ok = ok && ok88;
+
+    // Scenario 89: LRPC strategic target priority. A large but plain enemy
+    // combat cluster must lose to a high-value strategic shield generator with
+    // the new strategic target weighting, and the choice is logged.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 180.0f; g.energyIncome = 800.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed89 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed89(8900, 38, 500.0f, 300.0f, 1); // own LRPC battery
+        for (int i = 0; i < 20; ++i)
+            seed89(8940 + i, 18, 2200.0f + (i % 5) * 30.0f,
+                   1600.0f + (i / 5) * 30.0f, 2);
+        seed89(8990, 70, 3000.0f, 2000.0f, 2); // enemy shield generator
+    }
+    if (pinit(89, &cb) != 0) { std::printf("init89 failed\n"); return 1; }
+    SInitEvent initEvent89{89, &cb, false};
+    pevent(89, EVENT_INIT, &initEvent89);
+    runFrames(89, 180);
+    pevent(89, EVENT_RELEASE, &rel);
+    prelease(89);
+    bool pickedShield89 = false;
+    auto at89 = g.attackAreaTargets.find(8900);
+    if (at89 != g.attackAreaTargets.end()) {
+        float d = std::sqrt((at89->second.first - 3000.0f) * (at89->second.first - 3000.0f) +
+                            (at89->second.second - 2000.0f) * (at89->second.second - 2000.0f));
+        pickedShield89 = d < 150.0f;
+    }
+    bool lrpcLog89 = g.logText.find("lrpc target:") != std::string::npos &&
+                     g.logText.find("armguard") != std::string::npos;
+    bool ok89 = g.badCommands == 0 && pickedShield89 && lrpcLog89;
+    std::printf("lrpc-target scenario: pickedShield=%d logged=%d bad=%d\n",
+                int(pickedShield89), int(lrpcLog89), g.badCommands);
+    ok = ok && ok89;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

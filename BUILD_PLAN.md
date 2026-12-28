@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.19
+Version: 0.6.20
 Project: `korgai/`
-Package: `dist/korgai-v0.6.19.zip`
+Package: `dist/korgai-v0.6.20.zip`
 
 ## Current build (already in the zip)
 
@@ -69,6 +69,7 @@ Package: `dist/korgai-v0.6.19.zip`
 - [x] v0.6.17: raid economy-target safety pricing around enemy defences + raid choice log
 - [x] v0.6.18: independent air strike target orders + anti-nuke/shield target bonuses
 - [x] v0.6.19: coastal AA coverage near shipyards and heavy/elite coastal ground tower tiers
+- [x] v0.6.20: LRPC strategic target priority for shields, anti-nukes/nukes and heavy/economy
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -154,7 +155,7 @@ Package: `dist/korgai-v0.6.19.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.19.zip
+   dist/korgai-v0.6.20.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -468,4 +469,6 @@ Package: `dist/korgai-v0.6.19.zip`
 - v0.6.19: naval defence pass: coastal AA near water point under enemy air with tier escalation,
   heavy/elite coastal ground tiers, coastal job air priority, log/analyzer, 88th coastal-defense
   scenario (88 total).
+- v0.6.20: LRPC targeting pass: strategic bonuses for shields/nukes/anti-nukes/artillery/heavy/
+  economy and strategic neighbors; lrpc target log/analyzer; 89th lrpc-target scenario (89 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
