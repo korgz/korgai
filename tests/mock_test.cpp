@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.11/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.12/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4399,6 +4399,56 @@ int main() {
     std::printf("naval-group scenario: logged=%d targeted=%d bad=%d\n",
                 int(navalLog80), int(ship81), g.badCommands);
     ok = ok && ok80;
+
+    // Scenario 81: range-aware stand-off. A long-range artillery unit gets a
+    // fight destination held away from the target while melee units close in.
+    g = World{};
+    setupDefs();
+    g.defs[69] = {"armart", 200, 0, 18.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[69].health = 180.0f;
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.useVisionMaps = true;
+    g.visionLosValue = 0;
+    g.visionRadarValue = 1;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed81 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed81(8110, 69, 900.0f, 700.0f, 1);
+        for (int i = 0; i < 4; ++i)
+            seed81(8111 + i, 6, 800.0f + i * 25.0f, 620.0f, 1);
+        seed81(8190, 18, 3600.0f, 2400.0f, 2);
+    }
+    if (pinit(81, &cb) != 0) { std::printf("init81 failed\n"); return 1; }
+    SInitEvent initEvent81{81, &cb, false};
+    pevent(81, EVENT_INIT, &initEvent81);
+    runFrames(81, 360);
+    pevent(81, EVENT_RELEASE, &rel);
+    prelease(81);
+    float artDist81 = -1.0f, meleeDist81 = 1e9f;
+    const float goalX = 5800.0f, goalZ = 4300.0f;
+    auto at81 = g.fightTargets.find(8110);
+    if (at81 != g.fightTargets.end()) {
+        artDist81 = std::sqrt((at81->second.first - goalX) * (at81->second.first - goalX) +
+                              (at81->second.second - goalZ) * (at81->second.second - goalZ));
+    }
+    for (int i = 0; i < 4; ++i) {
+        auto mt = g.fightTargets.find(8111 + i);
+        if (mt == g.fightTargets.end()) continue;
+        float d = std::sqrt((mt->second.first - goalX) * (mt->second.first - goalX) +
+                            (mt->second.second - goalZ) * (mt->second.second - goalZ));
+        meleeDist81 = std::min(meleeDist81, d);
+    }
+    bool ok81 = g.badCommands == 0 && artDist81 >= 250.0f &&
+                artDist81 <= 900.0f && meleeDist81 < artDist81;
+    std::printf("artillery-standoff scenario: artDist=%.0f meleeDist=%.0f bad=%d\n",
+                artDist81, meleeDist81, g.badCommands);
+    ok = ok && ok81;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

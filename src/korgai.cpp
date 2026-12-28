@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.11";
+static constexpr const char* KORGAI_VERSION = "0.6.12";
 
 class KorgAI {
 public:
@@ -8873,6 +8873,35 @@ public:
             if (atTarget && (attacking || defend)) {
                 float fx = uTx, fz = uTz;
                 formationPointForUnit(u, uTx, uTz, 95.0f, fx, fz);
+                // Range-aware stand-off: long-range squads stop on a ring
+                // behind the formation instead of closing to the same point
+                // as melee/assault units. Uses the unit's actual discovered
+                // weapon range and stays on the unit's approach side.
+                auto rdit = defs.find(u.def);
+                if (rdit != defs.end() &&
+                    (rdit->second.role == UnitRole::Artillery ||
+                     rdit->second.role == UnitRole::Skirmish) &&
+                    rdit->second.weaponRange > 120.0f) {
+                    float standoff = std::clamp(rdit->second.weaponRange * 0.72f,
+                                                180.0f, 620.0f);
+                    float dx = u.x - uTx, dz = u.z - uTz;
+                    float len = std::sqrt(dx * dx + dz * dz);
+                    if (len > 1.0f) {
+                        float dirX = dx / len, dirZ = dz / len;
+                        float lateral = float((u.id * 97) % 21 - 10) * 11.0f;
+                        float px = uTx + dirX * standoff - dirZ * lateral;
+                        float pz = uTz + dirZ * standoff + dirX * lateral;
+                        px = std::clamp(px, 120.0f, mapW - 120.0f);
+                        pz = std::clamp(pz, 120.0f, mapH - 120.0f);
+                        if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) {
+                            float prevLen = std::sqrt((fx - uTx) * (fx - uTx) +
+                                                      (fz - uTz) * (fz - uTz));
+                            float newLen = std::sqrt((px - uTx) * (px - uTx) +
+                                                     (pz - uTz) * (pz - uTz));
+                            if (newLen > prevLen) { fx = px; fz = pz; }
+                        }
+                    }
+                }
                 mx = fx; mz = fz;
                 my = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, mx, mz) : uTy;
             }
