@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.39**
+Version: **0.6.40**
 
 Short name: **KorgAI**
 
@@ -20,14 +20,15 @@ Short name: **KorgAI**
   - a cheap static defence turret with real weapon range
   - a radar building
 - Economy scales from derived targets and a logged opening sequence:
-  - **Opening build sequence:** follows the fresh 1v1 build order — bot lab first, then an
-    extractor/solar interleave, light laser tower, first converter, two more towers, solar, tower,
-    solar, advanced solar, radar, and a steady interleave of extra towers (9 total before T2),
-    extractors (20), converters, advanced solars and nano towers (12) up to the T2 transition.
-    The sequence is logged as `build order #...` and `opening build sequence complete`.
-    Enemy pressure near the base, visible aircraft, or a recently destroyed building preempts
-    nonessential steps for repair/AA/tower cover (`opening preempted: ...`) and resumes the plan;
-    a temporary defence pause is not mistaken for an unreachable step.
+  - **Opening build sequence (economy-first):** bot lab first, then extractors are front-loaded
+    ahead of base bloat so a large map's metal spots are secured in parallel. The plan builds a
+    compact early wall (4 ground towers + 2 AA) rather than a nine-tower farm, while nano towers,
+    basic power/converters and advanced solar are interleaved early enough to keep construction
+    spending a full bank; extractor targets run up to 27 and extra targets auto-complete on small
+    maps once every available spot is claimed. The sequence is logged as `build order #...` and
+    `opening build sequence complete`. Visible ground groups or danger near the base, aircraft, or
+    a recently destroyed building preempt attacks for repair/AA/lane tower cover
+    (`opening preempted: ...`); a temporary defence pause is not mistaken for an unreachable step.
   - metal extractors expand from map metal spots nearest the base; the opening reaches 20 and the
     post-opening target scales with income, builders and elapsed time
   - energy target scales with metal income, factory count and current danger
@@ -82,12 +83,15 @@ Short name: **KorgAI**
     shipyards in tiny ponds/puddles.
   - **Human ally bases:** teams without an AI controller are detected via `Team_hasAIController`;
     KorgAI keeps its buildings and extractors out of an allied human player's base area.
-  - **Mirrored economy build-up:** the opening follows the fresh-log sequence through 8 basic
-    generators, 11 advanced solars, 9 basic converters, 12 nano towers, 9 light towers, 1 radar,
-    20 extractors and the T2 lab. Converter steps are limited by actual energy surplus so low
+  - **Mirrored economy build-up:** the opening works through 7 basic generators, 11 advanced
+    solars, 9 basic converters, 12 nano towers, 4 ground towers + 2 AA towers, 1 radar, up to 27
+    extractors and the T2 lab. Converter steps are limited by actual energy surplus so low
     power maps do not overbuild them, and the builder market takes over after the opening.
     True power deficits still jump the queue with cheap generators; the minesweeper pseudo-builder
-    (`armmlv`/`cormlv`) never inflates constructor counts.
+    (`armmlv`/`cormlv`) never inflates constructor counts. Big maps with many metal spots may add
+    a second T1 factory early when metal is banked, and after T2 a third line once income and
+    nano support exist; the first air plant is no longer blocked on four nanos clustered around
+    the T2 lab.
 - **Unit roles and counter-composition** (compact internal role table): raider / assault /
   skirmish / riot / artillery / heavy / anti-air. The scripted T1/T2/air rhythms cover the opening
   (39 / 18 / 8 orders); after that factories switch to adaptive constructor/combat selection using
@@ -122,17 +126,30 @@ Short name: **KorgAI**
   main squad focuses the primary target while flank squads approach their own offsets around the
   target before joining focus fire, reducing single-blob splash losses and spreading engagement
   angles. Logs `squads=` in the periodic army-role line.
-- **Outer-extractor defensive towers:** every far extractor (>1200 elmos from home) without a
-  defensive structure within 500 elmos gets its own cheap standard tower, prioritized by proximity
-  and threat. This job is scheduled even when the base already has its normal target tower count,
-  and is skipped only while the home core itself is under direct attack. Logs
+- **Outer-extractor defensive towers (capped):** uncovered far extractors (>1200 elmos from home)
+  can get a cheap standard tower, prioritized by proximity and threat, even when the base already
+  has its normal target tower count. The dedicated outer-tower count is capped by factory count and
+  income (1–6, not one per extractor on large maps), skips far-extractor anchors once the cap is
+  reached, and skips coverage while the home core is under direct attack. Logs
   `outer tower: <def> at (...) covers extractor (...)`; analyzer reports `outer_tower`.
+- **Compact defense and ground-threat production:** base wall demand scales gently with production
+  and income (pre-T2 capped at 6 ground towers), elite ground towers appear only on the normal
+  every-fifth upgrade cadence, and a visible ground group near the base adds a small lane-wall
+  allowance. Production constructors are stopped only while an uncovered ground force is actually
+  near the base; standing static towers covering a lone raider no longer clear queues or block
+  factory constructor production, and air-only attacks do not stall ground/lab production.
+- **Faster construction and Moho upgrades:** T2 constructors prioritize upgrading standing T1
+  extractors before routine opening construction, upgrades no longer fail a larger-footprint
+  terrain relief check on an already valid extractor spot, and the first upgrades bypass the
+  optional-project cushion. Successful orders log `mex upgrade: <builder> -> <mex> at (...)` and
+  the analyzer reports `mex_upgrade`. T1 fodder bias is stronger once T2 land production stands
+  (raider/riot bodies strongly favored for the meat-shield stream).
 - **Constructor survival and queue discipline:** mobile constructors (never the commander) dodge
   nearby enemy ground units with a short 340-elmo move (or a nearby safe factory/home if already
   within 900/1200 elmos) and clear their in-flight pending site so outer expansion spots are not
-  locked for 40 s or blacklisted; under base attack a constructor at the head of a land-lab queue is
-  cleared with `COMMAND_UNIT_STOP` so defenders can be queued immediately, and queue depth shrinks
-  while enemies are near.
+  locked for 40 s or blacklisted; a constructor head on a land-lab queue is cleared with
+  `COMMAND_UNIT_STOP` only when an uncovered ground force threatens the base, and queue depth
+  shrinks only under real ground push rather than a single covered raider.
 - **Priced builder economy / crews / escorts:** post-opening economic job scores use real
   discovered building gains (energyMake/upkeep/wind, converter capacity × ratio, extractor rate,
   fusion output) against metal + energy-equivalent cost, build time and actual travel time to
@@ -440,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.39/` — built AI files
-- `dist/korgai-v0.6.39.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.40/` — built AI files
+- `dist/korgai-v0.6.40.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.39.zip` somewhere.
+2. Extract `dist/korgai-v0.6.40.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -454,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.39\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.40\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -479,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.39` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.40` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.39\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.40\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.39` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.40` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.39\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.40\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.39**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.40**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.39-0.6.39>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.40-0.6.40>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1139,6 +1156,31 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.40 real-log economy/expansion/air/anti-tower-spam pass:
+  - New v0.6.39 All That Glitters log showed 4 mex until ~5 min, only 10 by ~6 min, metal banked
+    full, 12+ towers by minute 7, factory queues repeatedly cleared under a single raider, no air
+    plant against enemy bombers at ~10:10, and still zero Moho upgrades despite T2 completion.
+  - Rewrote opening plan economy-first: extractors front-loaded up to 27 targets, compact wall of
+    4 ground + 2 AA towers, early nanos/power/converters/advanced solar; T2 opening defense gate
+    lowered from 7 to 4; base desired wall pre-T2 capped at 6 and scaled gently later.
+  - Big maps (24+ metal spots or >=60M area) can add an early second T1 factory when mex count and
+    metal fill support it, plus a third line after T2 with nano support and income. Removed the
+    `nanoSupportReady` gate that prevented the first air plant when nanos were not clustered near
+    the T2 lab; air plant/extra factories unlock before the opening plan finishes while base ground
+    is safe (air-only threats do not block them).
+  - Capped dedicated outer-extractor towers (1-6 by factory/income), skipped far-extractor anchors
+    in coverage wall past the cap, and prevented emergency/opening tower spam from upgrading every
+    tower to elite tiers. Added visible-ground-group lane emergency and compact defense formula.
+  - Factory constructor blocking now uses ground-only threats and static-defense coverage:
+    standing towers covering a raider no longer clear queues or stop factory constructor output;
+    air-only threats no longer halt production. Static tower value capped per tower for coverage.
+  - T2 constructor Moho upgrades run before routine opening construction, ignore the optional
+    project budget cushion, skip the redundant footprint relief check on existing mexes, and log
+    `mex upgrade: ...` (analyzer `mex_upgrade`). Stronger T1 fodder bias after T2.
+  - Updated opening-sequence expectations and seeded AA in crew-join/field-reclaim setups; added
+    112th big-map-opening, 113th air-plant-no-nano-cluster and 114th mex-upgrade-priority
+    scenarios; all 114 pass; warning-clean.
+
 - v0.6.39 base-defence, fighting groups and outer-extractor towers:
   - Full base defence now triggers for any attack within 1800 elmos of home and explicitly orders
     every combat unit (including guard/escort/scout/air units) onto the defence, split into squad
@@ -1626,7 +1668,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs one hundred eleven fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs one hundred fourteen fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

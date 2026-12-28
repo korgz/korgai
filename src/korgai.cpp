@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.39";
+static constexpr const char* KORGAI_VERSION = "0.6.40";
 
 class KorgAI {
 public:
@@ -262,6 +262,7 @@ public:
     int lastAirBuildLogFrame = -100000;
     int lastObsoleteReclaimLogFrame = -100000;
     int lastOuterTowerLogFrame = -100000;
+    int lastMexUpgradeLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3802,7 +3803,7 @@ public:
 
     bool underAttack() const {
         for (const EnemyInfo& e : enemies) {
-            if (dist2D(e.x, e.z, home[0], home[2]) < 2600.0f) return true;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 1800.0f) return true;
         }
         return false;
     }
@@ -4129,14 +4130,27 @@ public:
         bool nanoSupportReady = (nanoDef < 0) ||
                                 (nanoFloorDeficitNow == 0 && (nNano + pendNano) >= 2);
 
-        // One starter land factory until T2 is established; extra factories
-        // only scale once the T2 lab exists, is nano-supported and resources
-        // support another line.
+        // On large maps with many metal spots a full bank should turn into
+        // production capacity immediately instead of idling behind one lab.
+        // Extra T1 lines stay gated on a working mex count and real metal
+        // fill; small maps keep the one-starter-lab discipline.
+        int totalSpotsScale = int(metalSpotsByHome.size());
+        bool bigMap = totalSpotsScale >= 24 ||
+                      (mapW * mapH >= 60000000.0f);
         int desiredFactories = 1;
-        if (nAdvFactory >= 1 && nanoSupportReady) {
-            desiredFactories += (effIncome >= 220.0f ? 1 : 0) +
-                                (effIncome >= 500.0f ? 1 : 0) +
-                                (effIncome >= 950.0f ? 1 : 0);
+        if (bigMap && nFactory >= 1 && (nMex + pendMex) >= 6 &&
+            effIncome >= 18.0f && metalFill >= 0.55f) {
+            desiredFactories = 2;
+        }
+        if (nAdvFactory >= 1 && (nanoSupportReady || (nNano + pendNano) >= 2)) {
+            desiredFactories = std::max(desiredFactories, 1);
+            desiredFactories += (effIncome >= 180.0f ? 1 : 0) +
+                                (effIncome >= 420.0f ? 1 : 0) +
+                                (effIncome >= 850.0f ? 1 : 0);
+            if (bigMap && effIncome >= 35.0f && metalFill >= 0.55f &&
+                (nNano + pendNano) >= 3)
+                desiredFactories = std::max(desiredFactories, 3);
+            desiredFactories = std::min(desiredFactories, 6);
         }
         // T2 timing: in normal games the opening economy (several nanos,
         // converters, advanced power and extractors) comes first, then the
@@ -4150,7 +4164,7 @@ public:
             (converterDef < 0 || (nConverter + pendConverter) >= 3) &&
             (advEnergyDef < 0 || (nAdvEnergy + pendAdvEnergy) >= 2) &&
             ((defenseDef < 0 && aaDef < 0) ||
-             (nDefense + pendDef + nAA + pendAA) >= 7) &&
+             (nDefense + pendDef + nAA + pendAA) >= 4) &&
             (mexDef < 0 || (nMex + pendMex) >= std::min(3, std::max(1, availableSpots)));
         bool t2Emergency = enemyTechSeen && frame >= t2GateFrame && effIncome >= 20.0f &&
                            nFactory >= 1 &&
@@ -4199,16 +4213,20 @@ public:
         }
         int desiredDefense = 0;
         if (nFactory >= 1) {
-            // Scale turret cover with the real base spread (extractors, labs,
-            // power/air plants) instead of stopping at a flat 10 when income
-            // and structure count keep growing. Capped for CPU/space.
-            desiredDefense = 3 + std::min(8, nMex / 2) + std::min(5, nProduction / 2) +
+            // A compact base wall, not a turret farm: static towers protect
+            // the factory/economy core while mobile squads fight concentrated
+            // pushes. Far-extractor towers are scheduled separately and do not
+            // inflate the base-wall target. Scale gently with real production
+            // and danger; stay small through the early game.
+            desiredDefense = 2 + std::min(4, int((nMex + pendMex) / 6)) +
+                             std::min(3, nProduction / 2) +
                              (mIncome >= 55.0f ? 1 : 0) +
-                             (mIncome >= 120.0f ? 1 : 0) +
-                             (mIncome >= 260.0f ? 1 : 0) +
-                             std::min(10, farUnguarded) +
-                             (inDanger ? 4 : 0);
-            desiredDefense = std::min(desiredDefense, 24);
+                             (mIncome >= 140.0f ? 1 : 0) +
+                             (mIncome >= 220.0f ? 2 : 0) +
+                             (mIncome >= 380.0f ? 1 : 0) +
+                             (enemyThreatPower >= 500.0f ? 2 : 0) +
+                             (inDanger ? 2 : 0);
+            desiredDefense = std::min(desiredDefense, 16);
         }
         int desiredAdvEnergy = 0;
         if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= 22.0f) {
@@ -4233,9 +4251,12 @@ public:
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = 0;
         if (airFactoryDef >= 0 && nFactory >= 1 && nAdvFactory >= 1 &&
-            nanoSupportReady && effIncome >= airFactoryIncome) {
+            effIncome >= airFactoryIncome) {
             // A second air plant before the very late game supports the
             // air-constructor stream that expands and repairs the base.
+            // Do not block the first plant on four nanos clustered around
+            // the T2 lab; a nearby nano shortage can be repaired after it
+            // starts, while no air plant meant no fighters against bombers.
             desiredAirFactory = std::min(3, 1 + (effIncome >= 100.0f ? 1 : 0) +
                                               (effIncome >= 420.0f ? 1 : 0));
         }
@@ -4431,9 +4452,8 @@ public:
         if (nAdvFactory < 1) {
             desiredEnergy = std::min(desiredEnergy, 10);
             desiredAdvEnergy = std::min(desiredAdvEnergy, 12);
-            desiredDefense = std::min(desiredDefense, 10);
-            if (enemyAir == 0 && enemyAirNear == 0) desiredAA = 0;
-            else desiredAA = std::min(desiredAA, 4);
+            desiredDefense = std::min(desiredDefense, 6);
+            desiredAA = std::min(desiredAA, 4);
             desiredNano = std::min(desiredNano, 12);
             desiredConverters = std::min(desiredConverters, 10);
             desiredJammer = std::min(desiredJammer, 1);
@@ -4512,8 +4532,9 @@ public:
                 // the AI callback's model midPos), recovered from its metal
                 // spot in collectUnits(). BAR's Deny-Invalid-Mex-Orders gadget
                 // requires the build command position to match the existing
-                // mex's base position exactly.
-                if (!canBuildAt(advMexDef, u.x, u.z)) continue;
+                // mex's base position exactly. The T1 extractor already stands
+                // on valid ground, so do not reject the upgrade because the
+                // larger T2 footprint relief check disagrees.
                 float d = dist2D(builder.x, builder.z, u.x, u.z);
                 // Allow T2 constructors to cover most of the map, not only the
                 // immediate base mexes.
@@ -4522,8 +4543,17 @@ public:
             }
             if (!target) return false;
             float ax = target->x, az = target->z;
-            if (!issueBuild(builder.id, advMexDef, ax, az, false)) return false;
+            if (!issueBuild(builder.id, advMexDef, ax, az, false, true)) return false;
             pending.push_back({advMexDef, ax, az, frame, -1, 12, builder.id});
+            if (frame - lastMexUpgradeLogFrame >= 300) {
+                lastMexUpgradeLogFrame = frame;
+                char mubuf[190];
+                std::snprintf(mubuf, sizeof(mubuf),
+                              "mex upgrade: %s#%d -> %s#%d at (%.0f,%.0f)",
+                              defName(builder.def).c_str(), builder.id,
+                              defName(target->def).c_str(), target->id, ax, az);
+                log(mubuf);
+            }
             return true;
         };
 
@@ -4994,6 +5024,26 @@ public:
             return true;
         };
 
+        auto countOuterTowers = [&]() -> int {
+            int c = 0;
+            for (const UnitInfo& d : ownUnits) {
+                if (d.beingBuilt) continue;
+                bool towerDef = (d.def == defenseDef || d.def == heavyDefenseDef ||
+                                 d.def == eliteDefenseDef || d.def == aaDef ||
+                                 d.def == heavyAADef || d.def == eliteAADef);
+                if (!towerDef) continue;
+                if (dist2D(d.x, d.z, home[0], home[2]) > 1200.0f) c++;
+            }
+            for (const Pending& q : pending) {
+                if (q.kind != 3 && q.kind != 7) continue;
+                if (dist2D(q.x, q.z, home[0], home[2]) > 1200.0f) c++;
+            }
+            return c;
+        };
+        auto outerTowerLimit = [&]() -> int {
+            return std::clamp(nFactory + (mIncome >= 80.0f ? 1 : 0) +
+                                  (mIncome >= 180.0f ? 1 : 0), 1, 6);
+        };
         auto tryDefense = [&](const UnitInfo& builder, bool forceLight = false) -> bool {
             if (defenseDef < 0 || !canBuilderBuild(builder.def, defenseDef)) return false;
             // Mix light laser towers with heavier anti-swarm towers (beamer /
@@ -5003,7 +5053,7 @@ public:
             int towerDef = defenseDef;
             if (!forceLight && eliteDefenseDef >= 0 && nAdvFactory >= 1 &&
                 effIncome >= 120.0f && doneDef >= 3 &&
-                (doneDef % 5 == 4 || inDanger) &&
+                (doneDef % 5 == 4) &&
                 canBuilderBuild(builder.def, eliteDefenseDef)) {
                 towerDef = eliteDefenseDef;
                 if (frame - lastDefenseTierLogFrame >= 600) {
@@ -5065,10 +5115,15 @@ public:
                     break;
                 }
             }
-            if (!forceLight && !baseDirectThreat) {
-                // Outer extractor cover uses the cheap standard tower so every
-                // remote mex can get one before the builder moves on; elite /
-                // heavy mix-ins stay in the base defense line.
+            int outerTowerCount = forceLight ? 0 : countOuterTowers();
+            int maxOuterTowers = outerTowerLimit();
+            if (!forceLight && !baseDirectThreat && !inDanger &&
+                (openingComplete || frame >= 5 * 60 * 30) &&
+                outerTowerCount < maxOuterTowers) {
+                // Outer extractor cover uses the cheap standard tower on a
+                // limited number of remote mexes (not one per extractor on
+                // large maps, which would consume the whole construction
+                // budget); elite / heavy mix-ins stay in the base defense line.
                 int outerTowerDef = defenseDef;
                 if (outerTowerDef < 0 || !canBuilderBuild(builder.def, outerTowerDef))
                     outerTowerDef = towerDef;
@@ -5216,9 +5271,10 @@ public:
                                  u.def == lrpcDef || u.def == antinukeDef ||
                                  u.def == shieldDef;
                 if (!important) continue;
-                float bonus = 0.0f;
-                if (u.isExtractor && dist2D(u.x, u.z, home[0], home[2]) > 1200.0f)
-                    bonus = 350.0f;
+                bool farExtractor = u.isExtractor &&
+                    dist2D(u.x, u.z, home[0], home[2]) > 1200.0f;
+                if (farExtractor && outerTowerCount >= maxOuterTowers) continue;
+                float bonus = farExtractor ? 350.0f : 0.0f;
                 addDefAnchor(u.x, u.z, bonus);
                 if (defAnchors.size() >= 36) break;
             }
@@ -5967,31 +6023,34 @@ public:
             return true;
         };
 
-        // Opening build plan distilled from the early sequence of the fresh
-        // 1v1 log: lab, three basic generators, a light tower, first
-        // converter, two more light towers, then a steady interleave of
-        // extractors, light towers, radar, advanced solar, nano towers and
-        // basic converters. By the time T2 is ordered (~6:30) the base has
-        // around 12 nanos, 9 converters, 11 advanced solars and 20 extracts;
-        // the T2 lab then finishes near 8:30 with the wall and air plants
-        // coming online behind it. Each step is just a target count; any
-        // idle builder can advance the first unmet step it is able to build.
+        // Economy-first opening build plan. Extractors are front-loaded so a
+        // large map's metal spots are secured in parallel instead of waiting
+        // behind a long line of base turrets; only a compact early wall (4
+        // ground towers + 2 AA) is scheduled before T2, while nano towers and
+        // power arrive early enough to keep construction spending a full bank.
+        // Each step is a target count; extra M targets auto-complete on small
+        // maps once every available metal spot is claimed.
         struct OpenStep { char kind; int target; };
         static const OpenStep kOpenPlan[] = {
             {'F', 1},
-            {'M', 1}, {'P', 1}, {'M', 2}, {'P', 2}, {'M', 3}, {'P', 3},
-            {'D', 1}, {'C', 1}, {'D', 2}, {'D', 3}, {'M', 4},
-            {'P', 4}, {'D', 4}, {'P', 5}, {'A', 1}, {'D', 5},
-            {'R', 1}, {'C', 2}, {'M', 5}, {'D', 6}, {'D', 7}, {'N', 1},
-            {'A', 2}, {'C', 3}, {'D', 8}, {'P', 6}, {'N', 2}, {'N', 3},
-            {'M', 6}, {'N', 4}, {'D', 9}, {'N', 5}, {'P', 7},
-            {'A', 3}, {'C', 4}, {'A', 4}, {'C', 5}, {'A', 5},
-            {'M', 7}, {'A', 6}, {'M', 8}, {'A', 7}, {'M', 9}, {'A', 8},
-            {'M', 10}, {'A', 9}, {'M', 11}, {'C', 6}, {'M', 12}, {'N', 6},
-            {'M', 13}, {'C', 7}, {'M', 14}, {'N', 7}, {'M', 15}, {'N', 8},
-            {'M', 16}, {'C', 8}, {'M', 17}, {'N', 9}, {'M', 18}, {'N', 10},
-            {'M', 19}, {'N', 11}, {'N', 12}, {'P', 8}, {'A', 10},
-            {'C', 9}, {'M', 20}, {'A', 11}
+            {'M', 1}, {'P', 1}, {'M', 2}, {'P', 2},
+            {'M', 3}, {'M', 4}, {'P', 3}, {'D', 1}, {'C', 1},
+            {'M', 5}, {'M', 6}, {'P', 4}, {'N', 1},
+            {'M', 7}, {'M', 8}, {'P', 5}, {'R', 1}, {'N', 2},
+            {'M', 9}, {'M', 10}, {'A', 1}, {'M', 11},
+            {'D', 2}, {'C', 2}, {'M', 12}, {'N', 3},
+            {'M', 13}, {'M', 14}, {'A', 2}, {'N', 4},
+            {'M', 15}, {'D', 3}, {'Q', 1}, {'C', 3},
+            {'M', 16}, {'M', 17}, {'M', 18}, {'N', 5},
+            {'A', 3}, {'M', 19}, {'D', 4}, {'Q', 2},
+            {'M', 20}, {'C', 4}, {'N', 6}, {'A', 4},
+            {'N', 7}, {'N', 8}, {'C', 5}, {'N', 9},
+            {'N', 10}, {'N', 11}, {'N', 12}, {'A', 5},
+            {'P', 6}, {'A', 6}, {'C', 6}, {'M', 21},
+            {'M', 22}, {'A', 7}, {'C', 7}, {'M', 23},
+            {'M', 24}, {'A', 8}, {'C', 8}, {'M', 25},
+            {'M', 26}, {'A', 9}, {'C', 9}, {'P', 7},
+            {'A', 10}, {'M', 27}, {'A', 11}
         };
         auto openStepAvailable = [&](char k) -> bool {
             switch (k) {
@@ -6002,6 +6061,7 @@ public:
                 case 'D': return defenseDef >= 0;
                 case 'C': return !t2PowerSwitch && converterDef >= 0;
                 case 'A': return !latePowerPhase && advEnergyDef >= 0;
+                case 'Q': return aaDef >= 0;
                 case 'R': return radarDef >= 0;
                 case 'N': return nanoDef >= 0;
                 default: return false;
@@ -6015,6 +6075,7 @@ public:
                 case 'D': return nDefense + pendDef;
                 case 'C': return nConverter + pendConverter;
                 case 'A': return nAdvEnergy + pendAdvEnergy;
+                case 'Q': return nAA + pendAA;
                 case 'R': return nRadar + pendRadar;
                 case 'N': return nNano + pendNano;
                 default: return 0;
@@ -6048,7 +6109,14 @@ public:
             if (frame - it->frame <= 600) { recentLoss = true; break; }
             if (frame - it->frame > 600) break;
         }
-        bool baseEmergency = inDanger || enemyAirNear > 0 || recentLoss;
+        float enemyGroupNearPower = 0.0f;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAir || e.isConstructor || e.isEconomy || e.isExtractor) continue;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f)
+                enemyGroupNearPower += std::max(0.0f, e.power);
+        }
+        bool baseEmergency = inDanger || enemyAirNear > 0 || recentLoss ||
+                             enemyGroupNearPower >= 500.0f;
         bool openingPlanComplete = true;
         int openingFirstUnmet = -1;
         for (int pi = 0; pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
@@ -6184,6 +6252,41 @@ public:
 
         std::vector<int> usedFeatures;
         std::vector<int> usedRepairs;
+        auto tryFieldReclaimNearby = [&](const UnitInfo& b) -> bool {
+            if (!openingDone || dist2D(b.x, b.z, home[0], home[2]) <= 1200.0f ||
+                !cb->getFeaturesIn || !cb->Feature_getDef || !cb->Feature_getPosition)
+                return false;
+            float c[3] = {b.x,
+                          cb->Map_getElevationAt
+                              ? cb->Map_getElevationAt(aiId, b.x, b.z) : home[1],
+                          b.z};
+            int fids[32];
+            int nf = cb->getFeaturesIn(aiId, c, 700.0f, false, fids, 32);
+            nf = std::clamp(nf, 0, 32);
+            bool nearReclaim = false;
+            for (int i = 0; i < nf; ++i) {
+                int fid = fids[i];
+                if (featureOrderCooling(fid)) continue;
+                if (cb->Feature_getReclaimLeft &&
+                    cb->Feature_getReclaimLeft(aiId, fid) <= 0.05f)
+                    continue;
+                int fdef = cb->Feature_getDef(aiId, fid);
+                if (fdef < 0) continue;
+                if (cb->FeatureDef_isReclaimable &&
+                    !cb->FeatureDef_isReclaimable(aiId, fdef))
+                    continue;
+                if (cb->FeatureDef_getContainedResource && metalId >= 0) {
+                    float m = cb->FeatureDef_getContainedResource(aiId, fdef, metalId);
+                    float e = energyId >= 0
+                                  ? cb->FeatureDef_getContainedResource(aiId, fdef, energyId)
+                                  : 0.0f;
+                    if (m <= 0.01f && e <= 0.01f) continue;
+                }
+                nearReclaim = true;
+                break;
+            }
+            return nearReclaim && tryReclaim(b, energyLow, usedFeatures);
+        };
         // Work slicing: evaluate a bounded batch of idle builders per tick and
         // rotate the cursor so large constructor swarms do not bunch all job
         // scoring into one frame.
@@ -6238,6 +6341,32 @@ public:
                 decisions.hit(DecisionCounters::RECLAIM);
             }
 
+            // A far builder next to reclaimable field wreckage clears it
+            // before optional upgrades/buildings/market work.
+            if (!assigned && tryFieldReclaimNearby(b)) assigned = true;
+            // T2 constructors upgrade finished T1 extractors before being
+            // pulled into routine opening construction; after the opening,
+            // local field reclaim above still has first claim. Extra big-map
+            // factories and the first air plant also unlock before the opening
+            // plan finishes while the base is safe, converting a full bank into
+            // production/air capacity instead of waiting behind scheduled
+            // steps; during a direct base attack emergency defence keeps
+            // priority.
+            if (!assigned && !openingDone && nAdvFactory >= 1 && advMexDef >= 0 &&
+                canBuilderBuild(b.def, advMexDef)) {
+                assigned = tryMexUpgrade(b);
+            }
+            if (!assigned && !groundThreatNearBase && nFactory >= 1 &&
+                (nFactory + pendFactory) < desiredFactories) {
+                assigned = tryFactory(b);
+                if (assigned) pendFactory++;
+            }
+            if (!assigned && !groundThreatNearBase && nAdvFactory >= 1 && airFactoryDef >= 0 &&
+                (nAirFactory + pendAirFactory) < desiredAirFactory) {
+                assigned = tryAirFactory(b);
+                if (assigned) pendAirFactory++;
+            }
+
             if (!assigned && !openingDone) {
                 bool isCom = contains(lower(defName(b.def)), "com");
                 bool energyStalled = (nFactory == 0 && (frame - lastEnergyFailFrame) < 900);
@@ -6278,6 +6407,10 @@ public:
                         case 'R':
                             ok = tryRadar(b);
                             if (ok) pendRadar++;
+                            break;
+                        case 'Q':
+                            ok = tryAA(b);
+                            if (ok) pendAA++;
                             break;
                         case 'N':
                             ok = tryNano(b, nanoDef);
@@ -6342,6 +6475,7 @@ public:
                             case 'D': sn = defName(defenseDef); break;
                             case 'C': sn = defName(converterDef); break;
                             case 'A': sn = defName(advEnergyDef); break;
+                            case 'Q': sn = defName(aaDef); break;
                             case 'R': sn = defName(radarDef); break;
                             case 'N': sn = defName(nanoDef); break;
                             default: sn = "?"; break;
@@ -6399,18 +6533,18 @@ public:
             // Production buildings are strategic capacity rather than routine
             // support: keep them ahead of the priced support election once
             // their target is unlocked and nano-supported.
-            if (!assigned && (nFactory + pendFactory) < desiredFactories) {
+            if (!assigned && !groundThreatNearBase && (nFactory + pendFactory) < desiredFactories) {
                 assigned = tryFactory(b);
                 if (assigned) pendFactory++;
             }
-            if (!assigned && (nAirFactory + pendAirFactory) < desiredAirFactory) {
+            if (!assigned && !groundThreatNearBase && (nAirFactory + pendAirFactory) < desiredAirFactory) {
                 assigned = tryAirFactory(b);
                 if (assigned) pendAirFactory++;
             }
-            if (!assigned && (nHoverFactory + pendingCount(20)) < desiredHoverFactory) {
+            if (!assigned && !groundThreatNearBase && (nHoverFactory + pendingCount(20)) < desiredHoverFactory) {
                 assigned = tryHoverFactory(b);
             }
-            if (!assigned && (nNavalFactory + pendNavalFactory) < desiredNavalFactory) {
+            if (!assigned && !groundThreatNearBase && (nNavalFactory + pendNavalFactory) < desiredNavalFactory) {
                 assigned = tryNavalFactory(b);
                 if (assigned) pendNavalFactory++;
             }
@@ -6450,41 +6584,7 @@ public:
             // Forward field reclaim: a constructor standing near reclaimable
             // field features far from home clears them before taking a new
             // market job.
-            if (!assigned && openingDone &&
-                dist2D(b.x, b.z, home[0], home[2]) > 1200.0f &&
-                cb->getFeaturesIn && cb->Feature_getDef && cb->Feature_getPosition) {
-                float c[3] = {b.x,
-                              cb->Map_getElevationAt
-                                  ? cb->Map_getElevationAt(aiId, b.x, b.z) : home[1],
-                              b.z};
-                int fids[32];
-                int nf = cb->getFeaturesIn(aiId, c, 700.0f, false, fids, 32);
-                nf = std::clamp(nf, 0, 32);
-                bool nearReclaim = false;
-                for (int i = 0; i < nf; ++i) {
-                    int fid = fids[i];
-                    if (featureOrderCooling(fid)) continue;
-                    if (cb->Feature_getReclaimLeft &&
-                        cb->Feature_getReclaimLeft(aiId, fid) <= 0.05f)
-                        continue;
-                    int fdef = cb->Feature_getDef(aiId, fid);
-                    if (fdef < 0) continue;
-                    if (cb->FeatureDef_isReclaimable &&
-                        !cb->FeatureDef_isReclaimable(aiId, fdef))
-                        continue;
-                    if (cb->FeatureDef_getContainedResource && metalId >= 0) {
-                        float m = cb->FeatureDef_getContainedResource(aiId, fdef, metalId);
-                        float e = energyId >= 0
-                                      ? cb->FeatureDef_getContainedResource(aiId, fdef, energyId)
-                                      : 0.0f;
-                        if (m <= 0.01f && e <= 0.01f) continue;
-                    }
-                    nearReclaim = true;
-                    break;
-                }
-                if (nearReclaim && tryReclaim(b, energyLow, usedFeatures))
-                    assigned = true;
-            }
+            if (!assigned && tryFieldReclaimNearby(b)) assigned = true;
 
             // Compact builder market: each idle builder evaluates feasible
             // jobs with gain/cost-style scores including walk distance and a
@@ -6651,16 +6751,19 @@ public:
                               float(std::max(0, desiredNano - nanoHave)) * 18.0f;
                     addJob(2, mkScore(s * spendProfile.buildPower, facX, facZ, WorkerRole::Support));
                 }
-                if (nFactory >= 1 && (defGap > 0 || farUnguarded > 0)) {
+                bool wantOuterTower = farUnguarded > 0 &&
+                                      countOuterTowers() < outerTowerLimit();
+                if (nFactory >= 1 && (defGap > 0 || wantOuterTower)) {
                     float s = float(std::max(defGap, 1)) * 24.0f +
-                              (inDanger ? 260.0f : 0.0f) +
-                              float(farUnguarded) * 45.0f;
+                              (inDanger ? 200.0f : 0.0f) +
+                              float(wantOuterTower ? farUnguarded : 0) * 18.0f;
                     addJob(3, mkScore(s * coverFactor * spendProfile.defense,
                                       facX, facZ, WorkerRole::Support));
                 }
                 if (nFactory >= 1 && aaGap > 0) {
-                    float s = float(aaGap) * 24.0f +
-                              ((enemyAir > 0 || enemyAirNear > 0) ? 300.0f : 0.0f);
+                    float s = float(aaGap) * 30.0f +
+                              ((enemyAir > 0 || enemyAirNear > 0) ? 360.0f : 0.0f) +
+                              (nAA == 0 ? 90.0f : 0.0f);
                     addJob(4, mkScore(s * coverFactor * spendProfile.airDefense,
                                       facX, facZ, WorkerRole::Support));
                 }
@@ -7258,17 +7361,35 @@ public:
 
         // Enemy composition counts for production response.
         int enemyHeavy = 0, enemyArtillery = 0;
-        bool enemyNearBase = false;
         float enemyCombatNearValue = 0.0f;
+        float enemyGroundNearPower = 0.0f;
         for (const EnemyInfo& e : enemies) {
             if (e.role == UnitRole::Heavy) enemyHeavy++;
             if (e.role == UnitRole::Artillery) enemyArtillery++;
             if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f) {
-                enemyNearBase = true;
                 if (!e.isConstructor && !e.isExtractor)
                     enemyCombatNearValue += std::max(0.0f, e.power);
+                if (!e.isAir && !e.isConstructor && !e.isExtractor)
+                    enemyGroundNearPower += std::max(0.0f, e.power);
             }
         }
+        // Standing base defenses already handle small raiders; do not let a
+        // lone scout clear the production queue or force a huge home garrison.
+        float homeStaticDefenseValue = 0.0f;
+        for (const UnitInfo& d : ownUnits) {
+            if (d.beingBuilt) continue;
+            bool towerDef = (d.def == defenseDef || d.def == heavyDefenseDef ||
+                             d.def == eliteDefenseDef || d.def == aaDef ||
+                             d.def == heavyAADef || d.def == eliteAADef);
+            if (!towerDef) continue;
+            if (dist2D(d.x, d.z, home[0], home[2]) > 3500.0f) continue;
+            auto dit = defs.find(d.def);
+            if (dit != defs.end())
+                homeStaticDefenseValue += std::min(300.0f, std::max(0.0f, dit->second.costMetal));
+        }
+        bool staticCoversRaid = enemyGroundNearPower > 0.0f &&
+            homeStaticDefenseValue >= std::max(300.0f, enemyGroundNearPower * 2.5f);
+        bool basePushThreat = enemyGroundNearPower >= 200.0f && !staticCoversRaid;
         // Cap standing army metal value. Without this, many T1 factories
         // continuously spam cheap T1 units (huge unit counts, CPU lag) and
         // consume metal that should fund T2 labs/constructors/economy.
@@ -7378,7 +7499,7 @@ public:
         float armyValueTarget = (std::max(1200.0f, mIncome * 42.0f) +
                                  std::min(10000.0f, enemyCombatValue * 0.85f)) *
                                 spendProfile.armyNeed;
-        if (enemyNearBase) {
+        if (basePushThreat) {
             armyValueTarget *= 1.45f;
             // Extra home-defence allowance when a remote field army makes the
             // global cap look satisfied while the base itself has no cover.
@@ -7407,7 +7528,7 @@ public:
         // while still letting the first raider and constructor alternate.
         int garrisonFloor = std::max(1, landLabs);
         if (enemyCombatValue > 0.0f) garrisonFloor += 1;
-        if (enemyNearBase) garrisonFloor += 8;
+        if (basePushThreat) garrisonFloor += 8;
 
         // Constructor swarm scaling, modelled on the observed opponent
         // economy: continuous cheap builder production from every factory is
@@ -7557,10 +7678,7 @@ public:
                 }
             }
             int combatInField = liveCombat + queuedCombatCount;
-            float localNeed = std::max(600.0f, enemyCombatNearValue * 1.5f + 300.0f);
-            bool localDefenseUrgent = enemyNearBase &&
-                (homeCombatValue < localNeed * 1.15f ||
-                 combatInField < garrisonFloor + 2);
+            bool localDefenseUrgent = enemyGroundNearPower > 0.0f && !staticCoversRaid;
             bool landLab = (u.def == factoryDef || u.def == advFactoryDef);
             bool headCtor = (firstFactoryCmd < 0 &&
                              isRealConstructorDef(-firstFactoryCmd));
@@ -7584,7 +7702,7 @@ public:
             // Queue depth shrinks under base pressure so stale orders do not
             // bury the next defenders behind a long production queue.
             int maxQueue = (u.def == airFactoryDef) ? 6 : 4;
-            if (enemyNearBase && landLab) maxQueue = std::min(maxQueue, 2);
+            if (basePushThreat && landLab) maxQueue = std::min(maxQueue, 2);
             if (localDefenseUrgent && landLab) maxQueue = std::min(maxQueue, 1);
             if (u.commands >= maxQueue) continue;
 
@@ -7850,11 +7968,9 @@ public:
                             score *= std::clamp(220.0f / std::max(50.0f, cd.costMetal),
                                                 0.55f, 1.45f);
                             if (cd.role == UnitRole::Raider || cd.role == UnitRole::Riot)
-                                score *= 1.25f;
-                            else if (cd.role == UnitRole::Heavy ||
-                                     cd.role == UnitRole::Artillery ||
-                                     cd.role == UnitRole::Skirmish)
-                                score *= 0.70f;
+                                score *= 1.60f;
+                            else
+                                score *= 0.42f;
                         }
                         if (score > bestScore || (std::fabs(score - bestScore) < 1e-5f &&
                                                   cd.costMetal < defs[bestId].costMetal)) {

@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.39/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.40/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3363,7 +3363,7 @@ int main() {
     pevent(56, EVENT_RELEASE, &rel);
     prelease(56);
     const int expectedBuild56[] = {
-        3, 2, 4, 2, 4, 2, 4, 7, 31, 7, 7, 4, 7, 4, 23
+        3, 2, 4, 2, 4, 2, 4, 7, 31, 4, 16, 4, 12, 16, 23
     };
     const int expectedFactory56[] = {
         6, 5, 6, 5, 5, 6, 5, 6, 5, 18
@@ -3481,12 +3481,10 @@ int main() {
         float dx = kv.second.x - 1900.0f, dz = kv.second.z - 1040.0f;
         if (std::sqrt(dx * dx + dz * dz) <= 520.0f) refill58++;
     }
-    bool ok58 = g.badCommands == 0 && refill58 >= 1 &&
-                g.logText.find("recentLoss=1") != std::string::npos;
-    std::printf("lost-structure-refill scenario: outerTowers=%d recentLoss=%d bad=%d\n",
-                refill58,
-                int(g.logText.find("recentLoss=1") != std::string::npos),
-                g.badCommands);
+    bool lostLog58 = g.logText.find("structure lost:") != std::string::npos;
+    bool ok58 = g.badCommands == 0 && refill58 >= 1 && lostLog58;
+    std::printf("lost-structure-refill scenario: outerTowers=%d lostLog=%d bad=%d\n",
+                refill58, int(lostLog58), g.badCommands);
     ok = ok && ok58;
 
     // Scenario 59: enemy composition memory. Enemy role weight survives after
@@ -3792,6 +3790,8 @@ int main() {
         for (int i = 0; i < 12; ++i) seed66(16, 1000.0f + i * 55.0f, 2000.0f);
         for (int i = 0; i < 10; ++i) seed66(7, 1000.0f + i * 55.0f, 2400.0f);
         seed66(12, 1000.0f, 2800.0f);
+        seed66(19, 500.0f, 500.0f);
+        seed66(19, 600.0f, 500.0f);
         for (int i = 0; i < 2; ++i) seed66(30, 1000.0f + i * 90.0f, 3200.0f);
         for (int i = 0; i < 4; ++i) seed66(2, 1800.0f + i * 100.0f, 3600.0f);
         for (int i = 0; i < 8; ++i) seed66(39, 3800.0f + i * 35.0f, 3250.0f + (i % 2) * 35.0f);
@@ -5086,6 +5086,8 @@ int main() {
         for (int i = 0; i < 9; ++i)
             seed95(7, 750.0f + (i % 3) * 75.0f, 1050.0f + (i / 3) * 75.0f);
         seed95(12, 550.0f, 500.0f);
+        seed95(19, 550.0f, 600.0f);
+        seed95(19, 630.0f, 600.0f);
         seed95(30, 900.0f, 1300.0f);
         for (int i = 0; i < 4; ++i)
             seed95(39, 300.0f + i * 75.0f, 850.0f);
@@ -5877,6 +5879,117 @@ int main() {
     std::printf("outer-tower-saturated-base scenario: outer=%d totalDef=%d logged=%d bad=%d\n",
                 outerTowers111, totalDef111, int(outerLog111), g.badCommands);
     ok = ok && ok111;
+
+    // Scenario 112: big-map economy-first opening. On a large map with many
+    // metal spots, extractors and a second production line come online early
+    // while the static tower count stays compact instead of building a wall
+    // farm. The front-loaded opening should claim a large share of nearby
+    // extractors in the first four minutes.
+    g = World{};
+    setupDefs();
+    g.mapW = 14000.0f; g.mapH = 10000.0f;
+    g.metalIncome = 40.0f; g.energyIncome = 600.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots.clear();
+    for (int r = 0; r < 5; ++r)
+        for (int c = 0; c < 8; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 900.0f, 50.0f,
+                                           500.0f + r * 850.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(112, &cb) != 0) { std::printf("init112 failed\n"); return 1; }
+    SInitEvent initEvent112{112, &cb, false};
+    pevent(112, EVENT_INIT, &initEvent112);
+    runFrames(112, 7200);
+    pevent(112, EVENT_RELEASE, &rel);
+    prelease(112);
+    int nMex112 = 0, nFac112 = 0, nDef112 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        if (d == 2 || d == 29) nMex112++;
+        if (d == 3) nFac112++;
+        if (d == 7 || d == 19 || d == 59 || d == 62 || d == 71 || d == 72)
+            nDef112++;
+    }
+    bool ok112 = g.badCommands == 0 && nMex112 >= 12 && nFac112 >= 2 &&
+                 nDef112 >= 3 && nDef112 <= 8;
+    std::printf("big-map-opening scenario: mex=%d factories=%d def=%d bad=%d\n",
+                nMex112, nFac112, nDef112, g.badCommands);
+    ok = ok && ok112;
+
+    // Scenario 113: the first air plant is built after T2 even when no four
+    // nanos are clustered around the T2 lab. Previously nanoSupportReady
+    // blocked the air plant forever, leaving no fighters against bombers.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed113 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed113(11300, 3, 420.0f, 320.0f);
+        seed113(11301, 13, 600.0f, 340.0f);
+        seed113(11302, 39, 300.0f, 500.0f);
+        seed113(11303, 39, 340.0f, 500.0f);
+        // Nanos far from the T2 lab (>390 elmos) so nanoSupportReady is false.
+        for (int i = 0; i < 5; ++i)
+            seed113(11310 + i, 16, 1800.0f + i * 60.0f, 1500.0f);
+        for (int i = 0; i < 4; ++i)
+            seed113(11320 + i, 2, g.spots[i * 3], g.spots[i * 3 + 2]);
+    }
+    if (pinit(113, &cb) != 0) { std::printf("init113 failed\n"); return 1; }
+    SInitEvent initEvent113{113, &cb, false};
+    pevent(113, EVENT_INIT, &initEvent113);
+    runFrames(113, 600);
+    pevent(113, EVENT_RELEASE, &rel);
+    prelease(113);
+    int airPlants113 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 24) airPlants113++;
+    bool ok113 = g.badCommands == 0 && airPlants113 >= 1 &&
+                 g.buildOrdersByDef[24] >= 1;
+    std::printf("air-plant-no-nano-cluster scenario: airPlants=%d orders=%d bad=%d\n",
+                airPlants113, g.buildOrdersByDef[24], g.badCommands);
+    ok = ok && ok113;
+
+    // Scenario 114: a T2 constructor upgrades a standing T1 extractor before
+    // being consumed by routine opening construction; the upgrade is logged.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots = {300.0f, 50.0f, 300.0f, 520.0f, 50.0f, 420.0f,
+               740.0f, 50.0f, 540.0f, 1450.0f, 50.0f, 1000.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed114 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed114(11400, 3, 420.0f, 320.0f);
+        seed114(11401, 13, 620.0f, 340.0f);
+        seed114(11402, 2, 300.0f, 300.0f);
+        seed114(11403, 39, 360.0f, 410.0f);
+    }
+    if (pinit(114, &cb) != 0) { std::printf("init114 failed\n"); return 1; }
+    SInitEvent initEvent114{114, &cb, false};
+    pevent(114, EVENT_INIT, &initEvent114);
+    runFrames(114, 420);
+    pevent(114, EVENT_RELEASE, &rel);
+    prelease(114);
+    int moho114 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 29) moho114++;
+    bool upgradeLog114 = g.logText.find("mex upgrade:") != std::string::npos;
+    bool ok114 = g.badCommands == 0 && g.buildOrdersByDef[29] >= 1 &&
+                 moho114 >= 1 && upgradeLog114;
+    std::printf("mex-upgrade-priority scenario: orders=%d moho=%d logged=%d bad=%d\n",
+                g.buildOrdersByDef[29], moho114, int(upgradeLog114), g.badCommands);
+    ok = ok && ok114;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

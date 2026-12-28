@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.39
+Version: 0.6.40
 Project: `korgai/`
-Package: `dist/korgai-v0.6.39.zip`
+Package: `dist/korgai-v0.6.40.zip`
 
 ## Current build (already in the zip)
 
@@ -89,6 +89,7 @@ Package: `dist/korgai-v0.6.39.zip`
 - [x] v0.6.37: defer obsolete T1 building reclaim until five fusion reactors exist
 - [x] v0.6.38: fix T2 constructor recognition, early T2 extractor upgrades, and builder retreat task cleanup
 - [x] v0.6.39: full base defence selects all combat units in clustered fighting groups; outer-extractor towers
+- [x] v0.6.40: economy-first big-map expansion, compact defense, air plant fix, production continuity, Moho priority
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -174,7 +175,7 @@ Package: `dist/korgai-v0.6.39.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.39.zip
+   dist/korgai-v0.6.40.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -536,4 +537,13 @@ Package: `dist/korgai-v0.6.39.zip`
   extractors get a dedicated cheap tower even after the base tower target is met; 109th
   base-full-defence, 110th attack-fighting-groups and 111th outer-tower-saturated-base scenarios
   (111 total).
+- v0.6.40: real-log economy/expansion/air/anti-tower-spam pass: economy-first opening with
+  front-loaded mex targets (up to 27), compact early wall (4 ground + 2 AA) and lower pre-T2
+  defense caps; early big-map second factory, post-T2 third line and air plant no longer blocked on
+  a T2-lab nano cluster; capped outer-extractor towers (1-6) and far-extractor coverage anchors;
+  ground-only production stress with standing-tower raid coverage so lone raiders do not clear
+  factory queues or stall constructor output; T2 constructor Moho upgrades prioritized before
+  routine opening work with redundant terrain check removed and `mex upgrade` log/analyzer; stronger
+  T1 fodder bias; 112th big-map-opening, 113th air-plant-no-nano-cluster and 114th
+  mex-upgrade-priority scenarios (114 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.
