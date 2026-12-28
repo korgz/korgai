@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.13";
+static constexpr const char* KORGAI_VERSION = "0.6.14";
 
 class KorgAI {
 public:
@@ -7530,7 +7530,13 @@ public:
                 if (o.isAntiNuke && dist2D(e.x, e.z, o.x, o.z) < 950.0f)
                     antiCover++;
             }
-            float score = cluster / (1.0f + 4.0f * float(antiCover));
+            // With enough ready missiles to saturate the covering anti-nuke
+            // systems, the guarded cluster is worthwhile again; otherwise
+            // discount it to spend the volley on an unguarded target.
+            bool saturate = int(readyNukes.size()) >= antiCover + 1;
+            float score = saturate
+                              ? cluster * (antiCover > 0 ? 1.05f : 1.0f)
+                              : cluster / (1.0f + 4.0f * float(antiCover));
             if (e.isAntiNuke) score *= 1.2f;
             if (score > bestScore) {
                 bestScore = score;

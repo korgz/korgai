@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.13/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.14/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4506,6 +4506,58 @@ int main() {
     std::printf("antinuke-coverage scenario: systems=%d logged=%d bad=%d\n",
                 anti82, int(antiLog82), g.badCommands);
     ok = ok && ok82;
+
+    // Scenario 83: nuke saturation. With two ready silos against one enemy
+    // anti-nuke, the larger covered cluster is worth saturating instead of
+    // avoiding it for the smaller unguarded cluster.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seedSil = [&](int id, float x, float z) {
+            Unit silo;
+            silo.id = id; silo.def = 37; silo.x = x; silo.y = 50.0f; silo.z = z;
+            silo.maxHealth = g.defs[37].health; silo.health = silo.maxHealth;
+            silo.team = 1; silo.stockpile = 1;
+            g.units[silo.id] = silo;
+        };
+        seedSil(8300, 500.0f, 300.0f);
+        seedSil(8301, 560.0f, 300.0f);
+        auto seed83 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed83(8340 + i, 18, 4000.0f + (i % 2) * 40.0f,
+                   3000.0f + (i / 2) * 40.0f, 2);
+        seed83(8390, 36, 4020.0f, 3000.0f, 2);
+        for (int i = 0; i < 5; ++i)
+            seed83(8350 + i, 18, 3000.0f + (i % 3) * 40.0f,
+                   1800.0f + (i / 3) * 40.0f, 2);
+    }
+    if (pinit(83, &cb) != 0) { std::printf("init83 failed\n"); return 1; }
+    SInitEvent initEvent83{83, &cb, false};
+    pevent(83, EVENT_INIT, &initEvent83);
+    runFrames(83, 180);
+    pevent(83, EVENT_RELEASE, &rel);
+    prelease(83);
+    int atA83 = 0;
+    for (int sid : {8300, 8301}) {
+        auto at = g.attackAreaTargets.find(sid);
+        if (at == g.attackAreaTargets.end()) continue;
+        float dA = std::sqrt((at->second.first - 4000.0f) * (at->second.first - 4000.0f) +
+                             (at->second.second - 3000.0f) * (at->second.second - 3000.0f));
+        if (dA < 350.0f) atA83++;
+    }
+    bool ok83 = g.badCommands == 0 && g.launchOrders >= 2 && atA83 == 2 &&
+                g.logText.find("strategic target: nuke") != std::string::npos;
+    std::printf("nuke-saturation scenario: launches=%d atA=%d bad=%d\n",
+                g.launchOrders, atA83, g.badCommands);
+    ok = ok && ok83;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
