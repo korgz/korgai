@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.2
+Version: 0.6.3
 Project: `korgai/`
-Package: `dist/korgai-v0.6.2.zip`
+Package: `dist/korgai-v0.6.3.zip`
 
 ## Current build (already in the zip)
 
@@ -44,6 +44,8 @@ Package: `dist/korgai-v0.6.2.zip`
       constructor-only retreat; factory constructor-head stop and queue depth under base attack
 - [x] v0.6.2: LOS/radar contact classification; remembered enemy structure list; attack-origin
       memory; analyzer parsing for v0.6.x events; radar-contact and contact-memory scenarios
+- [x] v0.6.3: payback/ETA builder scoring from discovered stats + actual spot travel; cost/build
+      time crew caps with join-when-worth-it; far-builder escorts with AA/raider selection
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -129,7 +131,7 @@ Package: `dist/korgai-v0.6.2.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.2.zip
+   dist/korgai-v0.6.3.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -382,4 +384,9 @@ Package: `dist/korgai-v0.6.2.zip`
   scouting/raid fallback; attack-origin memory from sightings/losses boosting defence anchors;
   analyze_log.py parses decision markers/order prefixes/T2 timings; 64th radar-contact and 65th
   contact-memory scenarios (65 total).
+- v0.6.3: builder economy/crew/escort pass: ETA priority from def energy/extractor/converter/fusion
+  gains, metal+energy cost, build and nearest-spot travel time; crew cap 1-4 by cost/build time
+  with travel-vs-remaining-work check; one uncommitted escort for far builders near visible
+  threats with AA/raider selection and release logic; analyzer marks crew/escort; 66th crew-join
+  and 67th builder-escort scenarios (67 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

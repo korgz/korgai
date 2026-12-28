@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.2";
+static constexpr const char* KORGAI_VERSION = "0.6.3";
 
 class KorgAI {
 public:
@@ -209,6 +209,9 @@ public:
     std::vector<AttackOrigin> attackOrigins;
     int lastScoutMemoryLogFrame = -100000;
     int lastRaidMemoryLogFrame = -100000;
+    int crewJoinLogCount = 0;
+    int lastEscortLogFrame = -100000;
+    std::unordered_map<int, int> builderEscorts;
     int taskRotation = 0;
     int supportRotation = 0;
     enum class WorkerRole { Support, Extractor, Power, Converter };
@@ -5437,17 +5440,17 @@ public:
         auto tryHelpUnfinished = [&](const UnitInfo& builder) -> bool {
             for (const ActiveBuildingSite& site : activeBuildSites) {
                 auto dit = defs.find(site.defId);
-                if (dit == defs.end() || dit->second.costMetal < 400.0f) continue;
+                if (dit == defs.end() || dit->second.costMetal < 80.0f) continue;
                 if (!canBuilderBuild(builder.def, site.defId)) continue;
-                bool unfinished = false;
+                int unfinishedId = -1;
                 float r = structureMatchRadius(site.defId) * 2.0f;
                 for (const UnitInfo& u : ownUnits) {
                     if (u.beingBuilt && u.def == site.defId &&
                         dist2D(u.x, u.z, site.x, site.z) <= r) {
-                        unfinished = true; break;
+                        unfinishedId = u.id; break;
                     }
                 }
-                if (!unfinished) continue;
+                if (unfinishedId < 0) continue;
                 int workers = 0;
                 for (const Pending& p : pending) {
                     if (p.defId == site.defId &&
@@ -5466,14 +5469,37 @@ public:
                             workers++;
                     }
                 }
-                int maxWorkers = dit->second.costMetal >= 3000.0f ? 3
-                               : (dit->second.costMetal >= 1000.0f ? 2 : 1);
+                const DefInfo& sd = dit->second;
+                float buildSec = (sd.buildTime > 1.0f && sd.buildSpeed > 0.5f)
+                                     ? sd.buildTime / sd.buildSpeed : 20.0f;
+                int maxWorkers = std::clamp(
+                    1 + int(sd.costMetal / 900.0f) + int(buildSec / 45.0f),
+                    1, 4);
                 if (workers >= maxWorkers) continue;
                 float helperDist = dist2D(builder.x, builder.z, site.x, site.z);
-                if (helperDist > (dit->second.costMetal >= 2500.0f ? 3200.0f : 1700.0f))
-                    continue;
+                float builderSpeed = defs.find(builder.def) != defs.end()
+                                         ? defs[builder.def].speed : 10.0f;
+                float travelSec = helperDist / std::max(1.0f, builderSpeed);
+                float progress = 0.0f;
+                if (cb->Unit_getBuildProgress && unfinishedId >= 0)
+                    progress = std::clamp(
+                        cb->Unit_getBuildProgress(aiId, unfinishedId), 0.0f, 1.0f);
+                float remainingSec = std::max(2.0f, buildSec * (1.0f - progress));
+                // A helper is only worth the trip when it arrives while a
+                // meaningful amount of work remains.
+                if (travelSec > remainingSec * 0.8f + 4.0f) continue;
                 if (!issueBuild(builder.id, site.defId, site.x, site.z, false, true)) continue;
                 pending.push_back({site.defId, site.x, site.z, frame, -1, 30, builder.id});
+                if (crewJoinLogCount < 48) {
+                    crewJoinLogCount++;
+                    char cbuf[190];
+                    std::snprintf(cbuf, sizeof(cbuf),
+                                  "crew join: %s -> %s at (%.0f,%.0f) workers=%d/%d",
+                                  defName(builder.def).c_str(),
+                                  defName(site.defId).c_str(),
+                                  site.x, site.z, workers + 1, maxWorkers);
+                    log(cbuf);
+                }
                 return true;
             }
             return false;
@@ -5750,15 +5776,27 @@ public:
                     float bt = dit->second.buildTime;
                     return bt > 1.0f ? std::min(180.0f, std::max(1.5f, bt / bp)) : fallback;
                 };
-                auto etaFactor = [&](float gainM, int defId, float fallbackBuild,
-                                     float walkSec) -> float {
+                auto energyGainOf = [&](int defId) -> float {
+                    auto dit = defs.find(defId);
+                    if (dit == defs.end()) return 0.05f;
+                    float em = dit->second.energyMake;
+                    if (em <= 0.01f) em = std::max(0.0f, -dit->second.energyUpkeep);
+                    if (em <= 0.01f && dit->second.windGen > 0.01f)
+                        em = dit->second.windGen * avgWind;
+                    return std::max(0.03f, em * energyToMetal);
+                };
+                auto etaPriority = [&](int defId, float gainM, float walkSec) -> float {
+                    if (defId < 0 || gainM <= 0.0f) return 1.0f;
                     auto dit = defs.find(defId);
                     if (dit == defs.end()) return 1.0f;
-                    float val = etaValue(gainM, dit->second.costMetal,
-                                         dit->second.costEnergy, energyToMetal,
-                                         defBuildSec(defId, fallbackBuild), walkSec,
-                                         mIncome);
-                    return std::clamp(val * 700.0f, 0.80f, 1.20f);
+                    const DefInfo& d = dit->second;
+                    float cost = std::max(1.0f, d.costMetal +
+                        std::max(0.0f, d.costEnergy) * energyToMetal);
+                    float buildSec = defBuildSec(defId, 20.0f);
+                    float timeCost = (std::max(0.0f, walkSec) * 0.12f +
+                                      buildSec * 0.04f) * std::max(0.0f, mIncome);
+                    float payback = (cost + timeCost) / gainM;
+                    return std::clamp(70.0f / (payback + 25.0f), 0.72f, 1.35f);
                 };
                 auto walkPenalty = [&](float tx, float tz) -> float {
                     return dist2D(b.x, b.z, tx, tz) * 0.025f;
@@ -5828,20 +5866,10 @@ public:
                               (energyLow ? 180.0f : 0.0f) + energyGap * 22.0f +
                               (nEnergy + pendEnergy < 4 ? 120.0f : 0.0f);
                     int edef = solarDef >= 0 ? solarDef : energyDef;
-                    float gainM = 0.20f;
-                    if (edef >= 0) {
-                        auto edit = defs.find(edef);
-                        if (edit != defs.end()) {
-                            float em = edit->second.energyMake;
-                            if (em <= 0.01f) em = std::max(0.0f, -edit->second.energyUpkeep);
-                            if (em <= 0.01f && edit->second.windGen > 0.01f)
-                                em = edit->second.windGen * avgWind;
-                            gainM = std::max(0.05f, em * energyToMetal);
-                        }
-                    }
+                    float gainM = energyGainOf(edef);
                     float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
                                  std::max(1.0f, defs[b.def].speed);
-                    float ef = etaFactor(gainM, edef, 14.0f, walk);
+                    float ef = etaPriority(edef, gainM, walk);
                     addJob(0, mkScore(s * ef * spendProfile.economy, ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (wantConverter) {
@@ -5856,7 +5884,7 @@ public:
                     }
                     float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
                                  std::max(1.0f, defs[b.def].speed);
-                    float ef = etaFactor(std::max(0.05f, capGain), converterDef, 18.0f, walk);
+                    float ef = etaPriority(converterDef, std::max(0.05f, capGain), walk);
                     addJob(1, mkScore(s * ef * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Converter));
                 }
@@ -5890,19 +5918,29 @@ public:
                 if (advPowGap > 0) {
                     float s = 40.0f + float(advPowGap) * 24.0f +
                               ((energyLow || powerDeficit) ? 300.0f : 0.0f);
-                    addJob(7, mkScore(s * spendProfile.economy,
+                    float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
+                                 std::max(1.0f, defs[b.def].speed);
+                    float ef = etaPriority(advEnergyDef, energyGainOf(advEnergyDef), walk);
+                    addJob(7, mkScore(s * ef * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (fusionGap > 0 && (nAdvEnergy + pendAdvEnergy) >= 1) {
                     float s = 55.0f + float(fusionGap) * 34.0f +
                               ((energyLow || powerDeficit) ? 300.0f : 0.0f);
-                    addJob(8, mkScore(s * spendProfile.economy,
+                    float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
+                                 std::max(1.0f, defs[b.def].speed);
+                    float ef = etaPriority(fusionDef, energyGainOf(fusionDef), walk);
+                    addJob(8, mkScore(s * ef * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (advFusionGap > 0) {
                     float s = 75.0f + float(advFusionGap) * 45.0f +
                               ((energyLow || powerDeficit) ? 320.0f : 0.0f);
-                    addJob(16, mkScore(s * spendProfile.economy,
+                    float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
+                                 std::max(1.0f, defs[b.def].speed);
+                    float ef = etaPriority(advancedFusionDef,
+                                           energyGainOf(advancedFusionDef), walk);
+                    addJob(16, mkScore(s * ef * spendProfile.economy,
                                        ecoX, ecoZ, WorkerRole::Power));
                 }
                 if (antiGap > 0) {
@@ -5936,9 +5974,14 @@ public:
                               (totalSpots - nMex > 0 ? 25.0f : 0.0f);
                     float mfr = 0.6f;
                     if (mexDef >= 0) mfr = std::max(0.15f, defs[mexDef].extractsMetal * 3.0f);
-                    float walk = dist2D(b.x, b.z, home[0], home[2]) /
-                                 std::max(1.0f, defs[b.def].speed);
-                    float ef = etaFactor(mfr, mexDef, 12.0f, walk);
+                    float mexWalk = dist2D(b.x, b.z, home[0], home[2]);
+                    for (int idx : metalSpotsByHome) {
+                        if (isSpotClaimed(idx, ownUnits)) continue;
+                        float d = dist2D(b.x, b.z, spotX(idx), spotZ(idx));
+                        if (d < mexWalk) mexWalk = d;
+                    }
+                    float walk = mexWalk / std::max(1.0f, defs[b.def].speed);
+                    float ef = etaPriority(mexDef, mfr, walk);
                     addJob(13, mkScore(s * ef * spendProfile.economy,
                                        home[0], home[2], WorkerRole::Extractor));
                 }
@@ -7168,6 +7211,94 @@ public:
         if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) { x = px; z = pz; }
     }
 
+    // Lightweight constructor escort: while a builder is far out and an enemy
+    // is visible nearby, keep one nearby uncommitted combat unit guarding it.
+    // Releases when the builder returns near home or the local threat clears.
+    void runBuilderEscorts() {
+        if (ownUnits.empty()) return;
+        for (auto it = builderEscorts.begin(); it != builderEscorts.end();) {
+            int escortId = it->first;
+            int builderId = it->second;
+            const UnitInfo* escort = nullptr;
+            const UnitInfo* builder = nullptr;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.id == escortId) escort = &u;
+                if (u.id == builderId) builder = &u;
+            }
+            if (!escort || !escort->isCombat || escort->beingBuilt ||
+                !builder || !isConstructionUnit(*builder)) {
+                if (escort) issueStop(escortId);
+                it = builderEscorts.erase(it);
+                continue;
+            }
+            bool threatNear = false;
+            float bestD = 1700.0f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.isEconomy || e.isConstructor || e.isExtractor) continue;
+                float d = dist2D(e.x, e.z, builder->x, builder->z);
+                if (d < bestD) { bestD = d; threatNear = true; }
+            }
+            bool nearHome = dist2D(builder->x, builder->z, home[0], home[2]) < 900.0f;
+            if (nearHome || !threatNear) {
+                issueStop(escortId);
+                it = builderEscorts.erase(it);
+                continue;
+            }
+            if (escort->commands == 0 && currentGuardTarget(escortId) != builderId)
+                issueGuard(escortId, builderId);
+            ++it;
+        }
+        for (const UnitInfo& b : ownUnits) {
+            if (!isConstructionUnit(b) || b.stunned) continue;
+            bool already = false;
+            for (const auto& kv : builderEscorts)
+                if (kv.second == b.id) { already = true; break; }
+            if (already) continue;
+            if (dist2D(b.x, b.z, home[0], home[2]) < 1200.0f) continue;
+            const EnemyInfo* close = nullptr;
+            float bestEnemy = 1800.0f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.isEconomy || e.isConstructor || e.isExtractor) continue;
+                float d = dist2D(e.x, e.z, b.x, b.z);
+                if (d < bestEnemy) { bestEnemy = d; close = &e; }
+            }
+            if (!close) continue;
+            const UnitInfo* bestEscort = nullptr;
+            float bestScore = 1e30f;
+            for (const UnitInfo& u : ownUnits) {
+                if (!u.isCombat || u.beingBuilt || u.stunned) continue;
+                if (builderEscorts.count(u.id) || waveCommitted.count(u.id) ||
+                    homeGuardIds.count(u.id))
+                    continue;
+                auto dit = defs.find(u.def);
+                if (dit == defs.end()) continue;
+                const DefInfo& d = dit->second;
+                bool canHitAir = (d.role == UnitRole::AntiAir || d.aaDps > 0.01f);
+                if (close->isAir && !canHitAir) continue;
+                float dist = dist2D(u.x, u.z, b.x, b.z);
+                if (dist > 2200.0f) continue;
+                float score = dist + d.costMetal * 0.4f;
+                if (!close->isAir && (d.role == UnitRole::Raider ||
+                                      d.role == UnitRole::Assault))
+                    score -= 180.0f;
+                if (close->isAir && canHitAir) score -= 220.0f;
+                if (score < bestScore) { bestScore = score; bestEscort = &u; }
+            }
+            if (!bestEscort) continue;
+            if (!issueGuard(bestEscort->id, b.id)) continue;
+            builderEscorts[bestEscort->id] = b.id;
+            if (frame - lastEscortLogFrame >= 300) {
+                lastEscortLogFrame = frame;
+                char ebuf[190];
+                std::snprintf(ebuf, sizeof(ebuf),
+                              "escort assigned: %s#%d guards %s#%d at (%.0f,%.0f)",
+                              defName(bestEscort->def).c_str(), bestEscort->id,
+                              defName(b.def).c_str(), b.id, b.x, b.z);
+                log(ebuf);
+            }
+        }
+    }
+
     void runArmy(int nMex, int nFactory, int nCombat) {
         if (nCombat <= 0) {
             attacking = false;
@@ -7403,7 +7534,7 @@ public:
                     std::vector<const UnitInfo*> cands;
                     for (const UnitInfo& u : ownUnits) {
                         if (!u.isCombat || u.beingBuilt) continue;
-                        if (homeGuardIds.count(u.id)) continue;
+                        if (homeGuardIds.count(u.id) || builderEscorts.count(u.id)) continue;
                         cands.push_back(&u);
                     }
                     std::sort(cands.begin(), cands.end(),
@@ -7463,7 +7594,7 @@ public:
                 std::vector<const UnitInfo*> cands;
                 for (const UnitInfo& u : ownUnits) {
                     if (!u.isCombat || u.beingBuilt) continue;
-                    if (localDefIds.count(u.id)) continue;
+                    if (localDefIds.count(u.id) || builderEscorts.count(u.id)) continue;
                     if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.25f) continue;
                     cands.push_back(&u);
                 }
@@ -7494,7 +7625,9 @@ public:
         int armyCount = 0;
         for (const UnitInfo& u : ownUnits) {
             if (u.isCombat && !u.beingBuilt) {
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    builderEscorts.count(u.id))
+                    continue;
                 ax += u.x; az += u.z; armyCount++;
             }
         }
@@ -7529,7 +7662,9 @@ public:
             }
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
-                if (homeGuardIds.count(u.id) || localDefIds.count(u.id)) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    builderEscorts.count(u.id))
+                    continue;
                 if (dist2D(u.x, u.z, ax, az) >= 2200.0f) continue;
                 float hpFrac = (u.maxHealth > 0.0f)
                                    ? std::clamp(u.health / u.maxHealth, 0.25f, 1.0f)
@@ -7904,6 +8039,7 @@ public:
                     issueMove(u.id, home[0], home[1], home[2]);
                 continue;
             }
+            if (builderEscorts.count(u.id)) continue;
             if (localDefend && threat && localDefIds.count(u.id)) {
                 float lx = threat->x, ly = threat->y, lz = threat->z;
                 int curGuard = currentGuardTarget(u.id);
@@ -8167,6 +8303,7 @@ public:
         }
         runNanoAssist();
         runStrategic();
+        runBuilderEscorts();
         runResourceShare();
         {
             auto t1 = std::chrono::steady_clock::now();

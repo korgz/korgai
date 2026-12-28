@@ -1161,7 +1161,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.2/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.3/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3670,6 +3670,87 @@ int main() {
     std::printf("contact-memory scenario: scoutRemembered=%d bad=%d\n",
                 int(scoutMem65), g.badCommands);
     ok = ok && ok65;
+
+    // Scenario 66: crew joining. With the opening already complete and a
+    // long gantry under construction, idle builders join the same site up to
+    // its cost/build-time crew cap instead of starting unrelated work.
+    g = World{};
+    setupDefs();
+    g.mapW = 8000.0f; g.mapH = 6000.0f;
+    g.metalIncome = 140.0f; g.energyIncome = 1000.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spawnOwnFrames = true;
+    g.buildFramesByDef[21] = 3000;
+    g.units[10] = {10, 1, 4000.0f, 50.0f, 3000.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid66 = 6600;
+        auto seed66 = [&](int def, float x, float z) {
+            Unit u; u.id = nid66++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed66(3, 4200.0f, 3050.0f);
+        seed66(13, 4350.0f, 3080.0f);
+        for (int i = 0; i < 12; ++i) seed66(4, 1000.0f + i * 55.0f, 800.0f);
+        for (int i = 0; i < 12; ++i) seed66(23, 1000.0f + i * 55.0f, 1200.0f);
+        for (int i = 0; i < 10; ++i) seed66(31, 1000.0f + i * 55.0f, 1600.0f);
+        for (int i = 0; i < 12; ++i) seed66(16, 1000.0f + i * 55.0f, 2000.0f);
+        for (int i = 0; i < 10; ++i) seed66(7, 1000.0f + i * 55.0f, 2400.0f);
+        seed66(12, 1000.0f, 2800.0f);
+        for (int i = 0; i < 2; ++i) seed66(30, 1000.0f + i * 90.0f, 3200.0f);
+        for (int i = 0; i < 4; ++i) seed66(2, 1800.0f + i * 100.0f, 3600.0f);
+        for (int i = 0; i < 8; ++i) seed66(39, 3800.0f + i * 35.0f, 3250.0f + (i % 2) * 35.0f);
+    }
+    if (pinit(66, &cb) != 0) { std::printf("init66 failed\n"); return 1; }
+    SInitEvent initEvent66{66, &cb, false};
+    pevent(66, EVENT_INIT, &initEvent66);
+    runFrames(66, 120);
+    pevent(66, EVENT_RELEASE, &rel);
+    prelease(66);
+    bool crew66 = g.logText.find("crew join:") != std::string::npos;
+    bool ok66 = g.badCommands == 0 && crew66;
+    std::printf("crew-join scenario: joined=%d bad=%d\n",
+                int(crew66), g.badCommands);
+    ok = ok && ok66;
+
+    // Scenario 67: constructor escort. A far builder with a nearby visible
+    // enemy gets a nearby raider guarding it; when the threat leaves, the
+    // escort is released.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed67 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed67(6700, 3, 450.0f, 320.0f, 1);
+        seed67(6710, 5, 2800.0f, 2200.0f, 1);
+        seed67(6711, 6, 2700.0f, 2100.0f, 1);
+        seed67(6790, 18, 3900.0f, 2900.0f, 2);
+    }
+    if (pinit(67, &cb) != 0) { std::printf("init67 failed\n"); return 1; }
+    SInitEvent initEvent67{67, &cb, false};
+    pevent(67, EVENT_INIT, &initEvent67);
+    for (int f67 = 0; f67 <= 360; ++f67) {
+        g.frame = f67;
+        advanceWorld();
+        if (f67 == 180) g.enemyUnits.clear();
+        SUpdateEvent ev{f67};
+        pevent(67, EVENT_UPDATE, &ev);
+    }
+    pevent(67, EVENT_RELEASE, &rel);
+    prelease(67);
+    bool escortAssigned67 = g.logText.find("escort assigned") != std::string::npos;
+    bool ok67 = g.badCommands == 0 && escortAssigned67 &&
+                g.guardOrders >= 1 && g.stopOrders >= 1;
+    std::printf("builder-escort scenario: assigned=%d guards=%d stops=%d bad=%d\n",
+                int(escortAssigned67), g.guardOrders, g.stopOrders, g.badCommands);
+    ok = ok && ok67;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
