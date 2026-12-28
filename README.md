@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.5.0**
+Version: **0.6.0**
 
 Short name: **KorgAI**
 
@@ -25,6 +25,9 @@ Short name: **KorgAI**
     solar, advanced solar, radar, and a steady interleave of extra towers (9 total before T2),
     extractors (20), converters, advanced solars and nano towers (12) up to the T2 transition.
     The sequence is logged as `build order #...` and `opening build sequence complete`.
+    Enemy pressure near the base, visible aircraft, or a recently destroyed building preempts
+    nonessential steps for repair/AA/tower cover (`opening preempted: ...`) and resumes the plan;
+    a temporary defence pause is not mistaken for an unreachable step.
   - metal extractors expand from map metal spots nearest the base; the opening reaches 20 and the
     post-opening target scales with income, builders and elapsed time
   - energy target scales with metal income, factory count and current danger
@@ -86,9 +89,20 @@ Short name: **KorgAI**
     True power deficits still jump the queue with cheap generators; the minesweeper pseudo-builder
     (`armmlv`/`cormlv`) never inflates constructor counts.
 - **Unit roles and counter-composition** (compact internal role table): raider / assault /
-  skirmish / riot / artillery / heavy / anti-air. Factories mix roles from their own build-options
-  list as income grows instead of spamming one unit; extra raiders/assaults are mixed in vs enemy
-  artillery or heavies.
+  skirmish / riot / artillery / heavy / anti-air. The scripted T1/T2/air rhythms cover the opening
+  (39 / 18 / 8 orders); after that factories switch to adaptive constructor/combat selection using
+  army gap, unit efficiency and the decayed **enemy composition memory** (~20–30 s half-life,
+  logged as `enemy memory: ...`), so counter-mix keeps answering what was just seen after those
+  units leave vision.
+- **Matchup-aware fight estimate:** retreat/regroup checks use discovered unit stats — health,
+  DPS, range, splash and anti-air split, plus defensive bonuses for static weapons and damage
+  discounts — instead of summing raw metal cost; air strikes weight nearby AA by its actual AA
+  damage. Fallback decisions log `fight estimate: ...`. Heavily damaged units already pull back to
+  base for repair, and the home guard/reserve stays behind while waves push.
+- **Loss and attack memory:** destroyed own buildings are remembered without treating intentional
+  reclaim as a loss; the attack site gets a short threat pulse, outer extractor spots are reclaimed
+  first, and the next wall/AA slot can refill near the old tower or extractor instead of only
+  stacking fresh cluster towers.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -245,13 +259,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.5.0/` — built AI files
-- `dist/korgai-v0.5.0.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.0/` — built AI files
+- `dist/korgai-v0.6.0.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.5.0.zip` somewhere.
+2. Extract `dist/korgai-v0.6.0.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -259,7 +273,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.5.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.0\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -284,22 +298,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.5.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.5.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.0\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.5.0` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.0` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.5.0\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.0\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.5.0**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.0**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.5.0-0.5.0>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.0-0.6.0>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -944,6 +958,26 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.0 combat/intel/defence pass before the next real test:
+  - Opening emergency preemption: when enemies are near base, aircraft are overhead or a
+    building was just destroyed, builders switch to repair/AA/tower cover before resuming the
+    opening plan; the 30 s unreachable-step timer pauses under emergency. Logged `opening preempted`.
+  - Enemy role composition memory with ~20–30 s half-life, tracking combat roles only; periodic
+    `enemy memory:` log. Production uses it for counter-mix/role targets.
+  - Production scripted rhythms now apply only to the opening (T1 first 39 orders, T2 18, air 8);
+    afterwards factories use adaptive constructor/combat pricing (army gap, role portfolio,
+    remembered enemy composition, unit stats).
+  - Matchup-aware fight estimate in `runArmy` using discovered health/DPS/range/AOE/AA stats,
+    static-defence bonus, health discount and separate ground/anti-air pools, with
+    `fight estimate: ... -> fall back` logs; air target scoring weights enemy AA by real AA DPS.
+  - Lost-building memory: destroyed structures add a threat pulse; defence/AA coverage anchors
+    prefer recent holes, recently destroyed extractor spots are reclaimed first, and intentional
+    reclaim is excluded. Fixed factory placement to keep its apron clear of unclaimed metal spots.
+  - Fixed advanced-nano demand accounting so it upgrades existing nano coverage instead of
+    overbuilding basic towers during T2.
+  - Added 57th opening-preempt, 58th lost-structure-refill and 59th enemy-memory scenarios.
+    All 59 pass; warning-clean and ASan/UBSan clean.
+
 - v0.5.0 mirrored opening/build sequence from the fresh 1v1 loss log:
   - Diagnosis from the log: auto factory choice built a vehicle plant while the opponent opened a
     bot lab; KorgAI's constructor count stayed at 3-6 (opponent 19-25-31-80 across the game),
@@ -1106,7 +1140,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-six fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs fifty-nine fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

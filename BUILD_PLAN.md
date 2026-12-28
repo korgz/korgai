@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.5.0
+Version: 0.6.0
 Project: `korgai/`
-Package: `dist/korgai-v0.5.0.zip`
+Package: `dist/korgai-v0.6.0.zip`
 
 ## Current build (already in the zip)
 
@@ -37,6 +37,9 @@ Package: `dist/korgai-v0.5.0.zip`
 - [x] v0.5.0 mirrored opening: lab -> extractor/solar interleave -> light tower -> converter ->
       two towers -> solar -> tower -> solar -> advanced solar -> radar -> interleaved tower/
       extractor/advanced-solar/nano/converter steps through T2; power deficits still jump queue
+- [x] v0.6.0: opening emergency preemption; enemy composition/lost-building/threat memory;
+      stats-based fight estimate and AA-aware air targeting; adaptive production after opener;
+      lost extractor reclaim priority and defence refill
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -122,7 +125,7 @@ Package: `dist/korgai-v0.5.0.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.5.0.zip
+   dist/korgai-v0.6.0.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -356,4 +359,12 @@ Package: `dist/korgai-v0.5.0.zip`
   builder targets up to 64 and slicing 24/tick; converter steps capped by energy surplus, nano
   scaling up to 24, fusion/air plant gates aligned to the log; reclaim obsolete power/converters
   still works during the opening; 56th opening-sequence scenario (56 total).
+- v0.6.0: pre-log combat/intel/defence pass: opening preemption for base threats/recent losses
+  (repair/AA/tower cover, no false stalled-step skips); decayed enemy combat-role memory used by
+  counter-mix and logged every 90 s; scripted factory rhythms limited to opening orders then
+  adaptive role/constructor pricing; stats-based ground/AA fight estimate with static-defence
+  and health weights plus air-target AA-DPS scoring; lost-building memory, threat pulse,
+  defence/AA refill anchors and lost-extractor reclaim priority; factory apron keeps clear of
+  unclaimed metal spots; fixed advanced-nano pending accounting; 57th opening-preempt, 58th
+  lost-structure-refill and 59th enemy-memory scenarios (59 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

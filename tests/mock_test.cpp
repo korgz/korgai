@@ -1112,7 +1112,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.5.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3243,6 +3243,143 @@ int main() {
                 g.buildingOrderSequence.size(), g.factoryOrderSequence.size(),
                 g.badCommands);
     ok = ok && ok56;
+
+    // Scenario 57: opening-plan emergency preemption. A base air threat during
+    // the opening pauses scheduled development steps for an AA tower instead
+    // of blindly continuing the build order.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 120.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(57, &cb) != 0) { std::printf("init57 failed\n"); return 1; }
+    SInitEvent initEvent57{57, &cb, false};
+    pevent(57, EVENT_INIT, &initEvent57);
+    for (int f57 = 0; f57 <= 1800; ++f57) {
+        g.frame = f57;
+        advanceWorld();
+        if (f57 == 300) {
+            Unit air;
+            air.id = 5700; air.def = 20;
+            air.x = 600.0f; air.y = 50.0f; air.z = 500.0f;
+            air.maxHealth = 260.0f; air.health = 260.0f; air.team = 2;
+            g.enemyUnits[air.id] = air;
+        }
+        SUpdateEvent ev{f57};
+        pevent(57, EVENT_UPDATE, &ev);
+    }
+    pevent(57, EVENT_RELEASE, &rel);
+    prelease(57);
+    int aa57 = 0;
+    for (auto& kv : g.units)
+        if (kv.second.def == 19 || kv.second.def == 62) aa57++;
+    bool ok57 = g.badCommands == 0 && aa57 >= 1 &&
+                g.logText.find("opening preempted") != std::string::npos &&
+                g.logText.find("build order #1:") != std::string::npos;
+    std::printf("opening-preempt scenario: aa=%d preemptLog=%d bad=%d\n",
+                aa57,
+                int(g.logText.find("opening preempted") != std::string::npos),
+                g.badCommands);
+    ok = ok && ok57;
+
+    // Scenario 58: lost-structure memory. A destroyed outer tower is remembered
+    // and a replacement is placed near the old site instead of only rebuilding
+    // inside the already-covered base cluster.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.spots = {256.0f, 50.0f, 608.0f, 704.0f, 50.0f, 704.0f,
+               944.0f, 50.0f, 448.0f, 2000.0f, 50.0f, 1056.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid58 = 1000;
+        auto seed58 = [&](int def, float x, float z) {
+            Unit u; u.id = nid58++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed58(3, 450.0f, 320.0f);
+        seed58(4, 700.0f, 300.0f);
+        seed58(4, 760.0f, 300.0f);
+        seed58(31, 620.0f, 400.0f);
+        seed58(16, 500.0f, 420.0f);
+        seed58(12, 780.0f, 420.0f);
+        seed58(7, 300.0f, 280.0f);
+        seed58(7, 360.0f, 300.0f);
+        seed58(7, 550.0f, 350.0f);
+        seed58(7, 620.0f, 470.0f);
+        seed58(2, 256.0f, 608.0f);
+        seed58(2, 704.0f, 704.0f);
+        seed58(2, 944.0f, 448.0f);
+        seed58(2, 2000.0f, 1056.0f);
+        seed58(7, 1900.0f, 1040.0f); // outer tower that will be destroyed
+        for (int i = 0; i < 4; ++i)
+            seed58(5, 300.0f + i * 40.0f, 820.0f);
+    }
+    if (pinit(58, &cb) != 0) { std::printf("init58 failed\n"); return 1; }
+    SInitEvent initEvent58{58, &cb, false};
+    pevent(58, EVENT_INIT, &initEvent58);
+    for (int f58 = 0; f58 <= 900; ++f58) {
+        g.frame = f58;
+        advanceWorld();
+        if (f58 == 30) g.units.erase(1014); // the seeded outer tower id
+        SUpdateEvent ev{f58};
+        pevent(58, EVENT_UPDATE, &ev);
+    }
+    pevent(58, EVENT_RELEASE, &rel);
+    prelease(58);
+    int refill58 = 0;
+    for (auto& kv : g.units) {
+        if (kv.second.def != 7 && kv.second.def != 59) continue;
+        float dx = kv.second.x - 1900.0f, dz = kv.second.z - 1040.0f;
+        if (std::sqrt(dx * dx + dz * dz) <= 520.0f) refill58++;
+    }
+    bool ok58 = g.badCommands == 0 && refill58 >= 1 &&
+                g.logText.find("recentLoss=1") != std::string::npos;
+    std::printf("lost-structure-refill scenario: outerTowers=%d recentLoss=%d bad=%d\n",
+                refill58,
+                int(g.logText.find("recentLoss=1") != std::string::npos),
+                g.badCommands);
+    ok = ok && ok58;
+
+    // Scenario 59: enemy composition memory. Enemy role weight survives after
+    // the unit leaves vision, so production counter-mix does not instantly
+    // forget an artillery push.
+    g = World{};
+    setupDefs();
+    g.defs[69] = {"armart", 200, 0, 18.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[69].health = 180.0f;
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(59, &cb) != 0) { std::printf("init59 failed\n"); return 1; }
+    SInitEvent initEvent59{59, &cb, false};
+    pevent(59, EVENT_INIT, &initEvent59);
+    for (int f59 = 0; f59 <= 3000; ++f59) {
+        g.frame = f59;
+        advanceWorld();
+        if (f59 == 0) {
+            Unit enemyArt;
+            enemyArt.id = 5900; enemyArt.def = 69;
+            enemyArt.x = 2200.0f; enemyArt.y = 50.0f; enemyArt.z = 1500.0f;
+            enemyArt.maxHealth = 180.0f; enemyArt.health = 180.0f; enemyArt.team = 2;
+            g.enemyUnits[enemyArt.id] = enemyArt;
+        }
+        if (f59 == 300) g.enemyUnits.clear();
+        SUpdateEvent ev{f59};
+        pevent(59, EVENT_UPDATE, &ev);
+    }
+    pevent(59, EVENT_RELEASE, &rel);
+    prelease(59);
+    bool memoryLog59 = g.logText.find("enemy memory:") != std::string::npos &&
+                       g.logText.find("artillery=") != std::string::npos;
+    bool ok59 = g.badCommands == 0 && memoryLog59;
+    std::printf("enemy-memory scenario: remembered=%d bad=%d\n",
+                int(memoryLog59), g.badCommands);
+    ok = ok && ok59;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

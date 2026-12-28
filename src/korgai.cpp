@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.5.0";
+static constexpr const char* KORGAI_VERSION = "0.6.0";
 
 class KorgAI {
 public:
@@ -172,6 +172,14 @@ public:
     int openingStallIndex = -1;
     int openingStallFrame = 0;
     int openingStallCount = 0;
+    float enemyRoleMemory[16] = {0.0f};
+    struct LostStructure { int defId = -1; float x = 0.0f, z = 0.0f; int frame = 0; };
+    struct TrackedBuilding { int defId = -1; float x = 0.0f, z = 0.0f; };
+    std::vector<LostStructure> lostStructures;
+    std::unordered_map<int, TrackedBuilding> trackedBuildings;
+    std::unordered_map<int, int> selfReclaimedBuildings;
+    int lastFightEstimateLogFrame = -100000;
+    int lastOpeningEmergencyLogFrame = -100000;
     int taskRotation = 0;
     int supportRotation = 0;
     enum class WorkerRole { Support, Extractor, Power, Converter };
@@ -1853,6 +1861,76 @@ public:
         return threatMap[size_t(cz) * size_t(threatW) + size_t(cx)];
     }
 
+    void addThreatPulse(float x, float z, float value) {
+        if (threatMap.empty()) initThreatGrid();
+        if (value <= 0.0f) return;
+        int cx = int(x / THREAT_CELL);
+        int cz = int(z / THREAT_CELL);
+        if (cx < 0 || cz < 0 || cx >= threatW || cz >= threatH) return;
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                int nx = cx + dx, nz = cz + dz;
+                if (nx < 0 || nz < 0 || nx >= threatW || nz >= threatH) continue;
+                float fall = (dx == 0 && dz == 0) ? 1.0f : 0.35f;
+                float& cell = threatMap[size_t(nz) * size_t(threatW) + size_t(nx)];
+                cell = std::min(6000.0f, cell + value * fall);
+            }
+        }
+    }
+
+    // Remember destroyed own buildings so defence refills the hole and
+    // extractor claims revisit lost spots. Intentional reclaim orders are
+    // excluded. A threat pulse marks the attack location for a short while.
+    void updateStructureMemory() {
+        for (auto it = selfReclaimedBuildings.begin();
+             it != selfReclaimedBuildings.end();) {
+            if (frame - it->second > 1800) it = selfReclaimedBuildings.erase(it);
+            else ++it;
+        }
+        std::unordered_map<int, TrackedBuilding> current;
+        current.reserve(ownUnits.size());
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end() || dit->second.speed > 1.0f) continue;
+            if (dit->second.costMetal < 25.0f) continue;
+            current.emplace(u.id, TrackedBuilding{u.def, u.x, u.z});
+        }
+        for (const auto& kv : trackedBuildings) {
+            if (current.find(kv.first) != current.end()) continue;
+            auto sit = selfReclaimedBuildings.find(kv.first);
+            if (sit != selfReclaimedBuildings.end()) {
+                selfReclaimedBuildings.erase(sit);
+                continue;
+            }
+            auto dit = defs.find(kv.second.defId);
+            if (dit == defs.end() || dit->second.costMetal < 25.0f) continue;
+            const DefInfo& d = dit->second;
+            bool duplicate = false;
+            for (const LostStructure& ls : lostStructures) {
+                if (ls.defId == kv.second.defId && frame - ls.frame < 600 &&
+                    dist2D(ls.x, ls.z, kv.second.x, kv.second.z) < 120.0f) {
+                    duplicate = true; break;
+                }
+            }
+            if (!duplicate) {
+                lostStructures.push_back({kv.second.defId, kv.second.x, kv.second.z, frame});
+                addThreatPulse(kv.second.x, kv.second.z,
+                               std::max(350.0f, d.costMetal * 0.8f));
+                if (lostStructures.size() > 64) {
+                    lostStructures.erase(lostStructures.begin(),
+                                         lostStructures.begin() +
+                                             int(lostStructures.size() - 64));
+                }
+            }
+        }
+        while (!lostStructures.empty() &&
+               frame - lostStructures.front().frame > 5400) {
+            lostStructures.erase(lostStructures.begin());
+        }
+        trackedBuildings = std::move(current);
+    }
+
     // Strongest remembered threat direction around our base. Returns a world
     // point roughly in the direction attackers came from, or false if quiet.
     bool threatDirection(float& tx, float& tz) const {
@@ -2375,6 +2453,15 @@ public:
             // Prefer nearby water-crossing/island spots, but never send a
             // constructor across the map while closer land spots are open.
             if (preferIsland && !reachableByLand) score = fromD * 0.60f + std::min(4000.0f, threat * 1.5f);
+            // Recently destroyed extractor spots are reclaimed first for a
+            // while so an attack does not permanently cost an income node.
+            for (const LostStructure& ls : lostStructures) {
+                if ((ls.defId != mexDef && ls.defId != advMexDef) ||
+                    frame - ls.frame > 3600) continue;
+                if (dist2D(ls.x, ls.z, sx, sz) > 140.0f) continue;
+                float rec = 1.0f - std::clamp(float(frame - ls.frame) / 3600.0f, 0.0f, 1.0f);
+                score -= 450.0f * rec;
+            }
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -2655,7 +2742,12 @@ public:
         if (nearbyUnitOccupies(x, z, useClear)) return false;
         for (int idx : metalSpotsByHome) {
             if (isSpotClaimed(idx, ownUnits)) continue;
-            if (dist2D(spotX(idx), spotZ(idx), x, z) < 130.0f) return false;
+            // A factory must also keep its exit apron clear of an unclaimed
+            // extractor spot (the extactor will be built there later).
+            float spotNeed = mfgDef
+                                 ? manufacturingKeepout(defId) + candidateRadius
+                                 : 130.0f;
+            if (dist2D(spotX(idx), spotZ(idx), x, z) < spotNeed) return false;
         }
         for (const FailedSite& fs : failedSites) {
             if (fs.defId != defId) continue;
@@ -3199,6 +3291,7 @@ public:
         if (!best) return false;
         if (!issueReclaimUnit(builder.id, best->id)) return false;
         obsoleteReclaimAt[best->id] = frame;
+        selfReclaimedBuildings[best->id] = frame;
         if (obsoleteReclaimAt.size() > 256) {
             for (auto it = obsoleteReclaimAt.begin(); it != obsoleteReclaimAt.end();) {
                 if (frame - it->second > 3600) it = obsoleteReclaimAt.erase(it);
@@ -4396,7 +4489,28 @@ public:
                 if (u.isExtractor && dist2D(u.x, u.z, home[0], home[2]) > 1200.0f)
                     bonus = 350.0f;
                 addDefAnchor(u.x, u.z, bonus);
-                if (defAnchors.size() >= 32) break;
+                if (defAnchors.size() >= 36) break;
+            }
+            // Refill positions where a tower, extractor or other useful
+            // building was recently destroyed; the threat pulse from the loss
+            // and the recency bonus make the hole competitive with fresh
+            // development anchors.
+            for (const LostStructure& ls : lostStructures) {
+                if (frame - ls.frame > 3600) continue;
+                auto ld = defs.find(ls.defId);
+                if (ld == defs.end()) continue;
+                const DefInfo& ldInfo = ld->second;
+                bool wasDefense = ldInfo.canAttack && ldInfo.speed <= 1.0f;
+                bool wasEco = ldInfo.extractsMetal > 0.01f ||
+                              ldInfo.energyMake > 0.01f ||
+                              ldInfo.energyUpkeep < -0.01f ||
+                              ldInfo.windGen > 0.01f ||
+                              ldInfo.radarRadius > 0.01f ||
+                              ldInfo.costMetal >= 200.0f;
+                if (!wasDefense && !wasEco) continue;
+                float rec = 1.0f - std::clamp(float(frame - ls.frame) / 3600.0f, 0.0f, 1.0f);
+                addDefAnchor(ls.x, ls.z, 140.0f + rec * (wasDefense ? 280.0f : 180.0f));
+                if (defAnchors.size() >= 44) break;
             }
             std::sort(defAnchors.begin(), defAnchors.end(),
                       [](const DefAnchor& a, const DefAnchor& b) {
@@ -4460,6 +4574,22 @@ public:
             if (haveEco)
                 anchors.push_back({ecoX, ecoZ, 2 + std::min(2, nProduction / 3),
                                    protectedValueNear(ecoX, ecoZ, 620.0f)});
+            for (const LostStructure& ls : lostStructures) {
+                if (frame - ls.frame > 3600) continue;
+                auto ld = defs.find(ls.defId);
+                if (ld == defs.end()) continue;
+                const DefInfo& ldInfo = ld->second;
+                bool worthCovering = ldInfo.extractsMetal > 0.01f ||
+                                     ldInfo.energyMake > 0.01f ||
+                                     ldInfo.energyUpkeep < -0.01f ||
+                                     (ldInfo.canAttack && ldInfo.speed <= 1.0f) ||
+                                     ldInfo.costMetal >= 300.0f;
+                if (!worthCovering) continue;
+                float rec = 1.0f - std::clamp(float(frame - ls.frame) / 3600.0f, 0.0f, 1.0f);
+                anchors.push_back({ls.x, ls.z, 2,
+                                   protectedValueNear(ls.x, ls.z, 520.0f) + 220.0f * rec});
+                if (anchors.size() >= 48) break;
+            }
             for (const UnitInfo& u : ownUnits) {
                 if (u.beingBuilt || u.isMobileBuilder) continue;
                 bool important = u.isFactory || u.isExtractor ||
@@ -4964,6 +5094,12 @@ public:
             if (s.kind == 'C' && count >= usefulPlanConverters) return true;
             return count >= s.target;
         };
+        bool recentLoss = false;
+        for (auto it = lostStructures.rbegin(); it != lostStructures.rend(); ++it) {
+            if (frame - it->frame <= 600) { recentLoss = true; break; }
+            if (frame - it->frame > 600) break;
+        }
+        bool baseEmergency = inDanger || enemyAirNear > 0 || recentLoss;
         bool openingPlanComplete = true;
         int openingFirstUnmet = -1;
         for (int pi = 0; pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
@@ -4983,6 +5119,10 @@ public:
                 openingStallCount != currentCount) {
                 openingStallIndex = openingFirstUnmet;
                 openingStallCount = currentCount;
+                openingStallFrame = frame;
+            } else if (baseEmergency) {
+                // Under attack builders may be pulled to defence/repair; do
+                // not mistake that temporary pause for an unreachable step.
                 openingStallFrame = frame;
             } else if (frame - openingStallFrame >= 900) {
                 int stalledIdx = openingFirstUnmet;
@@ -5175,9 +5315,40 @@ public:
                     }
                     return ok;
                 };
+                // Emergency preemption: when enemies are at the base, air is
+                // overhead, or a building was just destroyed, pause the
+                // scheduled development steps for repair/AA/tower cover, then
+                // resume the plan where it left off.
+                if (!assigned && baseEmergency) {
+                    bool did = false;
+                    if (tryRepair(b, energyLow, usedRepairs)) did = true;
+                    if (!did && (enemyAir > 0 || enemyAirNear > 0) &&
+                        (nAA + pendAA) < std::max(1, desiredAA) &&
+                        tryAA(b)) {
+                        pendAA++; did = true;
+                    }
+                    if (!did && (nDefense + pendDef) < std::max(1, desiredDefense) &&
+                        tryDefense(b)) {
+                        pendDef++; did = true;
+                    }
+                    if (did) {
+                        assigned = true;
+                        if (frame - lastOpeningEmergencyLogFrame >= 600) {
+                            lastOpeningEmergencyLogFrame = frame;
+                            char ebuf[192];
+                            std::snprintf(ebuf, sizeof(ebuf),
+                                          "opening preempted: base emergency at %.1fs (danger=%d airNear=%d recentLoss=%d aa=%d/%d def=%d/%d)",
+                                          float(frame) / 30.0f, int(inDanger),
+                                          enemyAirNear, int(recentLoss),
+                                          nAA + pendAA, desiredAA,
+                                          nDefense + pendDef, desiredDefense);
+                            log(ebuf);
+                        }
+                    }
+                }
                 // Advance the first unmet build step; if it is blocked right
                 // now, try later steps in order rather than idling the builder.
-                for (int pi = 0; pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
+                for (int pi = 0; !assigned && pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
                     if (assigned) break;
                     if (openingPlanSkipped.count(pi)) continue;
                     const OpenStep& s = kOpenPlan[pi];
@@ -5343,9 +5514,14 @@ public:
 
                 int nanoHave = nNano + pendNano;
                 int nanoDeficit = factoryNanoDeficit();
+                bool wantAdvNano = advNanoDef >= 0 && nAdvFactory >= 1 &&
+                                   mIncome >= 70.0f &&
+                                   (nAdvNano + pendAdvNano) < desiredAdvNano;
+                bool wantAdvNanoForB = wantAdvNano &&
+                                       canBuilderBuild(b.def, advNanoDef);
                 bool wantNano = nanoDef >= 0 && nFactory >= 1 &&
                     (nanoHave < desiredNano ||
-                     (nanoHave < 40 && nanoDeficit > 0));
+                     (nanoHave < 40 && nanoDeficit > 0) || wantAdvNanoForB);
 
                 int defGap = std::max(0, desiredDefense - (nDefense + pendDef));
                 int aaGap = std::max(0, desiredAA - (nAA + pendAA));
@@ -5512,8 +5688,15 @@ public:
                         assigned = tryConverter(b);
                         if (assigned) pendConverter++;
                     } else if (j.id == 2) {
+                        bool willAdvNano = advNanoDef >= 0 && nAdvFactory >= 1 &&
+                                           mIncome >= 35.0f &&
+                                           (nAdvNano + pendAdvNano) < desiredAdvNano &&
+                                           canBuilderBuild(b.def, advNanoDef);
                         assigned = tryNano(b);
-                        if (assigned) pendNano++;
+                        if (assigned) {
+                            if (willAdvNano) pendAdvNano++;
+                            else pendNano++;
+                        }
                     } else if (j.id == 3) {
                         assigned = tryDefense(b);
                         if (assigned) pendDef++;
@@ -5793,8 +5976,16 @@ public:
     void updateStrategyProfile() {
         int eco = 0, staticDefs = 0;
         bool tech = false;
+        float visibleMix[16] = {0.0f};
         for (const EnemyInfo& e : enemies) {
             if (e.isEconomy) eco++;
+            int r = std::clamp(int(e.role), 0, 15);
+            // Production counter-mix tracks enemy combat roles only; economy
+            // and support structures would otherwise dilute the shares.
+            if (!e.isEconomy && !e.isConstructor && !e.isExtractor &&
+                r != int(UnitRole::Other) && r != int(UnitRole::Support) &&
+                r != int(UnitRole::Scout))
+                visibleMix[r] += std::max(10.0f, e.power);
             auto dit = defs.find(e.def);
             if (dit == defs.end()) continue;
             const DefInfo& d = dit->second;
@@ -5807,6 +5998,33 @@ public:
         enemyEcoHeavy = (eco >= 5);
         enemyTurtle = (staticDefs >= 4);
         strategyMode = enemyTechSeen ? 2 : (enemyTurtle ? 3 : (enemyEcoHeavy ? 1 : 0));
+
+        // Decayed enemy role composition, about 20-30 s half-life, so the
+        // production counter-mix keeps answering what was just seen instead of
+        // forgetting the moment those units leave vision.
+        const float keep = 0.97f;
+        float total = 0.0f;
+        for (int r = 0; r < 16; ++r) {
+            enemyRoleMemory[r] = enemyRoleMemory[r] * keep +
+                                 visibleMix[r] * (1.0f - keep);
+            if (enemyRoleMemory[r] < 0.05f) enemyRoleMemory[r] = 0.0f;
+            total += enemyRoleMemory[r];
+        }
+        if (frame > 0 && frame % 2700 == 0 && total > 1.0f) {
+            static const char* roleNames[16] = {
+                "other", "raider", "assault", "skirmish", "riot", "artillery",
+                "bomber", "heavy", "antiair", "support", "scout", "", "", "", "", ""
+            };
+            std::string out = "enemy memory:";
+            for (int r = 0; r < 11; ++r) {
+                if (enemyRoleMemory[r] < total * 0.02f) continue;
+                char part[40];
+                std::snprintf(part, sizeof(part), " %s=%.0f%%",
+                              roleNames[r], 100.0f * enemyRoleMemory[r] / total);
+                out += part;
+            }
+            if (out != "enemy memory:") log(out);
+        }
     }
 
     // Coarse land-grid corridor search used when the direct line crosses water
@@ -6099,11 +6317,15 @@ public:
 
             // -2 = no scripted slot, -1 = constructor, >=0 = wanted UnitRole.
             int seqSlot = -2;
-            if (u.def == factoryDef && facCtor >= 0)
+            // The scripted rhythms cover the opening only. Afterwards the
+            // adaptive constructor/combat logic below takes over and prices
+            // roles from enemy composition, army gaps and unit efficiency.
+            if (u.def == factoryDef && facCtor >= 0 && t1LandOrderIndex < 39)
                 seqSlot = Production::earlyLandOrderSlot(t1LandOrderIndex);
-            else if (u.def == advFactoryDef && facCtor >= 0)
+            else if (u.def == advFactoryDef && facCtor >= 0 && t2LandOrderIndex < 18)
                 seqSlot = Production::midLandOrderSlot(t2LandOrderIndex);
-            else if (u.def == airFactoryDef && (facCtor >= 0 || !facCombat.empty()))
+            else if (u.def == airFactoryDef && (facCtor >= 0 || !facCombat.empty()) &&
+                     airOrderIndex < 8)
                 seqSlot = Production::airOrderSlot(airOrderIndex);
 
             // Count constructors already queued on this factory so generic
@@ -6265,33 +6487,38 @@ public:
                         int r = std::clamp(int(dit->second.role), 0, 15);
                         roleHave[r] += dit->second.costMetal;
                     }
-                    for (const EnemyInfo& e : enemies) {
-                        int r = std::clamp(int(e.role), 0, 15);
-                        enemyRole[r] += std::max(10.0f, e.power);
+                    float enemyRoleTotal = 0.0f;
+                    for (int r = 0; r < 16; ++r) {
+                        enemyRole[r] = enemyRoleMemory[r];
+                        enemyRoleTotal += enemyRole[r];
                     }
+                    auto enemyShare = [&](UnitRole r) -> float {
+                        if (enemyRoleTotal <= 1.0f) return 0.0f;
+                        return enemyRole[int(r)] / enemyRoleTotal;
+                    };
                     Production::RoleWeights rw = Production::baseRoleWeights(airSeen, airFac);
                     float targetW[16];
                     for (int r = 0; r < 16; ++r) targetW[r] = rw.w[size_t(r)];
-                    if (enemyRole[int(UnitRole::Heavy)] > 0 ||
-                        enemyRole[int(UnitRole::Assault)] > 0) {
+                    if (enemyShare(UnitRole::Heavy) >= 0.05f ||
+                        enemyShare(UnitRole::Assault) >= 0.05f) {
                         targetW[int(UnitRole::Artillery)] += 0.7f;
                         targetW[int(UnitRole::Heavy)] += 0.55f;
                         targetW[int(UnitRole::Skirmish)] += 0.35f;
                     }
-                    if (enemyRole[int(UnitRole::Artillery)] > 0) {
+                    if (enemyShare(UnitRole::Artillery) >= 0.05f) {
                         targetW[int(UnitRole::Raider)] += 0.7f;
                         targetW[int(UnitRole::Assault)] += 0.35f;
                     }
-                    if (enemyRole[int(UnitRole::Riot)] > 0 ||
-                        enemyRole[int(UnitRole::Raider)] > 0) {
+                    if (enemyShare(UnitRole::Riot) >= 0.05f ||
+                        enemyShare(UnitRole::Raider) >= 0.05f) {
                         targetW[int(UnitRole::Riot)] += 0.4f;
                         targetW[int(UnitRole::Skirmish)] += 0.35f;
                     }
-                    if (enemyRole[int(UnitRole::AntiAir)] > 0 || enemyAir > 0) {
+                    if (enemyShare(UnitRole::AntiAir) >= 0.05f || enemyAir > 0) {
                         targetW[int(UnitRole::Artillery)] += 0.35f;
                         targetW[int(UnitRole::Heavy)] += 0.25f;
                     }
-                    if (enemyRole[int(UnitRole::Bomber)] > 0) {
+                    if (enemyShare(UnitRole::Bomber) >= 0.05f) {
                         targetW[int(UnitRole::AntiAir)] += 1.25f;
                     }
                     if (strategyMode == 3) {
@@ -6811,19 +7038,58 @@ public:
         // clearly outweighs it, do not throw the squad away; fall
         // back to the rally point and regroup.
         if (attacking && !defend && armyCount > 0) {
-            float enemyPower = 0.0f, ownPower = 0.0f;
+            // Matchup-aware fight estimate from discovered unit stats instead
+            // of raw metal cost: split ground power, anti-air and enemy air,
+            // count static defences at a small bonus, and discount damaged
+            // units. Ground power also covers enemy air that survives our AA.
+            float enemyGround = 0.0f, enemyAirPower = 0.0f;
+            float ownGround = 0.0f, ownAA = 0.0f;
             for (const EnemyInfo& e : enemies) {
-                if (dist2D(e.x, e.z, ax, az) < 2200.0f) enemyPower += e.power;
+                if (dist2D(e.x, e.z, ax, az) >= 2200.0f) continue;
+                float hpFrac = (e.maxHealth > 0.0f)
+                                   ? std::clamp(e.health / e.maxHealth, 0.25f, 1.0f)
+                                   : 1.0f;
+                float healthF = 0.55f + 0.45f * hpFrac;
+                auto dit = defs.find(e.def);
+                if (dit == defs.end()) {
+                    enemyGround += std::max(10.0f, e.power) * healthF;
+                    continue;
+                }
+                const DefInfo& d = dit->second;
+                bool staticDef = d.speed <= 1.0f;
+                float gp = Military::combatPower(d, false, staticDef);
+                if (e.isAir) enemyAirPower += gp * healthF;
+                else enemyGround += gp * healthF;
             }
             for (const UnitInfo& u : ownUnits) {
                 if (!u.isCombat || u.beingBuilt) continue;
                 if (homeGuardIds.count(u.id)) continue;
-                if (dist2D(u.x, u.z, ax, az) < 2200.0f) {
-                    auto dit = defs.find(u.def);
-                    ownPower += (dit != defs.end() && dit->second.costMetal > 1.0f) ? dit->second.costMetal : 50.0f;
+                if (dist2D(u.x, u.z, ax, az) >= 2200.0f) continue;
+                float hpFrac = (u.maxHealth > 0.0f)
+                                   ? std::clamp(u.health / u.maxHealth, 0.25f, 1.0f)
+                                   : 1.0f;
+                float healthF = 0.55f + 0.45f * hpFrac;
+                auto dit = defs.find(u.def);
+                if (dit == defs.end()) {
+                    ownGround += std::max(10.0f, 50.0f) * healthF;
+                    continue;
                 }
+                const DefInfo& d = dit->second;
+                ownGround += Military::combatPower(d, false, false) * healthF;
+                ownAA += Military::combatPower(d, true, false) * healthF;
             }
+            float enemyAirLeft = std::max(0.0f, enemyAirPower - ownAA * 0.85f);
+            float ownPower = ownGround;
+            float enemyPower = enemyGround + enemyAirLeft * 0.9f;
             if (enemyPower > ownPower * 1.45f) {
+                if (frame - lastFightEstimateLogFrame >= 300) {
+                    lastFightEstimateLogFrame = frame;
+                    char fbuf[220];
+                    std::snprintf(fbuf, sizeof(fbuf),
+                                  "fight estimate: own=%.0f enemy=%.0f ground=%.0f air=%.0f ourAA=%.0f -> fall back",
+                                  ownPower, enemyPower, enemyGround, enemyAirPower, ownAA);
+                    log(fbuf);
+                }
                 attacking = false;
                 regroupUntilFrame = frame + 1200;
                 retreatOrderFrame = frame;
@@ -7036,12 +7302,28 @@ public:
                     if (e.isConstructor) sc += 200.0f;
                     if (e.role == UnitRole::AntiAir || e.isAir) sc -= 900.0f;
                     sc += std::min(400.0f, e.power * 0.3f);
-                    int aaNear = 0;
+                    // Weight nearby anti-air by its actual AA damage rather
+                    // than counting every AA-role unit as one identical gun.
+                    float aaThreat = 0.0f;
                     for (const EnemyInfo& o : enemies) {
-                        if ((o.role == UnitRole::AntiAir) && dist2D(o.x, o.z, e.x, e.z) < 700.0f)
-                            aaNear++;
+                        float dist = dist2D(o.x, o.z, e.x, e.z);
+                        if (dist >= 900.0f) continue;
+                        auto od = defs.find(o.def);
+                        if (od == defs.end()) continue;
+                        const DefInfo& odInfo = od->second;
+                        if (!o.isAir && odInfo.role != UnitRole::AntiAir &&
+                            odInfo.aaDps <= 0.01f)
+                            continue;
+                        float w = 0.7f;
+                        if (odInfo.aaDps > 0.01f)
+                            w = std::clamp(odInfo.aaDps / 10.0f, 0.5f, 2.5f);
+                        else if (odInfo.role == UnitRole::AntiAir)
+                            w = 1.0f;
+                        if (o.isAir) w *= 0.7f;
+                        w *= 0.65f + 0.35f * (1.0f - dist / 900.0f);
+                        aaThreat += w;
                     }
-                    sc -= float(aaNear) * 700.0f;
+                    sc -= std::min(3200.0f, aaThreat * 700.0f);
                     sc -= dist2D(e.x, e.z, home[0], home[2]) * 0.12f;
                     if (sc > airBest) { airBest = sc; airFocus = &e; }
                 }
@@ -7258,6 +7540,7 @@ public:
         collectEnemies();
         if (!enemies.empty()) lastEnemySeenFrame = frame;
         updateThreatGrid();
+        updateStructureMemory();
         updateStrategyProfile();
         cleanupPending();
 
