@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.15/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.16/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4594,6 +4594,31 @@ int main() {
     std::printf("air-retreat scenario: logged=%d plantDist=%.0f bad=%d\n",
                 int(airRetreatLog84), airRetreatD84, g.badCommands);
     ok = ok && ok84;
+
+    // Scenario 85: critical ally resource sharing. Our own reserves are below
+    // the old 72% overflow threshold but above the emergency floor; a
+    // critically starved allied team still receives metal/energy and the share
+    // is logged as critical.
+    g = World{};
+    setupDefs();
+    g.mapW = 4000.0f; g.mapH = 3000.0f;
+    g.metalIncome = 20.0f; g.energyIncome = 100.0f;
+    g.metalCurrent = 600.0f; g.energyCurrent = 700.0f;
+    g.teamCount = 2; g.myTeam = 1;
+    g.allyTeamMetalCurrent = 50.0f; g.allyTeamEnergyCurrent = 50.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(85, &cb) != 0) { std::printf("init85 failed\n"); return 1; }
+    SInitEvent initEvent85{85, &cb, false};
+    pevent(85, EVENT_INIT, &initEvent85);
+    runFrames(85, 1800);
+    pevent(85, EVENT_RELEASE, &rel);
+    prelease(85);
+    bool critical85 = g.logText.find("critical") != std::string::npos &&
+                      g.logText.find("resource share:") != std::string::npos;
+    bool ok85 = g.badCommands == 0 && g.shareOrders >= 1 && critical85;
+    std::printf("resource-share-critical scenario: shares=%d critical=%d bad=%d\n",
+                g.shareOrders, int(critical85), g.badCommands);
+    ok = ok && ok85;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

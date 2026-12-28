@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.15";
+static constexpr const char* KORGAI_VERSION = "0.6.16";
 
 class KorgAI {
 public:
@@ -7421,10 +7421,13 @@ public:
             !cb->Engine_handleCommand) return;
         int nTeams = std::clamp(cb->Game_getTeams(aiId), 1, 16);
         int myAlly = cb->Game_getTeamAllyTeam(aiId, team);
-        auto shareOne = [&](int resId, float minAmount) -> bool {
+        auto shareOne = [&](int resId, float minAmount, const char* resName) -> bool {
             float cur = cb->Economy_getCurrent(aiId, resId);
             float store = cb->Economy_getStorage(aiId, resId);
-            if (store <= 1.0f || cur < store * 0.72f) return false;
+            if (store <= 1.0f) return false;
+            bool overflow = cur >= store * 0.72f;
+            bool emergencyDonor = cur >= store * 0.50f;
+            if (!overflow && !emergencyDonor) return false;
             int bestTeam = -1;
             float bestCur = 1e30f, bestStore = 0.0f;
             for (int t = 0; t < nTeams; ++t) {
@@ -7433,11 +7436,23 @@ public:
                 float ac = cb->Game_getTeamResourceCurrent(aiId, t, resId);
                 float as = cb->Game_getTeamResourceStorage(aiId, t, resId);
                 if (as <= 1.0f || ac < 0.0f) continue;
-                if (ac >= as * 0.50f || ac >= cur * 0.70f) continue;
-                if (ac < bestCur) { bestCur = ac; bestStore = as; bestTeam = t; }
+                bool critical = ac < as * 0.15f;
+                if (overflow) {
+                    if (ac >= as * 0.50f || ac >= cur * 0.70f) continue;
+                } else {
+                    // Emergency-only donor: give just enough to a critically
+                    // starved ally while preserving our own working reserve.
+                    if (!critical || ac >= cur * 0.55f) continue;
+                }
+                if (ac < bestCur) {
+                    bestCur = ac; bestStore = as; bestTeam = t;
+                }
             }
             if (bestTeam < 0) return false;
-            float amount = std::min(store * 0.25f, cur - store * 0.55f);
+            float reserve = overflow ? store * 0.55f : store * 0.45f;
+            if (cur <= reserve + 1.0f) return false;
+            float cap = overflow ? store * 0.25f : store * 0.15f;
+            float amount = std::min(cap, cur - reserve);
             amount = std::min(amount, bestStore - bestCur);
             if (amount < minAmount) return false;
             SSendResourcesCommand cmd{};
@@ -7445,13 +7460,22 @@ public:
             cmd.amount = amount;
             cmd.receivingTeamId = bestTeam;
             cmd.ret_isExecuted = false;
-            cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
-                                     COMMAND_SEND_RESOURCES, &cmd);
-            return true;
+            if (cb->Engine_handleCommand(aiId, COMMAND_TO_ID_ENGINE, -1,
+                                         COMMAND_SEND_RESOURCES, &cmd) == 0) {
+                char shb[190];
+                std::snprintf(shb, sizeof(shb),
+                              "resource share: %s %.0f -> team=%d %s",
+                              resName, amount, bestTeam,
+                              overflow ? "overflow" : "critical");
+                log(shb);
+                return true;
+            }
+            return false;
         };
-        // Gently share overflow with an allied AI that is much poorer.
-        shareOne(metalId, 25.0f);
-        shareOne(energyId, 150.0f);
+        // Share overflow freely, and help a critically starved ally even from a
+        // moderate reserve.
+        shareOne(metalId, 25.0f, "metal");
+        shareOne(energyId, 150.0f, "energy");
     }
 
     void runStrategic() {
