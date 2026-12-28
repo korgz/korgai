@@ -64,6 +64,7 @@ EVENT_MARKERS = {
     "coastal_defense": "KorgAI: coastal defense:",
     "lrpc_target": "KorgAI: lrpc target:",
     "repair_priority": "KorgAI: repair priority:",
+    "strategic_defer": "KorgAI: strategic defer:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

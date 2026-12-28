@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.21";
+static constexpr const char* KORGAI_VERSION = "0.6.22";
 
 class KorgAI {
 public:
@@ -246,6 +246,7 @@ public:
     int lastCoastalLogFrame = -100000;
     int lastLrpcTargetLogFrame = -100000;
     int lastRepairPriorityLogFrame = -100000;
+    int lastStrategicDeferLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3932,6 +3933,14 @@ public:
         float eUsage = cb->Economy_getUsage ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
         float eStorage = cb->Economy_getStorage ? cb->Economy_getStorage(aiId, energyId) : 0.0f;
         bool inDanger = underAttack();
+        bool groundThreatNearBase = false;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAir) continue;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 2200.0f) {
+                groundThreatNearBase = true;
+                break;
+            }
+        }
         bool energyLow = (eIncome < eUsage + 0.5f) || (eStorage > 0.0f && eCur < eStorage * 0.25f);
         bool powerDeficit = energyLow && (eIncome < eUsage * 1.12f + 4.0f);
         int enemyAir = countEnemyAir();
@@ -6236,7 +6245,8 @@ public:
                 assigned = tryNavalFactory(b);
                 if (assigned) pendNavalFactory++;
             }
-            if (!assigned && (nGant + pendGant) < desiredGant) {
+            if (!assigned && !groundThreatNearBase &&
+                (nGant + pendGant) < desiredGant) {
                 assigned = tryGantry(b);
                 if (assigned) pendGant++;
             }
@@ -6382,6 +6392,20 @@ public:
                                   canBuilderBuild(b.def, advMexDef);
                 bool wantMex = nFactory >= 1 && nMex + pendMex < earlyMexTarget;
 
+                bool deferStrategic = groundThreatNearBase;
+                if (deferStrategic &&
+                    (nukeGap > 0 || lrpcGap > 0 || fusionGap > 0 ||
+                     advFusionGap > 0 || (nGant + pendGant) < desiredGant) &&
+                    frame - lastStrategicDeferLogFrame >= 600) {
+                    lastStrategicDeferLogFrame = frame;
+                    char sdbuf[190];
+                    std::snprintf(sdbuf, sizeof(sdbuf),
+                                  "strategic defer: ground threat near base (nuke=%d lrpc=%d fusion=%d gantry=%d)",
+                                  nukeGap, lrpcGap, fusionGap,
+                                  std::max(0, desiredGant - (nGant + pendGant)));
+                    log(sdbuf);
+                }
+
                 struct Job { int id; float score; };
                 std::vector<Job> jobs;
                 auto addJob = [&](int id, float score) {
@@ -6450,7 +6474,8 @@ public:
                     addJob(7, mkScore(s * ef * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Power));
                 }
-                if (fusionGap > 0 && (nAdvEnergy + pendAdvEnergy) >= 1) {
+                if (fusionGap > 0 && !deferStrategic &&
+                    (nAdvEnergy + pendAdvEnergy) >= 1) {
                     float s = 55.0f + float(fusionGap) * 34.0f +
                               ((energyLow || powerDeficit) ? 300.0f : 0.0f);
                     float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
@@ -6459,7 +6484,7 @@ public:
                     addJob(8, mkScore(s * ef * spendProfile.economy,
                                       ecoX, ecoZ, WorkerRole::Power));
                 }
-                if (advFusionGap > 0) {
+                if (advFusionGap > 0 && !deferStrategic) {
                     float s = 75.0f + float(advFusionGap) * 45.0f +
                               ((energyLow || powerDeficit) ? 320.0f : 0.0f);
                     float walk = dist2D(b.x, b.z, ecoX, ecoZ) /
@@ -6473,11 +6498,11 @@ public:
                     float s = 35.0f + float(antiGap) * 24.0f;
                     addJob(9, mkScore(s, facX, facZ, WorkerRole::Support));
                 }
-                if (lrpcGap > 0) {
+                if (lrpcGap > 0 && !deferStrategic) {
                     float s = 35.0f + float(lrpcGap) * 24.0f;
                     addJob(10, mkScore(s, facX, facZ, WorkerRole::Support));
                 }
-                if (nukeGap > 0) {
+                if (nukeGap > 0 && !deferStrategic) {
                     float s = 30.0f + float(nukeGap) * 22.0f;
                     addJob(11, mkScore(s, facX, facZ, WorkerRole::Support));
                 }
