@@ -1231,7 +1231,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.25/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.26/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5028,6 +5028,56 @@ int main() {
     std::printf("nano-repair scenario: targetShield=%d logged=%d bad=%d\n",
                 int(repairedShield94), int(nanoLog94), g.badCommands);
     ok = ok && ok94;
+
+    // Scenario 95: forward field reclaim. A constructor standing far from home
+    // near reclaimable features clears them before taking another market job.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.features.clear();
+    g.features[950] = {950, 1, 3700.0f, 2550.0f, true, 80.0f, 1.0f, -1};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid95 = 9500;
+        auto seed95 = [&](int def, float x, float z, int team = 1) {
+            Unit u; u.id = nid95++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[u.id] = u; else g.enemyUnits[u.id] = u;
+        };
+        seed95(3, 500.0f, 320.0f);
+        seed95(13, 720.0f, 340.0f);
+        for (int i = 0; i < 4; ++i)
+            seed95(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 8; ++i)
+            seed95(4, 950.0f + (i % 4) * 65.0f, 450.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 5; ++i)
+            seed95(31, 1250.0f + (i % 3) * 65.0f, 450.0f + (i / 3) * 65.0f);
+        for (int i = 0; i < 12; ++i)
+            seed95(16, 1450.0f + (i % 4) * 50.0f, 700.0f + (i / 4) * 50.0f);
+        for (int i = 0; i < 11; ++i)
+            seed95(23, 1650.0f + (i % 4) * 65.0f, 1000.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 9; ++i)
+            seed95(7, 750.0f + (i % 3) * 75.0f, 1050.0f + (i / 3) * 75.0f);
+        seed95(12, 550.0f, 500.0f);
+        seed95(30, 900.0f, 1300.0f);
+        for (int i = 0; i < 4; ++i)
+            seed95(39, 300.0f + i * 75.0f, 850.0f);
+        Unit farCtor = {9590, 5, 3500.0f, 50.0f, 2450.0f, false, -1, 100.0f, 100.0f, 1};
+        g.units[farCtor.id] = farCtor;
+    }
+    if (pinit(95, &cb) != 0) { std::printf("init95 failed\n"); return 1; }
+    SInitEvent initEvent95{95, &cb, false};
+    pevent(95, EVENT_INIT, &initEvent95);
+    runFrames(95, 120);
+    pevent(95, EVENT_RELEASE, &rel);
+    prelease(95);
+    bool fieldLog95 = g.logText.find("field reclaim:") != std::string::npos;
+    bool ok95 = g.badCommands == 0 && fieldLog95 && g.reclaimOrders >= 1;
+    std::printf("field-reclaim scenario: reclaim=%d logged=%d bad=%d\n",
+                g.reclaimOrders, int(fieldLog95), g.badCommands);
+    ok = ok && ok95;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

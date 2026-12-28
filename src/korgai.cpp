@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.25";
+static constexpr const char* KORGAI_VERSION = "0.6.26";
 
 class KorgAI {
 public:
@@ -248,6 +248,7 @@ public:
     int lastRepairPriorityLogFrame = -100000;
     int lastStrategicDeferLogFrame = -100000;
     int lastNanoRepairLogFrame = -100000;
+    int lastFieldReclaimLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3621,10 +3622,26 @@ public:
 
     bool tryReclaim(const UnitInfo& builder, bool energyLow, std::vector<int>& usedFeatures) {
         if (!cb->getFeaturesIn || !cb->Feature_getDef || !cb->Feature_getPosition) return false;
-        float center[3] = {home[0], home[1], home[2]};
-        int featureIds[64];
-        int n = cb->getFeaturesIn(aiId, center, 1600.0f, false, featureIds, 64);
-        n = std::clamp(n, 0, 64);
+        std::vector<int> featureList;
+        auto gatherFeatures = [&](float cx, float cz, float radius) {
+            float center[3] = {cx,
+                               cb->Map_getElevationAt
+                                   ? cb->Map_getElevationAt(aiId, cx, cz) : home[1],
+                               cz};
+            int featureIds[128];
+            int n = cb->getFeaturesIn(aiId, center, radius, false, featureIds, 128);
+            n = std::clamp(n, 0, 128);
+            for (int i = 0; i < n; ++i) {
+                int fid = featureIds[i];
+                if (std::find(featureList.begin(), featureList.end(), fid) ==
+                    featureList.end())
+                    featureList.push_back(fid);
+            }
+        };
+        gatherFeatures(home[0], home[2], 1600.0f);
+        bool farField = dist2D(builder.x, builder.z, home[0], home[2]) > 1200.0f;
+        if (farField) gatherFeatures(builder.x, builder.z, 900.0f);
+        int n = int(featureList.size());
         // Resource-need weighting: energy reclaim matters most when power is
         // short; metal reclaim matters when metal stalls or storage is low.
         float mCur = cb->Economy_getCurrent ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
@@ -3637,8 +3654,9 @@ public:
         bool powerLow = energyLow || (eSto > 0.0f && eCur < eSto * 0.25f);
         int bestId = -1;
         float bestD = 1e30f;
+        float bestX = 0.0f, bestZ = 0.0f;
         for (int i = 0; i < n; ++i) {
-            int fid = featureIds[i];
+            int fid = featureList[size_t(i)];
             if (std::find(usedFeatures.begin(), usedFeatures.end(), fid) != usedFeatures.end()) continue;
             if (featureOrderCooling(fid)) continue;
             // Use the FeatureDef-level callback (present in all supported
@@ -3663,12 +3681,24 @@ public:
             else if (e > 0.01f) score -= 100.0f + std::min(120.0f, e * 1.5f);
             if (metalLow && m > 0.01f) score -= 450.0f + std::min(250.0f, m * 8.0f);
             else if (m > 0.01f) score -= 120.0f + std::min(100.0f, m * 3.0f);
-            if (score < bestD) { bestD = score; bestId = fid; }
+            if (score < bestD) {
+                bestD = score; bestId = fid;
+                bestX = pos[0]; bestZ = pos[2];
+            }
         }
         if (bestId < 0) return false;
         if (!issueReclaimFeature(builder.id, bestId)) return false;
         usedFeatures.push_back(bestId);
         markFeatureOrder(bestId);
+        if (farField && frame - lastFieldReclaimLogFrame >= 300) {
+            lastFieldReclaimLogFrame = frame;
+            char frbuf[190];
+            std::snprintf(frbuf, sizeof(frbuf),
+                          "field reclaim: %s#%d -> feature#%d at (%.0f,%.0f)",
+                          defName(builder.def).c_str(), builder.id,
+                          bestId, bestX, bestZ);
+            log(frbuf);
+        }
         return true;
     }
 
@@ -6276,6 +6306,45 @@ public:
                     if (critical) { criticalDamaged = &u; break; }
                 }
                 if (criticalDamaged && tryRepair(b, energyLow, usedRepairs))
+                    assigned = true;
+            }
+
+            // Forward field reclaim: a constructor standing near reclaimable
+            // field features far from home clears them before taking a new
+            // market job.
+            if (!assigned && openingDone &&
+                dist2D(b.x, b.z, home[0], home[2]) > 1200.0f &&
+                cb->getFeaturesIn && cb->Feature_getDef && cb->Feature_getPosition) {
+                float c[3] = {b.x,
+                              cb->Map_getElevationAt
+                                  ? cb->Map_getElevationAt(aiId, b.x, b.z) : home[1],
+                              b.z};
+                int fids[32];
+                int nf = cb->getFeaturesIn(aiId, c, 700.0f, false, fids, 32);
+                nf = std::clamp(nf, 0, 32);
+                bool nearReclaim = false;
+                for (int i = 0; i < nf; ++i) {
+                    int fid = fids[i];
+                    if (featureOrderCooling(fid)) continue;
+                    if (cb->Feature_getReclaimLeft &&
+                        cb->Feature_getReclaimLeft(aiId, fid) <= 0.05f)
+                        continue;
+                    int fdef = cb->Feature_getDef(aiId, fid);
+                    if (fdef < 0) continue;
+                    if (cb->FeatureDef_isReclaimable &&
+                        !cb->FeatureDef_isReclaimable(aiId, fdef))
+                        continue;
+                    if (cb->FeatureDef_getContainedResource && metalId >= 0) {
+                        float m = cb->FeatureDef_getContainedResource(aiId, fdef, metalId);
+                        float e = energyId >= 0
+                                      ? cb->FeatureDef_getContainedResource(aiId, fdef, energyId)
+                                      : 0.0f;
+                        if (m <= 0.01f && e <= 0.01f) continue;
+                    }
+                    nearReclaim = true;
+                    break;
+                }
+                if (nearReclaim && tryReclaim(b, energyLow, usedFeatures))
                     assigned = true;
             }
 

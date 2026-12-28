@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.25
+Version: 0.6.26
 Project: `korgai/`
-Package: `dist/korgai-v0.6.25.zip`
+Package: `dist/korgai-v0.6.26.zip`
 
 ## Current build (already in the zip)
 
@@ -75,6 +75,7 @@ Package: `dist/korgai-v0.6.25.zip`
 - [x] v0.6.23: fighter intercept priority for enemy bombers/heavy aircraft and nukes
 - [x] v0.6.24: mass enemy air (4+) triggers early 3:00 T2 emergency gate
 - [x] v0.6.25: nano towers repair damaged nearby critical buildings when idle
+- [x] v0.6.26: forward field reclaim around far constructors + pre-market field reclaim preemption
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -160,7 +161,7 @@ Package: `dist/korgai-v0.6.25.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.25.zip
+   dist/korgai-v0.6.26.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -487,4 +488,6 @@ Package: `dist/korgai-v0.6.25.zip`
   93rd air-tech-urgency scenario (93 total).
 - v0.6.25: nano repair pass: idle nano towers repair damaged nearby buildings prioritizing
   critical/hurt targets; nano repair log/analyzer; 94th nano-repair scenario (94 total).
+- v0.6.26: field economy pass: reclaim search includes far builder local field, preempt optional
+  jobs for nearby field features, log/analyzer, 95th field-reclaim scenario (95 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

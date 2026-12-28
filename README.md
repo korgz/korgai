@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.25**
+Version: **0.6.26**
 
 Short name: **KorgAI**
 
@@ -214,6 +214,9 @@ Short name: **KorgAI**
 - **Nano tower repair fallback:** when a nano tower has no unfinished construction in range,
   it repairs damaged nearby buildings, prioritizing critical structures and heavily damaged
   targets. Logs `nano repair: <tower> -> <target> hp=...%`.
+- **Forward field reclaim:** constructors standing far from home near reclaimable field
+  features clear them before taking another market job; reclaim search includes the builder's
+  local field in addition to the home area. Logs `field reclaim: <builder> -> feature#<id> at (...)`.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -380,13 +383,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.25/` — built AI files
-- `dist/korgai-v0.6.25.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.26/` — built AI files
+- `dist/korgai-v0.6.26.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.25.zip` somewhere.
+2. Extract `dist/korgai-v0.6.26.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -394,7 +397,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.25\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.26\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -419,22 +422,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.25` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.26` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.25\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.26\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.25` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.26` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.25\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.26\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.25**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.26**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.25-0.6.25>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.26-0.6.26>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1079,6 +1082,12 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.26 forward field reclaim:
+  - Reclaim scanning covers both the home area and a far builder's local field; idle far
+    constructors near valuable reclaimable features clear them before optional market jobs.
+  - Logs `field reclaim: ...`; analyzer reports `field_reclaim`; added 95th field-reclaim
+    scenario; all 95 pass; warning-clean.
+
 - v0.6.25 nano tower repair fallback:
   - Nano towers with no unfinished construction in range scan damaged nearby assets, scoring by
     missing health and critical structure value, and issue repair orders before falling back to
@@ -1478,7 +1487,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs ninety-four fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs ninety-five fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).
