@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.31";
+static constexpr const char* KORGAI_VERSION = "0.6.32";
 
 class KorgAI {
 public:
@@ -8992,6 +8992,13 @@ public:
                             d.role == UnitRole::Heavy ||
                             d.role == UnitRole::AntiAir)
                             score -= 160.0f;
+                    }
+                    // Unarmed but strategically decisive structures are still
+                    // worth focusing: shields open up the enemy cluster, and
+                    // nukes/anti-nukes change the strategic exchange.
+                    if (!e.isEconomy) {
+                        if (d.shieldRadius > 1.0f) score -= 800.0f;
+                        if (e.isNuke || e.isAntiNuke) score -= 800.0f;
                     }
                 }
                 if (!armed) score += 260.0f;

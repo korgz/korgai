@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.31/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.32/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5334,6 +5334,44 @@ int main() {
     std::printf("energy-stall-production scenario: lowE=%d highE=%d bad=%d\n",
                 lowEnergy100, highEnergy100, g.badCommands);
     ok = ok && ok100;
+
+    // Scenario 101: ground focus prioritizes strategic structures. A squad
+    // must focus an enemy shield generator slightly farther than an enemy
+    // assault unit instead of only the nearest armed defender.
+    g = World{};
+    setupDefs();
+    g.mapW = 10000.0f; g.mapH = 8000.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed101 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed101(10100 + i, 18, 5280.0f + (i % 2) * 35.0f,
+                    4180.0f + (i / 2) * 35.0f, 1);
+        seed101(10190, 18, 6000.0f, 4500.0f, 2); // armed assault
+        seed101(10191, 70, 6060.0f, 4500.0f, 2); // slightly farther shield
+    }
+    if (pinit(101, &cb) != 0) { std::printf("init101 failed\n"); return 1; }
+    SInitEvent initEvent101{101, &cb, false};
+    pevent(101, EVENT_INIT, &initEvent101);
+    runFrames(101, 180);
+    pevent(101, EVENT_RELEASE, &rel);
+    prelease(101);
+    int hitShield101 = 0, hitAssault101 = 0;
+    auto hs101 = g.attackTargetCounts.find(10191);
+    if (hs101 != g.attackTargetCounts.end()) hitShield101 = hs101->second;
+    auto ha101 = g.attackTargetCounts.find(10190);
+    if (ha101 != g.attackTargetCounts.end()) hitAssault101 = ha101->second;
+    bool ok101 = g.badCommands == 0 && hitShield101 >= 1 &&
+                 hitShield101 > hitAssault101;
+    std::printf("ground-focus-strategic scenario: shieldHits=%d assaultHits=%d bad=%d\n",
+                hitShield101, hitAssault101, g.badCommands);
+    ok = ok && ok101;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
