@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.7**
+Version: **0.6.8**
 
 Short name: **KorgAI**
 
@@ -148,6 +148,11 @@ Short name: **KorgAI**
   (`air intercept: ...`), even while bombers are held by AA risk. Nuke target selection discounts
   clusters covered by enemy anti-nuke installations (`strategic target: nuke ...`) so missiles are
   aimed at interceptable-free high-value clusters instead of the largest guarded one.
+- **Shield network:** discovers shield generators from public `UnitDef_getShieldDef` /
+  `WeaponDef_isShield` / `WeaponDef_Shield_getRadius` callbacks and scores candidate anchors
+  (factory cluster, economy cluster, home, threat-facing approach point) by the uncovered
+  important-building value inside the shield's actual radius. Extra shields spread to uncovered
+  economy/approach buildings instead of stacking on the factory, and log `shield placement: ...`.
 - **Air response + air branch:** flying enemies are detected with `UnitDef_isAbleToFly`; dedicated
   AA units are produced and static AA is built when enemy aircraft are seen, or one spare tower
   appears after the T2 transition in quiet games. KorgAI detects the T1/T2 air plants from their
@@ -314,13 +319,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.7/` — built AI files
-- `dist/korgai-v0.6.7.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.8/` — built AI files
+- `dist/korgai-v0.6.8.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.7.zip` somewhere.
+2. Extract `dist/korgai-v0.6.8.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -328,7 +333,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.7\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.8\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -353,22 +358,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.7` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.8` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.7\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.8\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.7` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.8` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.7\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.8\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.7**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.8**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.7-0.6.7>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.8-0.6.8>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1013,6 +1018,15 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.8 shield network:
+  - Shield generator callbacks are mocked in the harness and T2 builders can build the shield.
+  - `tryShield` scores factory/economy/home/threat-approach anchor candidates by uncovered
+    important-building value within the discovered shield radius; already-covered buildings do
+    not attract extra shields.
+  - Logs throttled `shield placement: anchor=(...) score=... radius=... shields=...`.
+  - Analyzer reports `shield_placement`.
+  - Added 77th shield-network scenario; all 77 pass; warning-clean.
+
 - v0.6.7 measurement cleanup:
   - Split lifetime command counters in `metrics` (structure vs factory orders, reclaim, repair,
     guard, move, stop, stockpile, launch, fight, losses, peak units/combat/builders/enemies/air,
@@ -1291,7 +1305,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-six fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs seventy-seven fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

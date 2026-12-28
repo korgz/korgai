@@ -36,6 +36,7 @@ struct UnitDef {
     float maxWater = 0.0f;
     bool resurrect = false;
     int xsize = 4, zsize = 4;
+    float shieldRadius = 0.0f;
 };
 
 struct Unit {
@@ -727,6 +728,15 @@ bool fakeDefAir(int, int id) {
     auto it = g.defs.find(id);
     return it != g.defs.end() && it->second.air;
 }
+int fakeDefShieldDef(int, int id) {
+    auto it = g.defs.find(id);
+    return (it != g.defs.end() && it->second.shieldRadius > 1.0f) ? 700 + id : -1;
+}
+bool fakeWeaponIsShield(int, int wd) { return wd >= 700; }
+float fakeWeaponShieldRadius(int, int wd) {
+    auto it = g.defs.find(wd - 700);
+    return (wd >= 700 && it != g.defs.end()) ? it->second.shieldRadius : 0.0f;
+}
 bool fakeDefAssist(int, int id) {
     auto it = g.defs.find(id);
     return it != g.defs.end() && it->second.assist;
@@ -972,6 +982,9 @@ void fillCallback(SSkirmishAICallback& cb) {
     cb.UnitDef_getBuildOptions = fakeDefBuilds;
     cb.UnitDef_getHealth = fakeDefHealth;
     cb.UnitDef_isAbleToFly = fakeDefAir;
+    cb.UnitDef_getShieldDef = fakeDefShieldDef;
+    cb.WeaponDef_isShield = fakeWeaponIsShield;
+    cb.WeaponDef_Shield_getRadius = fakeWeaponShieldRadius;
     cb.UnitDef_isAbleToAssist = fakeDefAssist;
     cb.UnitDef_getBuildDistance = fakeDefBuildDistance;
     cb.UnitDef_getBuildSpeed = fakeDefBuildSpeed;
@@ -1137,6 +1150,10 @@ void setupDefs() {
     g.defs[1].builds.push_back(59);
     g.defs[5].builds.push_back(58);
     g.defs[5].builds.push_back(59);
+    // Shield generator (T2 defensive building).
+    g.defs[70] = {"armguard", 1200, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[70].health = 2500.0f; g.defs[70].shieldRadius = 350.0f;
+    g.defs[39].builds.push_back(70);
     g.features[500] = {500, 1, 1300.0f, 900.0f, true, 20.0f, 1.0f, -1};
     g.features[501] = {501, 2, 460.0f, 440.0f, false, 0.0f, 1.0f, 6};
     // Representative build power for builder/plant defs.
@@ -1199,7 +1216,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.7/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.8/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4154,6 +4171,72 @@ int main() {
                 int(metricsLine76), int(perfSlice76), structureOrders76,
                 peakUnits76, ticks76, losses76, g.badCommands);
     ok = ok && ok76;
+
+    // Scenario 77: shield network. Shield-generator callback discovery must
+    // produce a front-oriented shield covering base value, log the placement,
+    // and add a second shield only where additional buildings remain uncovered.
+    g = World{};
+    setupDefs();
+    g.defs[69] = {"armart", 200, 0, 18.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[69].health = 180.0f;
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 260.0f; g.energyIncome = 1000.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid77 = 7700;
+        auto seed77 = [&](int def, float x, float z) {
+            Unit u; u.id = nid77++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed77(3, 500.0f, 300.0f);
+        seed77(13, 750.0f, 320.0f);
+        for (int i = 0; i < 4; ++i)
+            seed77(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 8; ++i)
+            seed77(4, 1000.0f + (i % 4) * 70.0f, 400.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 5; ++i)
+            seed77(31, 1250.0f + (i % 3) * 70.0f, 450.0f + (i / 3) * 70.0f);
+        for (int i = 0; i < 12; ++i)
+            seed77(16, 1450.0f + (i % 4) * 55.0f, 650.0f + (i / 4) * 55.0f);
+        for (int i = 0; i < 11; ++i)
+            seed77(23, 1650.0f + (i % 4) * 70.0f, 950.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 9; ++i)
+            seed77(7, 700.0f + (i % 3) * 80.0f, 1000.0f + (i / 3) * 80.0f);
+        seed77(12, 550.0f, 500.0f);
+        seed77(30, 900.0f, 1250.0f);
+        for (int i = 0; i < 4; ++i)
+            seed77(39, 300.0f + i * 80.0f, 800.0f);
+        for (int i = 0; i < 2; ++i)
+            seed77(5, 300.0f + i * 60.0f, 1150.0f);
+        // Enemy artillery to the east activates the shield requirement and
+        // gives the approach vector a clear eastward direction.
+        Unit art;
+        art.id = 7790; art.def = 69; art.x = 3400.0f; art.y = 50.0f; art.z = 2200.0f;
+        art.maxHealth = g.defs[69].health; art.health = art.maxHealth; art.team = 2;
+        g.enemyUnits[art.id] = art;
+    }
+    if (pinit(77, &cb) != 0) { std::printf("init77 failed\n"); return 1; }
+    SInitEvent initEvent77{77, &cb, false};
+    pevent(77, EVENT_INIT, &initEvent77);
+    runFrames(77, 1800);
+    pevent(77, EVENT_RELEASE, &rel);
+    prelease(77);
+    int shields77 = 0;
+    float maxShieldX77 = 0.0f;
+    for (auto& kv : g.units) {
+        if (kv.second.def == 70) {
+            shields77++;
+            maxShieldX77 = std::max(maxShieldX77, kv.second.x);
+        }
+    }
+    bool shieldLog77 = g.logText.find("shield placement:") != std::string::npos;
+    bool ok77 = g.badCommands == 0 && shields77 >= 1 && shieldLog77 &&
+                maxShieldX77 > 500.0f;
+    std::printf("shield-network scenario: shields=%d maxX=%.0f logged=%d bad=%d\n",
+                shields77, maxShieldX77, int(shieldLog77), g.badCommands);
+    ok = ok && ok77;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

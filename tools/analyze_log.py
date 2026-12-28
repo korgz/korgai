@@ -52,6 +52,7 @@ EVENT_MARKERS = {
     "defense_lane": "KorgAI: defense lane:",
     "air_intercept": "KorgAI: air intercept:",
     "strategic_target": "KorgAI: strategic target: nuke",
+    "shield_placement": "KorgAI: shield placement:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

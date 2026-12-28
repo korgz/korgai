@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.7
+Version: 0.6.8
 Project: `korgai/`
-Package: `dist/korgai-v0.6.7.zip`
+Package: `dist/korgai-v0.6.8.zip`
 
 ## Current build (already in the zip)
 
@@ -55,6 +55,8 @@ Package: `dist/korgai-v0.6.7.zip`
       intercepts; anti-nuke-aware strategic nuke target selection and logging
 - [x] v0.6.7: split lifetime command/peak/tick metrics line; per-tick perf slice averages with
       collection stage; analyzer status-schema fix plus metrics/perf parsing
+- [x] v0.6.8: shield generator discovery/callbacks and uncovered-value shield-network placement
+      with threat-facing anchors and shield placement log
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -140,7 +142,7 @@ Package: `dist/korgai-v0.6.7.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.7.zip
+   dist/korgai-v0.6.8.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -417,4 +419,8 @@ Package: `dist/korgai-v0.6.7.zip`
   counts, losses, peaks and lifetime tick timing; perf slices include collect phase and log
   per-tick averages with sample count; fixed outdated analyzer status schema and added metrics/perf
   parsing; 76th metrics-cleanup scenario (76 total).
+- v0.6.8: shield-network pass: public shield callbacks mock coverage; tryShield scores factory/
+  economy/home/approach anchors by uncovered protected building value within discovered radius,
+  spreads extra shields and logs shield placement; analyzer marks shield_placement; 77th
+  shield-network scenario (77 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

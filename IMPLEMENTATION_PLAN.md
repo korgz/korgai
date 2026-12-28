@@ -94,8 +94,8 @@ copied and no external AI names are referenced in the shipped AI.
 
 - [x] Coordinated air wings: mass, strike economy/AA gaps, return/regroup.
 - [x] Water shipyard/defense/air response on relevant maps.
-- [x] Nuke salvo timing, anti-nuke stockpile, LRPC battery focus and jammers
-      (shields still future).
+- [x] Nuke salvo timing, anti-nuke stockpile, LRPC battery focus, jammers and
+      uncovered-value shield-network placement (front/economy/approach anchors).
 - [x] Public-callback ally coordination: duplicate extractor races, allied
       nanoframe yields and placement keep-out around friendly/ally units.
 - [x] Counter-strategy profiles against strong economic/tech opponents.

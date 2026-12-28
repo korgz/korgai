@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.7";
+static constexpr const char* KORGAI_VERSION = "0.6.8";
 
 class KorgAI {
 public:
@@ -232,6 +232,7 @@ public:
     int lastDefenseLaneLogFrame = -100000;
     int lastAirInterceptLogFrame = -100000;
     int lastStrategicTargetLogFrame = -100000;
+    int lastShieldLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -5294,13 +5295,116 @@ public:
         auto tryShield = [&](const UnitInfo& builder) -> bool {
             if (shieldDef < 0 || !canBuilderBuild(builder.def, shieldDef)) return false;
             if (frame < strategicRetryFrame) return false;
-            float x = 0, z = 0;
+            float shieldR = 350.0f;
+            if (auto sdit = defs.find(shieldDef); sdit != defs.end() &&
+                sdit->second.shieldRadius > 1.0f)
+                shieldR = sdit->second.shieldRadius;
+            // Score candidate shield anchors by uncovered important-building
+            // value inside the actual discovered shield radius. Already-covered
+            // buildings do not pull extra shields, so later shields spread to
+            // the economy block or the threat-facing approach instead of
+            // stacking on the factory.
+            auto uncoveredValue = [&](float cx, float cz) -> float {
+                float total = 0.0f;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt || u.def == shieldDef) continue;
+                    auto udit = defs.find(u.def);
+                    if (udit == defs.end() || udit->second.speed > 1.0f) continue;
+                    if (dist2D(u.x, u.z, cx, cz) > shieldR * 0.92f) continue;
+                    bool covered = false;
+                    for (const UnitInfo& v : ownUnits) {
+                        if (v.beingBuilt || v.def != shieldDef) continue;
+                        if (dist2D(v.x, v.z, u.x, u.z) <= shieldR * 0.92f) {
+                            covered = true; break;
+                        }
+                    }
+                    if (!covered) {
+                        for (const Pending& q : pending) {
+                            if (q.kind == 21 && q.defId == shieldDef &&
+                                dist2D(q.x, q.z, u.x, u.z) <= shieldR * 0.92f) {
+                                covered = true; break;
+                            }
+                        }
+                    }
+                    if (covered) continue;
+                    float w = std::max(40.0f, udit->second.costMetal);
+                    if (u.isFactory || u.isExtractor) w *= 1.35f;
+                    if (u.def == nukeDef || u.def == lrpcDef ||
+                        u.def == antinukeDef || u.def == fusionDef ||
+                        u.def == advancedFusionDef)
+                        w *= 1.25f;
+                    total += w;
+                }
+                return total;
+            };
+            struct ShieldCand { float x, z, score; };
+            std::vector<ShieldCand> c1;
+            auto addShieldCand = [&](float cx, float cz) {
+                cx = std::clamp(cx, 180.0f, mapW - 180.0f);
+                cz = std::clamp(cz, 180.0f, mapH - 180.0f);
+                for (const ShieldCand& e : c1) {
+                    if (dist2D(e.x, e.z, cx, cz) < 140.0f) return;
+                }
+                c1.push_back({cx, cz, uncoveredValue(cx, cz)});
+            };
             float facX = home[0], facZ = home[2];
+            float ecoX = home[0], ecoZ = home[2];
             bool haveFac = factoryClusterAnchor(facX, facZ);
-            bool found = haveFac &&
-                         findBuildSpotAround(facX, facZ, shieldDef, 120.0f, x, z,
-                                             140.0f, 700.0f, 60.0f, 90.0f);
-            if (!found) found = findBuildSpot(shieldDef, 120.0f, x, z, 160.0f, 2400.0f);
+            bool haveEco = economyClusterAnchor(ecoX, ecoZ);
+            if (haveFac) addShieldCand(facX, facZ);
+            if (haveEco) addShieldCand(ecoX, ecoZ);
+            addShieldCand(home[0], home[2]);
+            // Threat/approach-facing candidate between the base and the
+            // weighted visible enemy vector / recent attack origins.
+            float vx = 0.0f, vz = 0.0f, vw = 0.0f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.radarOnly || e.isEconomy || e.isConstructor || e.isExtractor)
+                    continue;
+                float d = dist2D(home[0], home[2], e.x, e.z);
+                if (d < 150.0f || d > 6500.0f) continue;
+                float w = std::min(1800.0f, std::max(20.0f, e.power));
+                if (e.role == UnitRole::Artillery || e.role == UnitRole::Heavy)
+                    w *= 1.4f;
+                vx += (e.x - home[0]) / d * w;
+                vz += (e.z - home[2]) / d * w;
+                vw += w;
+            }
+            for (const AttackOrigin& o : attackOrigins) {
+                if (frame - o.frame > 3600) continue;
+                float d = dist2D(home[0], home[2], o.x, o.z);
+                if (d < 150.0f || d > 6500.0f) continue;
+                float rec = 1.0f - std::clamp(float(frame - o.frame) / 3600.0f, 0.0f, 1.0f);
+                float w = 250.0f * rec * o.weight;
+                vx += (o.x - home[0]) / d * w;
+                vz += (o.z - home[2]) / d * w;
+                vw += w;
+            }
+            float vl = std::sqrt(vx * vx + vz * vz);
+            if (vl > 0.01f) {
+                float dx = vx / vl, dz = vz / vl;
+                float bx = haveFac ? facX : home[0];
+                float bz = haveFac ? facZ : home[2];
+                addShieldCand(bx + dx * shieldR * 0.55f,
+                              bz + dz * shieldR * 0.55f);
+            }
+            std::sort(c1.begin(), c1.end(), [](const ShieldCand& a, const ShieldCand& b) {
+                return a.score > b.score;
+            });
+            float x = 0, z = 0;
+            float bestScore = -1.0f;
+            bool found = false;
+            for (const ShieldCand& c : c1) {
+                float tx = 0, tz = 0;
+                bool ok = findBuildSpotAround(c.x, c.z, shieldDef, 120.0f, tx, tz,
+                                              130.0f, 650.0f, 60.0f, 90.0f);
+                if (!ok) continue;
+                if (!found || c.score > bestScore) {
+                    found = true; x = tx; z = tz; bestScore = c.score;
+                }
+                if (found && bestScore > 0.0f) break;
+            }
+            if (!found)
+                found = findBuildSpot(shieldDef, 120.0f, x, z, 160.0f, 2400.0f);
             if (!found) {
                 strategicRetryFrame = frame + 90;
                 return false;
@@ -5308,6 +5412,15 @@ public:
             bool firstShield = (nShield == 0 && nShieldPending == 0);
             if (!issueBuild(builder.id, shieldDef, x, z, false, firstShield)) return false;
             pending.push_back({shieldDef, x, z, frame, -1, 21, builder.id});
+            if (frame - lastShieldLogFrame >= 300) {
+                lastShieldLogFrame = frame;
+                char shbuf[190];
+                std::snprintf(shbuf, sizeof(shbuf),
+                              "shield placement: anchor=(%.0f,%.0f) score=%.0f radius=%.0f shields=%d",
+                              x, z, std::max(0.0f, bestScore), shieldR,
+                              nShield + nShieldPending + 1);
+                log(shbuf);
+            }
             return true;
         };
 
