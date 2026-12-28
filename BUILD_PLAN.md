@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.37
+Version: 0.6.38
 Project: `korgai/`
-Package: `dist/korgai-v0.6.37.zip`
+Package: `dist/korgai-v0.6.38.zip`
 
 ## Current build (already in the zip)
 
@@ -87,6 +87,7 @@ Package: `dist/korgai-v0.6.37.zip`
 - [x] v0.6.35: independent naval fleet budget decoupled from land army cap
 - [x] v0.6.36: independent air wing budget decoupled from land army cap
 - [x] v0.6.37: defer obsolete T1 building reclaim until five fusion reactors exist
+- [x] v0.6.38: fix T2 constructor recognition, early T2 extractor upgrades, and builder retreat task cleanup
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -172,7 +173,7 @@ Package: `dist/korgai-v0.6.37.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.37.zip
+   dist/korgai-v0.6.38.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -524,4 +525,8 @@ Package: `dist/korgai-v0.6.37.zip`
 - v0.6.37: real-log regression fix: premature obsolete solar/basic-converter reclaim in a
   no-fusion game caused reclaim/rebuild loops; gate obsolete reclaim on 5 fusion reactors, log
   obsolete reclaim, update scenario 40 and add 106th reclaim-gate scenario (106 total).
+- v0.6.38: real-log fixes from the 2026-12-28 Comet Catcher loss: recognize T2 constructors whose
+  build options are T2 (corack/armack), allow T2 extractor upgrades before opening timeout, and
+  make builder retreats short local dodges that clear stale pending sites; 107th T2-constructor
+  detection and 108th builder-retreat-task scenarios (108 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

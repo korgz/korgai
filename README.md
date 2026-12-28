@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.37**
+Version: **0.6.38**
 
 Short name: **KorgAI**
 
@@ -247,6 +247,13 @@ Short name: **KorgAI**
 - **Independent air wing budget:** air plants use a separate wing-value target
   (`max(700, income*16 + enemyAirPower)`), so a saturated land army cap does not stop aircraft
   production. Logs `air build: wing=.../... aircraft=... income=...`.
+- **T2 constructor recognition + builder-retreat task cleanup:** `isRealConstructorDef` now
+  recognizes advanced constructors whose listed build options are T2 items (advanced extractor,
+  shield/anti-nuke/nuke/LRPC/advanced fusion), fixing real Cortex games where `corack` was never
+  produced and no Moho/fusion/strategic tech could follow. Builders that retreat from a nearby
+  threat now use a short local dodge instead of a full cross-map trip home, and their in-flight
+  pending site is cleared immediately so outer extractor sites are retried instead of remaining
+  locked for 40 s and blacklisted.
 - **Deferred obsolete reclaim (five fusion gate):** obsolete T1 solar/converters are not
   reclaimed until **five fusion reactors** are actually built. This stops the early/mid-game
   reclaim-vs-rebuild loop seen in the 2026-12-28 lost game where solar was reclaimed while
@@ -418,13 +425,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.37/` — built AI files
-- `dist/korgai-v0.6.37.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.38/` — built AI files
+- `dist/korgai-v0.6.38.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.37.zip` somewhere.
+2. Extract `dist/korgai-v0.6.38.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -432,7 +439,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.37\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.38\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -457,22 +464,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.37` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.38` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.37\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.38\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.37` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.38` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.37\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.38\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.37**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.38**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.37-0.6.37>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.38-0.6.38>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1117,6 +1124,17 @@ first factory.
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
 
+- v0.6.38 real-log fixes: T2 constructor recognition and builder retreat cleanup:
+  - Added advanced extractor, advanced fusion, shield, anti-nuke, nuke and LRPC build options to
+    `isRealConstructorDef` so T2 constructors such as Cortex `corack` are recognized and produced.
+  - Removed the `openingDone` gate on T2 extractor upgrades so T2 constructors can upgrade Mohos as
+    soon as the T2 lab stands.
+  - Builder retreat now does a short 340-elmo local dodge unless a safe factory/home is already
+    within 900/1200 elmos, and clears any in-flight pending site instead of allowing a 40 s timeout
+    and blacklist.
+  - Added 107th T2-constructor-detection and 108th builder-retreat-task scenarios; all 108 pass;
+    warning-clean.
+
 - v0.6.37 defer obsolete reclaim until five fusion reactors:
   - `tryReclaimObsolete` now returns early until five fusion reactors stand, preventing premature
     solar/basic-converter reclaim and rebuilding loops during the T2 transition.
@@ -1579,7 +1597,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs one hundred six fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs one hundred eight fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

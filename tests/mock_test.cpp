@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.37/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.38/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5585,6 +5585,101 @@ int main() {
     std::printf("reclaim-gate scenario: reclaim=%d logged=%d bad=%d\n",
                 g.reclaimOrders, int(obsoleteLog106), g.badCommands);
     ok = ok && ok106;
+
+    // Scenario 107: T2 constructor detection when its only T2 build option is
+    // the advanced extractor (as BAR's corack does). It must be recognized as
+    // a real constructor and produced by the advanced lab.
+    g = World{};
+    setupDefs();
+    g.defs[74] = {"armack", 430, 0, 33.0f, true, true, 0, 0, 0, 0, 0, 0, {29}};
+    g.defs[74].health = 1000.0f; g.defs[74].buildSpeed = 10.0f;
+    g.defs[13].builds = {74, 18};
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 300.0f; g.energyIncome = 2000.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 300.0f, 50.0f, 300.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit lab;
+        lab.id = 10700; lab.def = 13; lab.x = 600.0f; lab.y = 50.0f; lab.z = 350.0f;
+        lab.maxHealth = g.defs[13].health; lab.health = lab.maxHealth; lab.team = 1;
+        g.units[lab.id] = lab;
+    }
+    if (pinit(107, &cb) != 0) { std::printf("init107 failed\n"); return 1; }
+    SInitEvent initEvent107{107, &cb, false};
+    pevent(107, EVENT_INIT, &initEvent107);
+    runFrames(107, 1200);
+    pevent(107, EVENT_RELEASE, &rel);
+    prelease(107);
+    bool orderedT2Ctor107 = false;
+    auto fo107 = g.factoryOrdersByFactory.find(10700);
+    if (fo107 != g.factoryOrdersByFactory.end()) {
+        for (const auto& of : fo107->second)
+            if (of.first == 74) orderedT2Ctor107 = true;
+    }
+    bool ok107 = g.badCommands == 0 && orderedT2Ctor107;
+    std::printf("t2-constructor-detect scenario: orderedCorack=%d bad=%d\n",
+                int(orderedT2Ctor107), g.badCommands);
+    ok = ok && ok107;
+
+    // Scenario 108: builder retreat releases its pending far-mex site instead
+    // of locking the constructor until timeout and blacklisting the spot.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 600.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots = {300.0f, 50.0f, 300.0f, 450.0f, 50.0f, 350.0f,
+               620.0f, 50.0f, 420.0f, 850.0f, 50.0f, 500.0f,
+               4700.0f, 50.0f, 3000.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid108 = 10800;
+        auto seed108 = [&](int def, float x, float z, int team = 1) {
+            Unit u; u.id = nid108++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[u.id] = u; else g.enemyUnits[u.id] = u;
+            return u.id;
+        };
+        seed108(3, 450.0f, 300.0f);
+        seed108(13, 700.0f, 320.0f);
+        for (int i = 0; i < 4; ++i)
+            seed108(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 10; ++i)
+            seed108(4, 950.0f + (i % 5) * 60.0f, 450.0f + (i / 5) * 60.0f);
+        for (int i = 0; i < 5; ++i)
+            seed108(31, 1250.0f + (i % 3) * 60.0f, 450.0f + (i / 3) * 60.0f);
+        for (int i = 0; i < 12; ++i)
+            seed108(16, 1450.0f + (i % 4) * 50.0f, 700.0f + (i / 4) * 50.0f);
+        for (int i = 0; i < 11; ++i)
+            seed108(23, 1650.0f + (i % 4) * 65.0f, 1000.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 9; ++i)
+            seed108(7, 850.0f + (i % 3) * 75.0f, 1100.0f + (i / 3) * 75.0f);
+        seed108(12, 550.0f, 500.0f);
+        seed108(5, 4550.0f, 2880.0f);
+        seed108(18, 4850.0f, 2980.0f, 2);
+    }
+    if (pinit(108, &cb) != 0) { std::printf("init108 failed\n"); return 1; }
+    SInitEvent initEvent108{108, &cb, false};
+    pevent(108, EVENT_INIT, &initEvent108);
+    for (int f108 = 0; f108 <= 1800; ++f108) {
+        g.frame = f108;
+        advanceWorld();
+        if (f108 == 240) g.enemyUnits.clear();
+        SUpdateEvent ev{f108};
+        pevent(108, EVENT_UPDATE, &ev);
+    }
+    pevent(108, EVENT_RELEASE, &rel);
+    prelease(108);
+    int farMexOrders108 = 0;
+    auto bo108 = g.buildingOrdersByDef.find(2);
+    if (bo108 != g.buildingOrdersByDef.end()) farMexOrders108 = bo108->second;
+    bool failedMex108 = g.logText.find("build task failed def=cormex") != std::string::npos;
+    bool retreat108 = g.logText.find("builder retreat:") != std::string::npos;
+    bool ok108 = g.badCommands == 0 && retreat108 && farMexOrders108 >= 1 &&
+                 !failedMex108;
+    std::printf("builder-retreat-task scenario: retreat=%d mexOrders=%d failed=%d bad=%d\n",
+                int(retreat108), farMexOrders108, int(failedMex108), g.badCommands);
+    ok = ok && ok108;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

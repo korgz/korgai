@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.37";
+static constexpr const char* KORGAI_VERSION = "0.6.38";
 
 class KorgAI {
 public:
@@ -503,8 +503,10 @@ public:
         // Minesweepers/very specialised builders (e.g. Arm armmlv) are
         // technically builders with a few mine options; they must not inflate
         // the constructor target or be treated as general constructors.
-        for (int id : {mexDef, energyDef, advEnergyDef, factoryDef, advFactoryDef,
-                       gantDef, radarDef, defenseDef, nanoDef, fusionDef, converterDef}) {
+        for (int id : {mexDef, advMexDef, energyDef, advEnergyDef, factoryDef,
+                       advFactoryDef, gantDef, radarDef, defenseDef, nanoDef,
+                       fusionDef, advancedFusionDef, converterDef, shieldDef,
+                       antinukeDef, nukeDef, lrpcDef}) {
             if (id < 0) continue;
             if (std::find(d.buildOptions.begin(), d.buildOptions.end(), id) != d.buildOptions.end())
                 return true;
@@ -3910,9 +3912,14 @@ public:
                 float d = dist2D(u.x, u.z, v.x, v.z);
                 if (d < bestFacD) { bestFacD = d; safeFac = &v; }
             }
-            if (safeFac) {
+            // Prefer a short local dodge away from the threat for outer
+            // builders; only fall back all the way to a factory/home when one
+            // is already close. Long cross-map retreats abandoned outer
+            // extractor sites and wasted the whole builder trip.
+            if (safeFac && bestFacD <= 900.0f) {
                 tx = safeFac->x; tz = safeFac->z; found = true;
-            } else if (dist2D(home[0], home[2], close->x, close->z) > 700.0f) {
+            } else if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f &&
+                       dist2D(home[0], home[2], close->x, close->z) > 600.0f) {
                 tx = home[0]; tz = home[2]; found = true;
             }
             if (!found ||
@@ -3920,12 +3927,19 @@ public:
                 float dx = u.x - close->x, dz = u.z - close->z;
                 float len = std::sqrt(dx * dx + dz * dz);
                 if (len < 1.0f) { dx = -baseAxisX; dz = -baseAxisZ; len = 1.0f; }
-                tx = std::clamp(u.x + dx / len * 520.0f, 220.0f, mapW - 220.0f);
-                tz = std::clamp(u.z + dz / len * 520.0f, 220.0f, mapH - 220.0f);
+                tx = std::clamp(u.x + dx / len * 340.0f, 220.0f, mapW - 220.0f);
+                tz = std::clamp(u.z + dz / len * 340.0f, 220.0f, mapH - 220.0f);
             }
             float ty = cb->Map_getElevationAt
                            ? cb->Map_getElevationAt(aiId, tx, tz) : u.y;
             if (!issueMove(u.id, tx, ty, tz)) continue;
+            // Abandon the in-flight site record for this builder; otherwise it
+            // stayed locked to the retreating builder until the 40 s timeout
+            // and then blacklisted a perfectly valid outer spot.
+            for (auto pit = pending.begin(); pit != pending.end();) {
+                if (pit->builderId == u.id) pit = pending.erase(pit);
+                else ++pit;
+            }
             builderFleeUntil[u.id] = frame + 90;
             // Keep the same-tick idle dispatch from immediately replacing the
             // retreat move with a new build job.
@@ -6291,7 +6305,10 @@ public:
                 }
             }
             // T2 constructors first upgrade extractors, one hand per mex.
-            if (!assigned && openingDone && nAdvFactory >= 1 && advMexDef >= 0 &&
+            // This does not need to wait for the T1 opening sequence: a T2
+            // constructor is otherwise idle while its upgraded extractor
+            // income would accelerate everything else.
+            if (!assigned && nAdvFactory >= 1 && advMexDef >= 0 &&
                 canBuilderBuild(b.def, advMexDef)) {
                 assigned = tryMexUpgrade(b);
             }
