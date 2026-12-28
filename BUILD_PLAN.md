@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.17
+Version: 0.6.18
 Project: `korgai/`
-Package: `dist/korgai-v0.6.17.zip`
+Package: `dist/korgai-v0.6.18.zip`
 
 ## Current build (already in the zip)
 
@@ -67,6 +67,7 @@ Package: `dist/korgai-v0.6.17.zip`
 - [x] v0.6.15: damaged aircraft retreat to nearest own air plant with air retreat log
 - [x] v0.6.16: emergency resource sharing to critically starved allied teams + share log
 - [x] v0.6.17: raid economy-target safety pricing around enemy defences + raid choice log
+- [x] v0.6.18: independent air strike target orders + anti-nuke/shield target bonuses
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -152,7 +153,7 @@ Package: `dist/korgai-v0.6.17.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.17.zip
+   dist/korgai-v0.6.18.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -460,4 +461,7 @@ Package: `dist/korgai-v0.6.17.zip`
   resource-share-critical scenario (85 total).
 - v0.6.17: raid safety pass: price nearby enemy combat/static defence in economy target score,
   log chosen raid target/danger, analyzer marker; 86th raid-safety scenario (86 total).
+- v0.6.18: air strike targeting pass: air units attack their separately scored air focus
+  (value/AA-risk) instead of generic ground focus; anti-nuke/shield bonuses; air target log/analyzer;
+  87th air-target scenario (87 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

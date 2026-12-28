@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.17/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.18/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4665,6 +4665,47 @@ int main() {
     std::printf("raid-safety scenario: logged=%d pickedSafe=%d target=(%.0f,%.0f) bad=%d\n",
                 int(raidLog86), int(pickedB86), rx86, rz86, g.badCommands);
     ok = ok && ok86;
+
+    // Scenario 87: air strike target independence. Air units must attack the
+    // separately scored air target (here an enemy shield generator with a
+    // strategic bonus) instead of the generic ground focus extractor.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed87 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed87(8701, 26, 700.0f, 500.0f, 1);
+        seed87(8702, 26, 740.0f, 500.0f, 1);
+        seed87(8703, 28, 700.0f, 560.0f, 1);
+        seed87(8704, 28, 740.0f, 560.0f, 1);
+        seed87(8710, 2, 1900.0f, 1300.0f, 2);   // closer generic focus extractor
+        seed87(8711, 70, 2000.0f, 1300.0f, 2);  // air priority shield generator
+    }
+    if (pinit(87, &cb) != 0) { std::printf("init87 failed\n"); return 1; }
+    SInitEvent initEvent87{87, &cb, false};
+    pevent(87, EVENT_INIT, &initEvent87);
+    runFrames(87, 600);
+    pevent(87, EVENT_RELEASE, &rel);
+    prelease(87);
+    int hitsShield87 = 0, hitsMex87 = 0;
+    auto hs87 = g.attackTargetCounts.find(8711);
+    if (hs87 != g.attackTargetCounts.end()) hitsShield87 = hs87->second;
+    auto hm87 = g.attackTargetCounts.find(8710);
+    if (hm87 != g.attackTargetCounts.end()) hitsMex87 = hm87->second;
+    bool airTargetLog87 = g.logText.find("air target:") != std::string::npos &&
+                          g.logText.find("armguard") != std::string::npos;
+    bool ok87 = g.badCommands == 0 && hitsShield87 >= 1 &&
+                hitsShield87 > hitsMex87 && airTargetLog87;
+    std::printf("air-target scenario: shieldHits=%d mexHits=%d logged=%d bad=%d\n",
+                hitsShield87, hitsMex87, int(airTargetLog87), g.badCommands);
+    ok = ok && ok87;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

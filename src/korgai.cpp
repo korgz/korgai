@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.17";
+static constexpr const char* KORGAI_VERSION = "0.6.18";
 
 class KorgAI {
 public:
@@ -242,6 +242,7 @@ public:
     int lastAntinukeLogFrame = -100000;
     int lastAirRetreatLogFrame = -100000;
     int lastRaidChoiceLogFrame = -100000;
+    int lastAirTargetLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -8577,6 +8578,7 @@ public:
         bool atTarget = false;
         int focusTargetId = -1;
         bool focusIsAir = false;
+        int airFocusTargetId = -1;
         if (defend && threat) {
             tx = threat->x; ty = threat->y; tz = threat->z;
             atTarget = true;
@@ -8647,10 +8649,14 @@ public:
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = 0.0f;
                     if (e.isNuke) sc += 1800.0f;
+                    if (e.isAntiNuke) sc += 500.0f;
                     if (e.isEconomy) sc += 550.0f;
                     if (e.isExtractor) sc += 280.0f;
                     if (e.isConstructor) sc += 200.0f;
                     if (e.role == UnitRole::AntiAir || e.isAir) sc -= 900.0f;
+                    if (auto edef = defs.find(e.def); edef != defs.end() &&
+                        edef->second.shieldRadius > 1.0f)
+                        sc += 800.0f;
                     sc += std::min(400.0f, e.power * 0.3f);
                     // Weight nearby anti-air by its actual AA damage rather
                     // than counting every AA-role unit as one identical gun.
@@ -8692,6 +8698,17 @@ public:
                     } else {
                         airTx = airFocus->x; airTy = airFocus->y; airTz = airFocus->z;
                         useAirTarget = true;
+                        airFocusTargetId = airFocus->id;
+                        if (frame - lastAirTargetLogFrame >= 600) {
+                            lastAirTargetLogFrame = frame;
+                            char atbuf[200];
+                            std::snprintf(atbuf, sizeof(atbuf),
+                                          "air target: %s#%d at (%.0f,%.0f) riskAA=%.1f budget=%.1f fighters=%d",
+                                          defName(airFocus->def).c_str(), airFocus->id,
+                                          airFocus->x, airFocus->z, riskAA, budget,
+                                          ownAirFighters);
+                            log(atbuf);
+                        }
                     }
                 }
             }
@@ -9034,10 +9051,14 @@ public:
             } else if (dist2D(u.x, u.z, uTx, uTz) < 140.0f) {
                 continue;
             }
-            // Focus fire: use attack-unit on the chosen focus when the unit
-            // can engage that target; otherwise use a formation ring point.
-            if (attacking && !defend && focusTargetId >= 0 &&
-                (!focusIsAir || unitCanHitAir)) {
+            // Focus fire: air strikes use the independently chosen air target
+            // (valuable economy/strategic target with acceptable AA risk),
+            // while ground squads use the nearest ground focus.
+            if (unitAirNow && useAirTarget && airFocusTargetId >= 0 &&
+                attacking && !defend) {
+                if (issueAttackUnit(u.id, airFocusTargetId)) continue;
+            } else if (attacking && !defend && focusTargetId >= 0 &&
+                       (!focusIsAir || unitCanHitAir)) {
                 if (issueAttackUnit(u.id, focusTargetId)) continue;
             }
             float mx = uTx, my = uTy, mz = uTz;

@@ -60,6 +60,7 @@ EVENT_MARKERS = {
     "air_retreat": "KorgAI: air retreat:",
     "resource_share": "KorgAI: resource share:",
     "raid_choice": "KorgAI: raid target: chose",
+    "air_target": "KorgAI: air target:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 
