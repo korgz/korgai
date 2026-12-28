@@ -70,6 +70,7 @@ EVENT_MARKERS = {
     "resurrect_priority": "KorgAI: resurrect priority:",
     "antinuke_reserve": "KorgAI: antinuke reserve:",
     "naval_build": "KorgAI: naval build:",
+    "air_build": "KorgAI: air build:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

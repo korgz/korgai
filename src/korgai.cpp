@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.35";
+static constexpr const char* KORGAI_VERSION = "0.6.36";
 
 class KorgAI {
 public:
@@ -252,6 +252,7 @@ public:
     int lastResurrectLogFrame = -100000;
     int lastAntinukeReserveLogFrame = -100000;
     int lastNavalBuildLogFrame = -100000;
+    int lastAirBuildLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -7223,6 +7224,33 @@ public:
             if (waterEnemy) enemyNavyPower += std::max(0.0f, e.power) * 0.5f;
         }
         float navyValueTarget = std::max(800.0f, mIncome * 18.0f + enemyNavyPower);
+        float airValue = 0.0f;
+        int airCount = 0;
+        float enemyAirPower = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || !u.isCombat) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end() || !dit->second.isAir) continue;
+            airValue += std::max(0.0f, dit->second.costMetal);
+            airCount++;
+        }
+        for (const EnemyInfo& e : enemies)
+            if (e.isAir) enemyAirPower += std::max(10.0f, e.power) * 0.5f;
+        float airValueTarget = std::max(700.0f, mIncome * 16.0f + enemyAirPower);
+        if (frame - lastAirBuildLogFrame >= 600 && !ownUnits.empty()) {
+            bool haveAirFactory = false;
+            for (const UnitInfo& u : ownUnits)
+                if (u.def == airFactoryDef || u.def == advAirFactoryDef)
+                    haveAirFactory = true;
+            if (haveAirFactory) {
+                lastAirBuildLogFrame = frame;
+                char afbuf[170];
+                std::snprintf(afbuf, sizeof(afbuf),
+                              "air build: wing=%.0f/%.0f aircraft=%d income=%.0f",
+                              airValue, airValueTarget, airCount, mIncome);
+                log(afbuf);
+            }
+        }
         if (frame - lastNavalBuildLogFrame >= 600 && !ownUnits.empty()) {
             bool haveNavyFactory = false;
             for (const UnitInfo& u : ownUnits)
@@ -7507,22 +7535,23 @@ public:
                 }
             }
             bool navalFac = (u.def == navalFactoryDef || u.def == hoverFactoryDef);
+            bool airFacCap = (u.def == airFactoryDef || u.def == advAirFactoryDef);
             float facArmyCap = navyValueTarget;
-            if (!navalFac) {
+            if (airFacCap) facArmyCap = airValueTarget;
+            else if (!navalFac) {
                 facArmyCap = armyValueTarget;
                 if (u.def == advFactoryDef || u.def == gantDef || u.def == advAirFactoryDef)
                     facArmyCap *= 2.5f;
-                else if (u.def == airFactoryDef)
-                    facArmyCap *= 1.8f;
             }
+            float relevantValue = navalFac ? navyValue : (airFacCap ? airValue : armyValue);
             // Scripted combat slots get a modest headroom above the soft army
             // cap so a factory never stalls on a combat slot before the next
             // constructor slot in the rhythm can be queued.
-            bool needCombatNow = ((navalFac ? navyValue : armyValue) < facArmyCap) ||
+            bool needCombatNow = (relevantValue < facArmyCap) ||
                                  localDefenseUrgent ||
                                  (combatInField < garrisonFloor) ||
                                  (seqSlot >= 0 &&
-                                  (navalFac ? navyValue : armyValue) < facArmyCap * 1.5f);
+                                  relevantValue < facArmyCap * 1.5f);
             if (toBuild < 0 && needCombatNow && !facCombat.empty()) {
                 bool airFac = (u.def == airFactoryDef || u.def == advAirFactoryDef);
                 bool airSeen = (enemyAir > 0 || enemyAirNear > 0);
