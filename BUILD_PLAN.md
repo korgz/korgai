@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.38
+Version: 0.6.39
 Project: `korgai/`
-Package: `dist/korgai-v0.6.38.zip`
+Package: `dist/korgai-v0.6.39.zip`
 
 ## Current build (already in the zip)
 
@@ -88,6 +88,7 @@ Package: `dist/korgai-v0.6.38.zip`
 - [x] v0.6.36: independent air wing budget decoupled from land army cap
 - [x] v0.6.37: defer obsolete T1 building reclaim until five fusion reactors exist
 - [x] v0.6.38: fix T2 constructor recognition, early T2 extractor upgrades, and builder retreat task cleanup
+- [x] v0.6.39: full base defence selects all combat units in clustered fighting groups; outer-extractor towers
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -173,7 +174,7 @@ Package: `dist/korgai-v0.6.38.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.38.zip
+   dist/korgai-v0.6.39.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -529,4 +530,10 @@ Package: `dist/korgai-v0.6.38.zip`
   build options are T2 (corack/armack), allow T2 extractor upgrades before opening timeout, and
   make builder retreats short local dodges that clear stale pending sites; 107th T2-constructor
   detection and 108th builder-retreat-task scenarios (108 total).
+- v0.6.39: base-defence/fighting-groups/outer-tower pass: base attacks within 1800 of home commit
+  every combat unit to defence; persistent squads of four (max six) cluster rallies and attack
+  approaches around flank anchors while the main squad focuses the target; uncovered outer
+  extractors get a dedicated cheap tower even after the base tower target is met; 109th
+  base-full-defence, 110th attack-fighting-groups and 111th outer-tower-saturated-base scenarios
+  (111 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

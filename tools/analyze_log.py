@@ -72,6 +72,7 @@ EVENT_MARKERS = {
     "naval_build": "KorgAI: naval build:",
     "air_build": "KorgAI: air build:",
     "obsolete_reclaim": "KorgAI: obsolete reclaim:",
+    "outer_tower": "KorgAI: outer tower:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

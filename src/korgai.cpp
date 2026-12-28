@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.38";
+static constexpr const char* KORGAI_VERSION = "0.6.39";
 
 class KorgAI {
 public:
@@ -223,6 +223,13 @@ public:
     int crewJoinLogCount = 0;
     int lastEscortLogFrame = -100000;
     std::unordered_map<int, int> builderEscorts;
+    // Persistent fighting groups: combat units are assigned to small squads
+    // and squads receive distinct flank anchors around the engagement point
+    // so an army fights as several clusters instead of one dense blob.
+    std::unordered_map<int, int> squadByUnit;
+    std::unordered_map<int, int> squadIndexByUnit;
+    int nextSquadId = 1;
+    int squadCountActive = 0;
     float fightRetreatRatio = 1.45f;
     std::unordered_map<int, float> prevOwnCombatHealth;
     std::unordered_map<int, float> prevEnemyLosHealth;
@@ -254,6 +261,7 @@ public:
     int lastNavalBuildLogFrame = -100000;
     int lastAirBuildLogFrame = -100000;
     int lastObsoleteReclaimLogFrame = -100000;
+    int lastOuterTowerLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -4198,7 +4206,7 @@ public:
                              (mIncome >= 55.0f ? 1 : 0) +
                              (mIncome >= 120.0f ? 1 : 0) +
                              (mIncome >= 260.0f ? 1 : 0) +
-                             std::min(3, farUnguarded) +
+                             std::min(10, farUnguarded) +
                              (inDanger ? 4 : 0);
             desiredDefense = std::min(desiredDefense, 24);
         }
@@ -5041,6 +5049,75 @@ public:
                         if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
                         pending.push_back({towerDef, x, z, frame, -1, 3, builder.id});
                         return true;
+                    }
+                }
+            }
+            // Dedicated outer-extractor coverage: build a defensive tower
+            // beside each far extractor that lacks one. Builders reachable to
+            // it are preferred, and the nearest uncovered outer extractor is
+            // filled first so expansion sites get local protection. Skip it
+            // while the home core itself is under direct attack so base wall
+            // coverage wins over remote towers.
+            bool baseDirectThreat = false;
+            for (const EnemyInfo& e : enemies) {
+                if (dist2D(e.x, e.z, home[0], home[2]) < 1400.0f) {
+                    baseDirectThreat = true;
+                    break;
+                }
+            }
+            if (!forceLight && !baseDirectThreat) {
+                // Outer extractor cover uses the cheap standard tower so every
+                // remote mex can get one before the builder moves on; elite /
+                // heavy mix-ins stay in the base defense line.
+                int outerTowerDef = defenseDef;
+                if (outerTowerDef < 0 || !canBuilderBuild(builder.def, outerTowerDef))
+                    outerTowerDef = towerDef;
+                if (outerTowerDef >= 0 && canBuilderBuild(builder.def, outerTowerDef)) {
+                    const UnitInfo* outerTarget = nullptr;
+                    float bestOuterScore = 1e30f;
+                    for (const UnitInfo& u : ownUnits) {
+                        if (!u.isExtractor || u.beingBuilt) continue;
+                        if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
+                        bool covered = false;
+                        for (const UnitInfo& d : ownUnits) {
+                            if (d.beingBuilt || !isCombatDefense(d)) continue;
+                            if (dist2D(d.x, d.z, u.x, u.z) <= 500.0f) {
+                                covered = true; break;
+                            }
+                        }
+                        if (!covered) {
+                            for (const Pending& q : pending) {
+                                if ((q.kind == 3 || q.kind == 7) &&
+                                    dist2D(q.x, q.z, u.x, u.z) <= 500.0f) {
+                                    covered = true; break;
+                                }
+                            }
+                        }
+                        if (covered) continue;
+                        float d = dist2D(builder.x, builder.z, u.x, u.z);
+                        if (threatAt(u.x, u.z) > 400.0f) d -= 220.0f;
+                        if (d < bestOuterScore) {
+                            bestOuterScore = d; outerTarget = &u;
+                        }
+                    }
+                    if (outerTarget) {
+                        float ox = 0.0f, oz = 0.0f;
+                        bool placed = findBuildSpotAround(
+                            outerTarget->x, outerTarget->z, outerTowerDef,
+                            90.0f, ox, oz, 120.0f, 520.0f, 55.0f, 90.0f);
+                        if (placed && issueBuild(builder.id, outerTowerDef, ox, oz, false)) {
+                            pending.push_back({outerTowerDef, ox, oz, frame, -1, 3, builder.id});
+                            if (frame - lastOuterTowerLogFrame >= 300) {
+                                lastOuterTowerLogFrame = frame;
+                                char otbuf[200];
+                                std::snprintf(otbuf, sizeof(otbuf),
+                                              "outer tower: %s at (%.0f,%.0f) covers extractor (%.0f,%.0f)",
+                                              defName(outerTowerDef).c_str(), ox, oz,
+                                              outerTarget->x, outerTarget->z);
+                                log(otbuf);
+                            }
+                            return true;
+                        }
                     }
                 }
             }
@@ -6574,9 +6651,10 @@ public:
                               float(std::max(0, desiredNano - nanoHave)) * 18.0f;
                     addJob(2, mkScore(s * spendProfile.buildPower, facX, facZ, WorkerRole::Support));
                 }
-                if (nFactory >= 1 && defGap > 0) {
-                    float s = float(defGap) * 24.0f + (inDanger ? 260.0f : 0.0f) +
-                              (farUnguarded > 0 ? 30.0f : 0.0f);
+                if (nFactory >= 1 && (defGap > 0 || farUnguarded > 0)) {
+                    float s = float(std::max(defGap, 1)) * 24.0f +
+                              (inDanger ? 260.0f : 0.0f) +
+                              float(farUnguarded) * 45.0f;
                     addJob(3, mkScore(s * coverFactor * spendProfile.defense,
                                       facX, facZ, WorkerRole::Support));
                 }
@@ -8135,27 +8213,115 @@ public:
         return false;
     }
 
+    void updateSquads() {
+        std::unordered_set<int> combatIds;
+        for (const UnitInfo& u : ownUnits)
+            if (u.isCombat && !u.beingBuilt) combatIds.insert(u.id);
+        for (auto it = squadByUnit.begin(); it != squadByUnit.end();) {
+            if (!combatIds.count(it->first)) it = squadByUnit.erase(it);
+            else ++it;
+        }
+        std::unordered_map<int, int> counts;
+        for (const auto& kv : squadByUnit) counts[kv.second]++;
+        // Fold stranded single-unit squads into another group so groups do not
+        // fragment permanently after losses.
+        bool merged = true;
+        while (merged) {
+            merged = false;
+            int single = -1;
+            for (const auto& kv : counts) {
+                if (kv.second == 1) { single = kv.first; break; }
+            }
+            if (single < 0 || counts.size() <= 1) break;
+            int target = -1, bestCount = 1000000;
+            for (const auto& kv : counts) {
+                if (kv.first == single) continue;
+                if (kv.second < bestCount) { bestCount = kv.second; target = kv.first; }
+            }
+            if (target < 0) break;
+            for (auto& kv : squadByUnit)
+                if (kv.second == single) kv.second = target;
+            counts[target] += 1;
+            counts.erase(single);
+            merged = true;
+        }
+        const int targetSize = 4;
+        const int maxSquads = 6;
+        for (const UnitInfo& u : ownUnits) {
+            if (!u.isCombat || u.beingBuilt) continue;
+            if (squadByUnit.count(u.id)) continue;
+            int target = -1, bestCount = 1000000;
+            for (const auto& kv : counts) {
+                if (kv.second < bestCount) { bestCount = kv.second; target = kv.first; }
+            }
+            bool needNew = (target < 0) ||
+                           (bestCount >= targetSize && int(counts.size()) < maxSquads);
+            if (needNew) {
+                target = nextSquadId++;
+                counts[target] = 0;
+            }
+            squadByUnit[u.id] = target;
+            counts[target]++;
+        }
+        std::vector<int> ids;
+        ids.reserve(counts.size());
+        for (const auto& kv : counts) ids.push_back(kv.first);
+        std::sort(ids.begin(), ids.end());
+        std::unordered_map<int, int> indexById;
+        for (size_t i = 0; i < ids.size(); ++i) indexById[ids[i]] = int(i);
+        squadCountActive = int(ids.size());
+        squadIndexByUnit.clear();
+        for (const UnitInfo& u : ownUnits) {
+            if (!u.isCombat || u.beingBuilt) continue;
+            auto sit = squadByUnit.find(u.id);
+            if (sit == squadByUnit.end()) continue;
+            auto iit = indexById.find(sit->second);
+            if (iit != indexById.end()) squadIndexByUnit[u.id] = iit->second;
+        }
+    }
+
+    bool isFlankSquadUnit(int unitId) const {
+        if (squadCountActive <= 1) return false;
+        auto it = squadIndexByUnit.find(unitId);
+        return it != squadIndexByUnit.end() && it->second > 0;
+    }
+
+    void squadAnchorForUnit(int unitId, float cx, float cz, float flankRadius,
+                            float& ax, float& az) const {
+        ax = cx; az = cz;
+        if (squadCountActive <= 1) return;
+        auto it = squadIndexByUnit.find(unitId);
+        if (it == squadIndexByUnit.end() || it->second <= 0) return;
+        int flankCount = std::max(1, squadCountActive - 1);
+        int fi = std::min(it->second - 1, flankCount - 1);
+        float angle = float(fi) * 2.0f * PI / float(flankCount) + 0.37f;
+        float px = std::clamp(cx + std::cos(angle) * flankRadius,
+                              180.0f, mapW - 180.0f);
+        float pz = std::clamp(cz + std::sin(angle) * flankRadius,
+                              180.0f, mapH - 180.0f);
+        if (isUnitOpenGround(px, pz, 60.0f, 45.0f)) { ax = px; az = pz; }
+    }
+
     void rallyPointForUnit(const UnitInfo& u, float& x, float& z) const {
-        x = rally[0]; z = rally[2];
+        float bx = rally[0], bz = rally[2];
+        squadAnchorForUnit(u.id, rally[0], rally[2], 195.0f, bx, bz);
+        x = bx; z = bz;
         float a = float((u.id * 37) % 360) * PI / 180.0f;
-        float r = 105.0f + float((u.id / 7) % 3) * 45.0f;
-        float px = rally[0] + std::cos(a) * r;
-        float pz = rally[2] + std::sin(a) * r;
+        float r = (squadCountActive > 1)
+                      ? 55.0f + float((u.id / 7) % 3) * 22.0f
+                      : 105.0f + float((u.id / 7) % 3) * 45.0f;
+        float px = bx + std::cos(a) * r;
+        float pz = bz + std::sin(a) * r;
         if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) { x = px; z = pz; }
     }
 
     void formationPointForUnit(const UnitInfo& u, float cx, float cz,
-                               float baseR, float& x, float& z) const {
-        x = cx; z = cz;
+                               float baseR, float& x, float& z,
+                               float flankRadius = 230.0f) const {
+        float bx = cx, bz = cz;
+        squadAnchorForUnit(u.id, cx, cz, flankRadius, bx, bz);
+        x = bx; z = bz;
         auto dit = defs.find(u.def);
-        float roleR = baseR;
-        if (dit != defs.end()) {
-            if (dit->second.role == UnitRole::Artillery ||
-                dit->second.role == UnitRole::Skirmish || dit->second.isAir)
-                roleR = baseR * 1.35f;
-            else if (dit->second.role == UnitRole::Heavy || dit->second.role == UnitRole::Assault)
-                roleR = baseR * 0.65f;
-        }
         bool rear = false, front = false;
         if (dit != defs.end()) {
             rear = dit->second.role == UnitRole::Artillery ||
@@ -8165,10 +8331,14 @@ public:
         }
         float dx = 0.0f, dz = 0.0f;
         Military::formationOffset(u.id, baseR, rear, front, dx, dz);
-        (void)roleR;
-        float px = cx + dx;
-        float pz = cz + dz;
+        float px = bx + dx;
+        float pz = bz + dz;
         if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) { x = px; z = pz; }
+        else if ((bx != cx || bz != cz) && isUnitOpenGround(bx, bz, 45.0f, 35.0f)) {
+            x = bx; z = bz;
+        } else if (!isUnitOpenGround(x, z, 45.0f, 35.0f)) {
+            x = cx; z = cz;
+        }
     }
 
     // Lightweight constructor escort: while a builder is far out and an enemy
@@ -8378,8 +8548,12 @@ public:
             homeGuardIds.clear();
             stuckUnits.clear();
             prevAirIds.clear();
+            squadByUnit.clear();
+            squadIndexByUnit.clear();
+            squadCountActive = 0;
             return;
         }
+        updateSquads();
         // Track own aircraft losses: a strike that just lost planes pauses at
         // home for 30 s instead of feeding the next sortie into the same AA.
         {
@@ -8505,6 +8679,9 @@ public:
             // or when it is on the base core and locals are already losing.
             if (localEnemyPower > 250.0f && ratio > 1.25f) defend = true;
             if (baseD < 1100.0f && ratio > 0.70f) defend = true;
+            // Any attack on the base itself commits every combat unit; local
+            // proportional response is only for outer-extractor raids.
+            if (baseD < 1800.0f) defend = true;
             localDefend = !defend;
             int modeNow = defend ? 2 : (localDefend ? 1 : 0);
             if (modeNow != lastDefendMode ||
@@ -9317,14 +9494,15 @@ public:
         for (const UnitInfo& u : ownUnits) {
             if (!u.isCombat || u.beingBuilt) continue;
             int role = 7; // holding/forming
-            if (builderEscorts.count(u.id)) role = 6;
+            if (defend) role = 1; // all combat units answer a base attack together
+            else if (builderEscorts.count(u.id)) role = 6;
             else if ((localDefIds.count(u.id) || allyDefIds.count(u.id))) role = 2;
-            else if (homeGuardIds.count(u.id) && !defend) role = 3;
+            else if (homeGuardIds.count(u.id)) role = 3;
             else if (std::find(scoutIds.begin(), scoutIds.end(), u.id) != scoutIds.end())
                 role = 4;
             else if (std::find(raidIds.begin(), raidIds.end(), u.id) != raidIds.end())
                 role = 5;
-            else if (defend || attacking) role = 1;
+            else if (attacking) role = 1;
             armyRoleByUnit[u.id] = role;
             roleCounts[role]++;
         }
@@ -9333,12 +9511,12 @@ public:
             for (int r = 1; r <= 7; ++r) totalRoles += roleCounts[r];
             if (totalRoles > 0) {
                 lastArmyRoleLogFrame = frame;
-                char rbuf[200];
+                char rbuf[230];
                 std::snprintf(rbuf, sizeof(rbuf),
-                              "army roles: main=%d local=%d guard=%d scout=%d raid=%d escort=%d hold=%d",
+                              "army roles: main=%d local=%d guard=%d scout=%d raid=%d escort=%d hold=%d squads=%d",
                               roleCounts[1], roleCounts[2], roleCounts[3],
                               roleCounts[4], roleCounts[5], roleCounts[6],
-                              roleCounts[7]);
+                              roleCounts[7], squadCountActive);
                 log(rbuf);
             }
         }
@@ -9418,6 +9596,23 @@ public:
                     }
                     continue;
                 }
+            }
+            if (defend && threat) {
+                // Full base defence: every combat unit (including escorts,
+                // scouts, raiders, home guard and aircraft) is ordered onto
+                // the threat, overriding stale guard/move/attack orders. Each
+                // fighting group takes its own flank slot so the defence is a
+                // ring of squads, not one stacked blob.
+                float fx = 0.0f, fz = 0.0f;
+                formationPointForUnit(u, threat->x, threat->z, 62.0f, fx, fz, 165.0f);
+                float fy = cb->Map_getElevationAt
+                               ? cb->Map_getElevationAt(aiId, fx, fz) : threat->y;
+                if (u.commands == 0 ||
+                    dist2D(u.x, u.z, fx, fz) > 150.0f ||
+                    currentGuardTarget(u.id) >= 0) {
+                    issueFight(u.id, fx, fy, fz);
+                }
+                continue;
             }
             if (unitAirNow && airHold) {
                 float ax = home[0], ay = home[1], az = home[2];
@@ -9553,12 +9748,26 @@ public:
                 if (issueAttackUnit(u.id, airFocusTargetId)) continue;
             } else if (attacking && !defend && focusTargetId >= 0 &&
                        (!focusIsAir || unitCanHitAir)) {
+                if (!unitAirNow && isFlankSquadUnit(u.id)) {
+                    float anchorX = tx, anchorZ = tz;
+                    squadAnchorForUnit(u.id, tx, tz, 230.0f, anchorX, anchorZ);
+                    if (dist2D(u.x, u.z, anchorX, anchorZ) > 280.0f) {
+                        if (u.commands == 0) {
+                            float sx = 0.0f, sz = 0.0f;
+                            formationPointForUnit(u, tx, tz, 78.0f, sx, sz, 230.0f);
+                            float sy = cb->Map_getElevationAt
+                                           ? cb->Map_getElevationAt(aiId, sx, sz) : ty;
+                            issueFight(u.id, sx, sy, sz);
+                        }
+                        continue;
+                    }
+                }
                 if (issueAttackUnit(u.id, focusTargetId)) continue;
             }
             float mx = uTx, my = uTy, mz = uTz;
             if (atTarget && (attacking || defend)) {
                 float fx = uTx, fz = uTz;
-                formationPointForUnit(u, uTx, uTz, 95.0f, fx, fz);
+                formationPointForUnit(u, uTx, uTz, 95.0f, fx, fz, 230.0f);
                 // Range-aware stand-off: long-range squads stop on a ring
                 // behind the formation instead of closing to the same point
                 // as melee/assault units. Uses the unit's actual discovered

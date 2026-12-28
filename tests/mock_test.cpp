@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.38/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.39/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -2484,9 +2484,27 @@ int main() {
     for (const auto& a : aaPos35)
         maxAADist = std::max(maxAADist, std::min(nearestFacDist(a.first, a.second),
                                                   nearestEconDist(a.first, a.second)));
-    for (const auto& d : defPos35)
-        maxDefDist = std::max(maxDefDist, std::min(nearestFacDist(d.first, d.second),
-                                                    nearestEconDist(d.first, d.second)));
+    for (const auto& d : defPos35) {
+        float baseD = std::min(nearestFacDist(d.first, d.second),
+                               nearestEconDist(d.first, d.second));
+        if (baseD > 650.0f) {
+            // Dedicated outer-extractor towers are allowed to sit far from the
+            // base core as long as they cover an outer extractor.
+            bool coversOuter = false;
+            for (auto& kv : g.units) {
+                if (kv.second.def != 2 && kv.second.def != 29) continue;
+                float hx = kv.second.x - 200.0f, hz = kv.second.z - 200.0f;
+                if (std::sqrt(hx * hx + hz * hz) <= 1200.0f) continue;
+                float dx = d.first - kv.second.x, dz = d.second - kv.second.z;
+                if (std::sqrt(dx * dx + dz * dz) <= 650.0f) {
+                    coversOuter = true;
+                    break;
+                }
+            }
+            if (coversOuter) continue;
+        }
+        maxDefDist = std::max(maxDefDist, baseD);
+    }
     for (const auto& r : radarPos35)
         maxRadarFacDist = std::max(maxRadarFacDist, nearestFacDist(r.first, r.second));
     bool ok35 = g.badCommands == 0 && nLandFac35 == 1 && nAirFac35 == 0 &&
@@ -5680,6 +5698,185 @@ int main() {
     std::printf("builder-retreat-task scenario: retreat=%d mexOrders=%d failed=%d bad=%d\n",
                 int(retreat108), farMexOrders108, int(failedMex108), g.badCommands);
     ok = ok && ok108;
+
+    // Scenario 109: base attack commits every combat unit, including units
+    // holding guard orders, and splits them into multiple fighting groups
+    // around the threat instead of one stacked blob.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid109 = 10900;
+        auto seed109 = [&](int def, float x, float z, bool enemy = false) {
+            Unit u; u.id = nid109++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth;
+            u.team = enemy ? 2 : 1;
+            if (enemy) g.enemyUnits[u.id] = u; else g.units[u.id] = u;
+            return u.id;
+        };
+        int lab109 = seed109(3, 620.0f, 340.0f);
+        for (int i = 0; i < 10; ++i) {
+            int id = seed109(18, 360.0f + (i % 5) * 55.0f,
+                             360.0f + (i / 5) * 65.0f);
+            if (i < 2) g.units[id].guardTarget = lab109;
+        }
+        seed109(18, 1400.0f, 800.0f, true); // within base defence radius, not core
+    }
+    if (pinit(109, &cb) != 0) { std::printf("init109 failed\n"); return 1; }
+    SInitEvent initEvent109{109, &cb, false};
+    pevent(109, EVENT_INIT, &initEvent109);
+    runFrames(109, 90);
+    pevent(109, EVENT_RELEASE, &rel);
+    prelease(109);
+    int defended109 = 0;
+    float maxClusterSpread109 = 0.0f;
+    float farFromThreat109 = 0.0f;
+    std::vector<std::pair<float, float>> defTargets109;
+    for (int i = 0; i < 10; ++i) {
+        int id = 10901 + i;
+        auto fit = g.fightTargets.find(id);
+        if (fit == g.fightTargets.end()) continue;
+        defended109++;
+        defTargets109.push_back(fit->second);
+        float dx = fit->second.first - 1400.0f;
+        float dz = fit->second.second - 800.0f;
+        farFromThreat109 = std::max(farFromThreat109, std::sqrt(dx * dx + dz * dz));
+    }
+    for (size_t i = 0; i < defTargets109.size(); ++i)
+        for (size_t j = i + 1; j < defTargets109.size(); ++j) {
+            float dx = defTargets109[i].first - defTargets109[j].first;
+            float dz = defTargets109[i].second - defTargets109[j].second;
+            maxClusterSpread109 = std::max(maxClusterSpread109, std::sqrt(dx * dx + dz * dz));
+        }
+    bool fullDefLog109 = g.logText.find("defense dispatch: full") != std::string::npos;
+    bool squads109 = maxLogFloat("squads=") >= 2.0f;
+    bool ok109 = g.badCommands == 0 && defended109 == 10 && fullDefLog109 &&
+                 squads109 && maxClusterSpread109 > 180.0f && farFromThreat109 > 120.0f;
+    std::printf("base-full-defence scenario: defended=%d full=%d squadsLog=%d spread=%.0f far=%.0f bad=%d\n",
+                defended109, int(fullDefLog109), int(squads109),
+                maxClusterSpread109, farFromThreat109, g.badCommands);
+    ok = ok && ok109;
+
+    // Scenario 110: attackers move as multiple fighting groups. The main
+    // squad focuses the target while the flank squad approaches its own anchor
+    // around the target instead of stacking into the same blob.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid110 = 11000;
+        for (int i = 0; i < 6; ++i) {
+            Unit u; u.id = nid110++; u.def = 18;
+            u.x = 1800.0f + (i % 3) * 48.0f;
+            u.z = 1400.0f + (i / 3) * 48.0f;
+            u.maxHealth = g.defs[18].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        }
+        Unit foe110; foe110.id = 11090; foe110.def = 18;
+        foe110.x = 4500.0f; foe110.z = 3200.0f;
+        foe110.maxHealth = 180.0f; foe110.health = 180.0f; foe110.team = 2;
+        g.enemyUnits[foe110.id] = foe110;
+    }
+    if (pinit(110, &cb) != 0) { std::printf("init110 failed\n"); return 1; }
+    SInitEvent initEvent110{110, &cb, false};
+    pevent(110, EVENT_INIT, &initEvent110);
+    runFrames(110, 60);
+    pevent(110, EVENT_RELEASE, &rel);
+    prelease(110);
+    size_t attackHits110 = 0;
+    auto atc110 = g.attackTargetCounts.find(11090);
+    if (atc110 != g.attackTargetCounts.end()) attackHits110 = atc110->second;
+    float maxFlankSpread110 = 0.0f;
+    float farFlank110 = 0.0f;
+    std::vector<std::pair<float, float>> flankTargets110;
+    for (const auto& kv : g.fightTargets) {
+        if (kv.first == 10) continue;
+        flankTargets110.push_back(kv.second);
+        float dx = kv.second.first - 4500.0f;
+        float dz = kv.second.second - 3200.0f;
+        farFlank110 = std::max(farFlank110, std::sqrt(dx * dx + dz * dz));
+    }
+    for (size_t i = 0; i < flankTargets110.size(); ++i)
+        for (size_t j = i + 1; j < flankTargets110.size(); ++j) {
+            float dx = flankTargets110[i].first - flankTargets110[j].first;
+            float dz = flankTargets110[i].second - flankTargets110[j].second;
+            maxFlankSpread110 = std::max(maxFlankSpread110, std::sqrt(dx * dx + dz * dz));
+        }
+    bool attackSquads110 = maxLogFloat("squads=") >= 2.0f;
+    bool ok110 = g.badCommands == 0 && attackHits110 >= 1 &&
+                 flankTargets110.size() >= 2 && attackSquads110 &&
+                 maxFlankSpread110 > 20.0f && farFlank110 > 120.0f &&
+                 farFlank110 < 500.0f;
+    std::printf("attack-fighting-groups scenario: focusHits=%zu flankOrders=%zu squadsLog=%d spread=%.0f far=%.0f bad=%d\n",
+                attackHits110, flankTargets110.size(), int(attackSquads110),
+                maxFlankSpread110, farFlank110, g.badCommands);
+    ok = ok && ok110;
+
+    // Scenario 111: outer extractor tower is still scheduled after the base
+    // already has the maximum target number of defense towers (defGap == 0),
+    // because a far extractor remains uncovered.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 100.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots = {512.0f, 50.0f, 512.0f, 640.0f, 50.0f, 512.0f,
+               512.0f, 50.0f, 640.0f, 3200.0f, 50.0f, 2400.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid111 = 11100;
+        auto seed111 = [&](int def, float x, float z) {
+            Unit u; u.id = nid111++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed111(3, 450.0f, 300.0f);
+        seed111(13, 650.0f, 340.0f);
+        seed111(16, 500.0f, 420.0f);
+        seed111(31, 620.0f, 400.0f);
+        seed111(12, 760.0f, 420.0f);
+        for (int i = 0; i < 4; ++i) seed111(4, 700.0f + i * 60.0f, 300.0f);
+        for (int i = 0; i < 4; ++i)
+            seed111(23, 800.0f + (i % 2) * 70.0f, 400.0f + (i / 2) * 70.0f);
+        for (int i = 0; i < 2; ++i) seed111(30, 1000.0f + i * 130.0f, 420.0f);
+        for (int i = 0; i < 2; ++i) seed111(32, 1150.0f + i * 100.0f, 520.0f);
+        for (int i = 0; i < 12; ++i)
+            seed111(16, 480.0f + (i % 4) * 55.0f, 600.0f + (i / 4) * 55.0f);
+        for (int i = 0; i < 24; ++i)
+            seed111(7, 330.0f + (i % 6) * 95.0f, 320.0f + (i / 6) * 95.0f);
+        for (int i = 0; i < 4; ++i)
+            seed111(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        seed111(2, 3200.0f, 2400.0f);
+        for (int i = 0; i < 6; ++i)
+            seed111(5, 304.0f + (i % 3) * 48.0f, 820.0f + (i / 3) * 48.0f);
+    }
+    if (pinit(111, &cb) != 0) { std::printf("init111 failed\n"); return 1; }
+    SInitEvent initEvent111{111, &cb, false};
+    pevent(111, EVENT_INIT, &initEvent111);
+    runFrames(111, 1500);
+    pevent(111, EVENT_RELEASE, &rel);
+    prelease(111);
+    int outerTowers111 = 0, totalDef111 = 0;
+    for (auto& kv : g.units) {
+        int d = kv.second.def;
+        bool defTower = (d == 7 || d == 19 || d == 59 || d == 71);
+        if (defTower) totalDef111++;
+        if (!defTower) continue;
+        float dx = kv.second.x - 3200.0f, dz = kv.second.z - 2400.0f;
+        if (std::sqrt(dx * dx + dz * dz) <= 650.0f) outerTowers111++;
+    }
+    bool outerLog111 = g.logText.find("outer tower:") != std::string::npos;
+    bool ok111 = g.badCommands == 0 && outerTowers111 >= 1 &&
+                 totalDef111 > 24 && outerLog111;
+    std::printf("outer-tower-saturated-base scenario: outer=%d totalDef=%d logged=%d bad=%d\n",
+                outerTowers111, totalDef111, int(outerLog111), g.badCommands);
+    ok = ok && ok111;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
