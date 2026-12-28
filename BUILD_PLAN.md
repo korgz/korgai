@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.12
+Version: 0.6.13
 Project: `korgai/`
-Package: `dist/korgai-v0.6.12.zip`
+Package: `dist/korgai-v0.6.13.zip`
 
 ## Current build (already in the zip)
 
@@ -62,6 +62,7 @@ Package: `dist/korgai-v0.6.12.zip`
 - [x] v0.6.10: allied static-structure observation and quiet-base ally defense support dispatch
 - [x] v0.6.11: dedicated naval group target/patrol handling for water-only combat ships
 - [x] v0.6.12: weapon-range-aware artillery/skirmish stand-off formation destinations
+- [x] v0.6.13: uncovered-value anti-nuke coverage placement across high-value base anchors
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -147,7 +148,7 @@ Package: `dist/korgai-v0.6.12.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.12.zip
+   dist/korgai-v0.6.13.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -442,4 +443,7 @@ Package: `dist/korgai-v0.6.12.zip`
 - v0.6.12: combat micro pass: artillery/skirmish units stop on a stand-off ring derived from
   discovered weapon range (72% range, 180-620 clamp) on their approach side with lateral spread;
   81st artillery-standoff scenario (81 total).
+- v0.6.13: strategic coverage pass: anti-nuke placement scores high-value base anchors by
+  uncovered protected building value within intercept radius, spreads systems, logs placement;
+  analyzer marker; 82nd antinuke-coverage scenario (82 total).
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

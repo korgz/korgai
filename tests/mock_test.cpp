@@ -1229,7 +1229,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.12/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.13/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4449,6 +4449,63 @@ int main() {
     std::printf("artillery-standoff scenario: artDist=%.0f meleeDist=%.0f bad=%d\n",
                 artDist81, meleeDist81, g.badCommands);
     ok = ok && ok81;
+
+    // Scenario 82: anti-nuke coverage placement. With an enemy nuke silo
+    // visible, the AI builds an anti-nuke system covering a high-value base
+    // building and logs its placement anchor/radius.
+    g = World{};
+    setupDefs();
+    g.defs[69] = {"armart", 200, 0, 18.0f, false, true, 0, 0, 0, 0, 500, 0, {}};
+    g.defs[69].health = 180.0f;
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 260.0f; g.energyIncome = 1500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid82 = 8200;
+        auto seed82 = [&](int def, float x, float z, int team = 1) {
+            Unit u; u.id = nid82++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[u.id] = u; else g.enemyUnits[u.id] = u;
+        };
+        seed82(3, 450.0f, 300.0f);
+        seed82(13, 700.0f, 320.0f);
+        for (int i = 0; i < 4; ++i)
+            seed82(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 8; ++i)
+            seed82(4, 1100.0f + (i % 4) * 70.0f, 450.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 5; ++i)
+            seed82(31, 1350.0f + (i % 3) * 70.0f, 500.0f + (i / 3) * 70.0f);
+        for (int i = 0; i < 12; ++i)
+            seed82(16, 1550.0f + (i % 4) * 55.0f, 700.0f + (i / 4) * 55.0f);
+        for (int i = 0; i < 11; ++i)
+            seed82(23, 1750.0f + (i % 4) * 70.0f, 1000.0f + (i / 4) * 70.0f);
+        for (int i = 0; i < 9; ++i)
+            seed82(7, 750.0f + (i % 3) * 80.0f, 1050.0f + (i / 3) * 80.0f);
+        seed82(12, 550.0f, 500.0f);
+        seed82(30, 900.0f, 1300.0f);
+        for (int i = 0; i < 4; ++i)
+            seed82(39, 300.0f + i * 80.0f, 800.0f);
+        for (int i = 0; i < 4; ++i)
+            seed82(5, 300.0f + i * 60.0f, 1150.0f);
+        // Visible enemy silo triggers anti-nuke demand; enemy artillery gives
+        // no own-base danger at this distance but keeps threat memory active.
+        seed82(37, 3400.0f, 2200.0f, 2);
+        seed82(69, 3600.0f, 2200.0f, 2);
+    }
+    if (pinit(82, &cb) != 0) { std::printf("init82 failed\n"); return 1; }
+    SInitEvent initEvent82{82, &cb, false};
+    pevent(82, EVENT_INIT, &initEvent82);
+    runFrames(82, 1800);
+    pevent(82, EVENT_RELEASE, &rel);
+    prelease(82);
+    int anti82 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 36) anti82++;
+    bool antiLog82 = g.logText.find("antinuke placement:") != std::string::npos;
+    bool ok82 = g.badCommands == 0 && anti82 >= 1 && antiLog82;
+    std::printf("antinuke-coverage scenario: systems=%d logged=%d bad=%d\n",
+                anti82, int(antiLog82), g.badCommands);
+    ok = ok && ok82;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

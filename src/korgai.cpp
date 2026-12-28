@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.12";
+static constexpr const char* KORGAI_VERSION = "0.6.13";
 
 class KorgAI {
 public:
@@ -239,6 +239,7 @@ public:
     int lastDefenseTierLogFrame = -100000;
     int lastAllyDefenseLogFrame = -100000;
     int lastNavalLogFrame = -100000;
+    int lastAntinukeLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -4539,15 +4540,99 @@ public:
         auto tryAntinuke = [&](const UnitInfo& builder) -> bool {
             if (antinukeDef < 0 || !canBuilderBuild(builder.def, antinukeDef)) return false;
             if (frame < strategicRetryFrame) return false;
-            float x = 0, z = 0;
+            float antiR = 700.0f;
+            if (auto adit = defs.find(antinukeDef); adit != defs.end() &&
+                adit->second.weaponRange > 100.0f)
+                antiR = std::clamp(adit->second.weaponRange, 400.0f, 1200.0f);
+            // Place anti-nukes where they cover the highest-value base
+            // buildings not already covered by another anti-nuke system.
+            auto uncoveredAntiValue = [&](float cx, float cz) -> float {
+                float total = 0.0f;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt || u.def == antinukeDef) continue;
+                    auto udit = defs.find(u.def);
+                    if (udit == defs.end() || udit->second.speed > 1.0f) continue;
+                    if (dist2D(u.x, u.z, cx, cz) > antiR) continue;
+                    bool covered = false;
+                    for (const UnitInfo& v : ownUnits) {
+                        if (v.beingBuilt || v.def != antinukeDef) continue;
+                        if (dist2D(v.x, v.z, u.x, u.z) <= antiR) { covered = true; break; }
+                    }
+                    if (!covered) {
+                        for (const Pending& q : pending) {
+                            if (q.kind == 17 && q.defId == antinukeDef &&
+                                dist2D(q.x, q.z, u.x, u.z) <= antiR) {
+                                covered = true; break;
+                            }
+                        }
+                    }
+                    if (covered) continue;
+                    float w = std::max(40.0f, udit->second.costMetal);
+                    if (u.isFactory || u.def == fusionDef ||
+                        u.def == advancedFusionDef || u.def == lrpcDef ||
+                        u.def == nukeDef || u.def == shieldDef)
+                        w *= 1.4f;
+                    total += w;
+                }
+                return total;
+            };
+            struct AntiCand { float x, z, score; };
+            std::vector<AntiCand> cands;
+            auto addAntiCand = [&](float cx, float cz) {
+                cx = std::clamp(cx, 160.0f, mapW - 160.0f);
+                cz = std::clamp(cz, 160.0f, mapH - 160.0f);
+                for (const AntiCand& e : cands) {
+                    if (dist2D(e.x, e.z, cx, cz) < 140.0f) return;
+                }
+                cands.push_back({cx, cz, uncoveredAntiValue(cx, cz)});
+            };
+            float facX = home[0], facZ = home[2];
+            float ecoX = home[0], ecoZ = home[2];
+            if (factoryClusterAnchor(facX, facZ)) addAntiCand(facX, facZ);
+            if (economyClusterAnchor(ecoX, ecoZ)) addAntiCand(ecoX, ecoZ);
+            addAntiCand(home[0], home[2]);
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt || u.isMobileBuilder) continue;
+                if (u.isFactory || u.def == fusionDef || u.def == advancedFusionDef ||
+                    u.def == nukeDef || u.def == lrpcDef || u.def == shieldDef)
+                    addAntiCand(u.x, u.z);
+                if (cands.size() >= 24) break;
+            }
+            std::sort(cands.begin(), cands.end(),
+                      [](const AntiCand& a, const AntiCand& b) {
+                          return a.score > b.score;
+                      });
             float cl = std::max(140.0f, footprintRadius(antinukeDef) * 1.6f);
-            if (!findBuildSpot(antinukeDef, cl, x, z)) {
+            float x = 0, z = 0;
+            float bestScore = -1.0f;
+            bool found = false;
+            for (const AntiCand& c : cands) {
+                float tx = 0, tz = 0;
+                if (!findBuildSpotAround(c.x, c.z, antinukeDef, cl, tx, tz,
+                                         cl, 700.0f, 80.0f, 120.0f))
+                    continue;
+                if (!found || c.score > bestScore) {
+                    found = true; x = tx; z = tz; bestScore = c.score;
+                }
+                if (bestScore > 0.0f) break;
+            }
+            if (!found) found = findBuildSpot(antinukeDef, cl, x, z);
+            if (!found) {
                 strategicRetryFrame = frame + 90;
                 return false;
             }
             bool firstAnti = (nAntinuke == 0 && pendAntinuke == 0);
             if (!issueBuild(builder.id, antinukeDef, x, z, false, firstAnti)) return false;
             pending.push_back({antinukeDef, x, z, frame, -1, 17, builder.id});
+            if (frame - lastAntinukeLogFrame >= 300) {
+                lastAntinukeLogFrame = frame;
+                char anbuf[190];
+                std::snprintf(anbuf, sizeof(anbuf),
+                              "antinuke placement: anchor=(%.0f,%.0f) score=%.0f radius=%.0f systems=%d",
+                              x, z, std::max(0.0f, bestScore), antiR,
+                              nAntinuke + pendAntinuke + 1);
+                log(anbuf);
+            }
             return true;
         };
 
