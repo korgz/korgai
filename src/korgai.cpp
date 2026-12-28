@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.20";
+static constexpr const char* KORGAI_VERSION = "0.6.21";
 
 class KorgAI {
 public:
@@ -245,6 +245,7 @@ public:
     int lastAirTargetLogFrame = -100000;
     int lastCoastalLogFrame = -100000;
     int lastLrpcTargetLogFrame = -100000;
+    int lastRepairPriorityLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -3522,14 +3523,38 @@ public:
             if (std::find(usedRepairs.begin(), usedRepairs.end(), u.id) != usedRepairs.end()) continue;
             if (dist2D(u.x, u.z, home[0], home[2]) > 2600.0f) continue;
             float d = dist2D(builder.x, builder.z, u.x, u.z);
-            // Prefer repairing combat units/base buildings, energy when it is low.
+            float hpFrac = std::clamp(u.health / u.maxHealth, 0.0f, 1.0f);
+            // More heavily damaged and more critical assets get repair
+            // priority over pristine-ish filler buildings.
+            d -= (1.0f - hpFrac) * 650.0f;
             if (u.isEnergy && energyLow) d -= 350.0f;
             if (u.isCombat) d -= 250.0f;
+            if (u.isFactory) d -= 250.0f;
+            if (u.def == shieldDef) d -= 450.0f;
+            if (u.def == antinukeDef || u.def == nukeDef || u.def == lrpcDef)
+                d -= 500.0f;
+            if (u.def == fusionDef || u.def == advancedFusionDef)
+                d -= 350.0f;
+            if (u.def == gantDef || u.def == airFactoryDef ||
+                u.def == advAirFactoryDef || u.def == navalFactoryDef)
+                d -= 200.0f;
+            if (hpFrac < 0.25f) d -= 200.0f;
             if (d < bestD) { bestD = d; best = &u; }
         }
         if (!best) return false;
         if (!issueRepair(builder.id, best->id)) return false;
         usedRepairs.push_back(best->id);
+        if (frame - lastRepairPriorityLogFrame >= 300) {
+            lastRepairPriorityLogFrame = frame;
+            char rpbuf[190];
+            std::snprintf(rpbuf, sizeof(rpbuf),
+                          "repair priority: %s#%d -> %s#%d hp=%.0f%% score=%.0f",
+                          defName(builder.def).c_str(), builder.id,
+                          defName(best->def).c_str(), best->id,
+                          100.0f * best->health / std::max(1.0f, best->maxHealth),
+                          bestD);
+            log(rpbuf);
+        }
         return true;
     }
 
@@ -6218,6 +6243,29 @@ public:
             if (!assigned && (nAdvAirFactory + pendAdvAirFactory) < desiredAdvAirFactory) {
                 assigned = tryAdvAirFactory(b);
                 if (assigned) pendAdvAirFactory++;
+            }
+
+            // Critical repair preemption: a badly damaged shield, anti-nuke,
+            // strategic building or factory/air plant pulls one idle builder
+            // before optional market projects.
+            if (!assigned && openingDone) {
+                const UnitInfo* criticalDamaged = nullptr;
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.beingBuilt || u.maxHealth <= 0.0f ||
+                        u.health >= u.maxHealth * 0.45f)
+                        continue;
+                    if (dist2D(u.x, u.z, home[0], home[2]) > 2600.0f) continue;
+                    bool critical = u.isFactory || u.def == shieldDef ||
+                                    u.def == antinukeDef || u.def == nukeDef ||
+                                    u.def == lrpcDef || u.def == fusionDef ||
+                                    u.def == advancedFusionDef ||
+                                    u.def == gantDef || u.def == airFactoryDef ||
+                                    u.def == advAirFactoryDef ||
+                                    u.def == navalFactoryDef;
+                    if (critical) { criticalDamaged = &u; break; }
+                }
+                if (criticalDamaged && tryRepair(b, energyLow, usedRepairs))
+                    assigned = true;
             }
 
             // Compact builder market: each idle builder evaluates feasible

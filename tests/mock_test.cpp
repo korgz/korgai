@@ -124,6 +124,7 @@ struct World {
     std::map<int, int> attackTargetCounts;
     std::map<int, std::pair<float, float>> attackAreaTargets;
     std::map<int, std::pair<float, float>> fightTargets;
+    std::map<int, int> repairTargets;
     int badWaypointOrders = 0;
     int unsnappedOrders = 0, deniedMexOrders = 0;
     float blockedMexX = -1.0f, blockedMexZ = -1.0f;
@@ -430,6 +431,7 @@ int fakeEngineHandleCommand(int, int, int, int topic, void* data) {
         if (uit == g.units.end() || target == nullptr) { g.badCommands++; return -1; }
         uit->second.busyUntil = g.frame + 30;
         uit->second.guardTarget = -1;
+        g.repairTargets[uit->second.id] = c->toRepairUnitId;
         g.repairOrders++;
         return 0;
     }
@@ -1229,7 +1231,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.20/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.21/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4808,6 +4810,69 @@ int main() {
     std::printf("lrpc-target scenario: pickedShield=%d logged=%d bad=%d\n",
                 int(pickedShield89), int(lrpcLog89), g.badCommands);
     ok = ok && ok89;
+
+    // Scenario 90: critical repair priority. A badly damaged shield generator
+    // farther away must be chosen before a lightly damaged solar generator
+    // closer to the constructor; critical repair preempts market projects and
+    // logs the priority choice.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid90 = 9000;
+        auto seed90 = [&](int def, float x, float z, float hpFrac = 1.0f) {
+            Unit u; u.id = nid90++; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health;
+            u.health = u.maxHealth * hpFrac; u.team = 1;
+            g.units[u.id] = u;
+            return u.id;
+        };
+        seed90(3, 500.0f, 320.0f);
+        seed90(13, 720.0f, 340.0f);
+        for (int i = 0; i < 4; ++i)
+            seed90(2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        for (int i = 0; i < 10; ++i)
+            seed90(4, 950.0f + (i % 5) * 65.0f, 450.0f + (i / 5) * 65.0f);
+        for (int i = 0; i < 5; ++i)
+            seed90(31, 1250.0f + (i % 3) * 65.0f, 450.0f + (i / 3) * 65.0f);
+        for (int i = 0; i < 12; ++i)
+            seed90(16, 1450.0f + (i % 4) * 50.0f, 700.0f + (i / 4) * 50.0f);
+        for (int i = 0; i < 11; ++i)
+            seed90(23, 1650.0f + (i % 4) * 65.0f, 1000.0f + (i / 4) * 65.0f);
+        for (int i = 0; i < 9; ++i)
+            seed90(7, 750.0f + (i % 3) * 75.0f, 1050.0f + (i / 3) * 75.0f);
+        seed90(12, 550.0f, 550.0f);
+        seed90(30, 950.0f, 1250.0f);
+        for (int i = 0; i < 4; ++i)
+            seed90(39, 300.0f + i * 75.0f, 850.0f);
+        Unit ctor = {9001, 5, 1000.0f, 50.0f, 800.0f, false, -1, 100.0f, 100.0f, 1};
+        g.units[ctor.id] = ctor;
+        seed90(4, 930.0f, 760.0f, 0.50f);   // closer lightly damaged solar
+        int shieldId = seed90(70, 1500.0f, 1100.0f, 0.10f); // distant critical shield
+        (void)shieldId;
+    }
+    if (pinit(90, &cb) != 0) { std::printf("init90 failed\n"); return 1; }
+    SInitEvent initEvent90{90, &cb, false};
+    pevent(90, EVENT_INIT, &initEvent90);
+    runFrames(90, 120);
+    pevent(90, EVENT_RELEASE, &rel);
+    prelease(90);
+    int repaired90 = 0, shieldTargets90 = 0;
+    for (auto& kv : g.repairTargets) {
+        auto tit = g.units.find(kv.second);
+        if (tit == g.units.end()) continue;
+        repaired90++;
+        if (tit->second.def == 70) shieldTargets90++;
+    }
+    bool priorityLog90 = g.logText.find("repair priority:") != std::string::npos;
+    bool ok90 = g.badCommands == 0 && repaired90 >= 1 && shieldTargets90 >= 1 &&
+                priorityLog90;
+    std::printf("repair-priority scenario: repairs=%d shield=%d logged=%d bad=%d\n",
+                repaired90, shieldTargets90, int(priorityLog90), g.badCommands);
+    ok = ok && ok90;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
