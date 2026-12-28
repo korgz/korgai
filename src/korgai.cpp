@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.24";
+static constexpr const char* KORGAI_VERSION = "0.6.25";
 
 class KorgAI {
 public:
@@ -247,6 +247,7 @@ public:
     int lastLrpcTargetLogFrame = -100000;
     int lastRepairPriorityLogFrame = -100000;
     int lastStrategicDeferLogFrame = -100000;
+    int lastNanoRepairLogFrame = -100000;
     std::unordered_map<int, int> armyRoleByUnit;
     int taskRotation = 0;
     int supportRotation = 0;
@@ -6777,6 +6778,7 @@ public:
             // Nano towers first assist the nearest unfinished friendly building
             // in range (prioritising nukes/strategic sites), so a cluster of
             // towers speeds up a nearby silo or T2 structure under construction.
+            bool nanoRepair = false;
             if (isNano) {
                 for (const UnitInfo& o : ownUnits) {
                     if (o.id == u.id || !o.beingBuilt) continue;
@@ -6788,6 +6790,27 @@ public:
                         o.def == lrpcDef || o.def == advFactoryDef || o.def == fusionDef)
                         d -= 260.0f;
                     if (d < bestD) { bestD = d; best = &o; }
+                }
+                if (!best) {
+                    // No unfinished construction in range: repair damaged
+                    // nearby assets, prioritizing critical structures and
+                    // heavily damaged targets.
+                    for (const UnitInfo& o : ownUnits) {
+                        if (o.id == u.id || o.beingBuilt) continue;
+                        if (o.maxHealth <= 0.0f || o.health >= o.maxHealth * 0.90f)
+                            continue;
+                        float d = dist2D(u.x, u.z, o.x, o.z);
+                        if (supportRange > 0.0f && d > supportRange * 0.95f) continue;
+                        float hpFrac = std::clamp(o.health / o.maxHealth, 0.0f, 1.0f);
+                        d -= (1.0f - hpFrac) * 420.0f;
+                        if (o.isFactory) d -= 160.0f;
+                        if (o.def == shieldDef || o.def == antinukeDef ||
+                            o.def == nukeDef || o.def == lrpcDef)
+                            d -= 260.0f;
+                        if (o.def == fusionDef || o.def == advancedFusionDef)
+                            d -= 180.0f;
+                        if (d < bestD) { bestD = d; best = &o; nanoRepair = true; }
+                    }
                 }
             }
             if (!best) {
@@ -6817,12 +6840,27 @@ public:
             }
             if (!best) continue;
             int targetId = best->id;
-            if (guardTargetsUnit(u.id, targetId)) continue;
             int curGuard = currentGuardTarget(u.id);
             // Leave a unit alone when it is busy with some non-guard order
             // (e.g. repairing/building). Only re-order idle units or units
             // whose current order is a guard.
             if (u.commands > 0 && curGuard < 0) continue;
+            if (nanoRepair) {
+                if (issueRepair(u.id, targetId)) {
+                    if (frame - lastNanoRepairLogFrame >= 300) {
+                        lastNanoRepairLogFrame = frame;
+                        char nrbuf[190];
+                        std::snprintf(nrbuf, sizeof(nrbuf),
+                                      "nano repair: %s#%d -> %s#%d hp=%.0f%%",
+                                      defName(u.def).c_str(), u.id,
+                                      defName(best->def).c_str(), best->id,
+                                      100.0f * best->health / std::max(1.0f, best->maxHealth));
+                        log(nrbuf);
+                    }
+                    continue;
+                }
+            }
+            if (guardTargetsUnit(u.id, targetId)) continue;
             issueGuard(u.id, targetId);
         }
     }

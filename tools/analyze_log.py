@@ -65,6 +65,7 @@ EVENT_MARKERS = {
     "lrpc_target": "KorgAI: lrpc target:",
     "repair_priority": "KorgAI: repair priority:",
     "strategic_defer": "KorgAI: strategic defer:",
+    "nano_repair": "KorgAI: nano repair:",
     "opening_complete": "KorgAI: opening build sequence complete",
 }
 

@@ -1231,7 +1231,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.24/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.25/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4994,6 +4994,40 @@ int main() {
     std::printf("air-tech-urgency scenario: ordered180=%d bad=%d\n",
                 int(ordered180_93), g.badCommands);
     ok = ok && ok93;
+
+    // Scenario 94: nano tower repairs damaged critical buildings in range
+    // when it has no unfinished construction to assist.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit nano;
+        nano.id = 9400; nano.def = 16; nano.x = 700.0f; nano.y = 50.0f; nano.z = 500.0f;
+        nano.maxHealth = g.defs[16].health; nano.health = nano.maxHealth; nano.team = 1;
+        g.units[nano.id] = nano;
+        Unit shieldUnit;
+        shieldUnit.id = 9410; shieldUnit.def = 70; shieldUnit.x = 820.0f; shieldUnit.y = 50.0f;
+        shieldUnit.z = 560.0f;
+        shieldUnit.maxHealth = 2500.0f; shieldUnit.health = 700.0f; shieldUnit.team = 1;
+        g.units[shieldUnit.id] = shieldUnit;
+    }
+    if (pinit(94, &cb) != 0) { std::printf("init94 failed\n"); return 1; }
+    SInitEvent initEvent94{94, &cb, false};
+    pevent(94, EVENT_INIT, &initEvent94);
+    runFrames(94, 120);
+    pevent(94, EVENT_RELEASE, &rel);
+    prelease(94);
+    bool repairedShield94 = false;
+    auto rt94 = g.repairTargets.find(9400);
+    if (rt94 != g.repairTargets.end() && rt94->second == 9410) repairedShield94 = true;
+    bool nanoLog94 = g.logText.find("nano repair:") != std::string::npos;
+    bool ok94 = g.badCommands == 0 && repairedShield94 && nanoLog94;
+    std::printf("nano-repair scenario: targetShield=%d logged=%d bad=%d\n",
+                int(repairedShield94), int(nanoLog94), g.badCommands);
+    ok = ok && ok94;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
