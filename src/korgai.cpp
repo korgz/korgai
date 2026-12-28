@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.22";
+static constexpr const char* KORGAI_VERSION = "0.6.23";
 
 class KorgAI {
 public:
@@ -8918,6 +8918,14 @@ public:
                 float dAir = dist2D(e.x, e.z, airCX, airCZ);
                 if (dHome > 4200.0f && dAir > 2600.0f) continue;
                 float sc = std::min(dHome, dAir + 500.0f);
+                if (auto ed = defs.find(e.def); ed != defs.end()) {
+                    // Prioritize enemy bombers/heavy aircraft and nukes over
+                    // scouts/fighters when choosing an intercept target.
+                    if (e.isNuke || ed->second.role == UnitRole::Bomber) sc -= 1400.0f;
+                    else if (ed->second.role == UnitRole::Heavy ||
+                             ed->second.role == UnitRole::Assault) sc -= 500.0f;
+                    else if (ed->second.role == UnitRole::Scout) sc += 300.0f;
+                }
                 if (sc < airInterceptScore) {
                     airInterceptScore = sc;
                     airInterceptId = e.id;

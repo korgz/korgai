@@ -1231,7 +1231,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.22/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.23/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4931,6 +4931,43 @@ int main() {
                 ordGantry91, ordFusion91, ordNuke91, ordLrpc91,
                 int(deferLog91), g.badCommands);
     ok = ok && ok91;
+
+    // Scenario 92: fighter intercept prioritization. Enemy bombers must be
+    // prioritized over a closer enemy fighter when both threaten own airspace.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed92 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed92(9200, 26, 900.0f, 600.0f, 1);
+        seed92(9201, 26, 940.0f, 620.0f, 1);
+        seed92(9290, 26, 1500.0f, 1000.0f, 2); // closer enemy fighter
+        seed92(9291, 28, 2300.0f, 1500.0f, 2); // farther enemy bomber
+    }
+    if (pinit(92, &cb) != 0) { std::printf("init92 failed\n"); return 1; }
+    SInitEvent initEvent92{92, &cb, false};
+    pevent(92, EVENT_INIT, &initEvent92);
+    runFrames(92, 180);
+    pevent(92, EVENT_RELEASE, &rel);
+    prelease(92);
+    int hitBomber92 = 0, hitFighter92 = 0;
+    auto hb92 = g.attackTargetCounts.find(9291);
+    if (hb92 != g.attackTargetCounts.end()) hitBomber92 = hb92->second;
+    auto hf92 = g.attackTargetCounts.find(9290);
+    if (hf92 != g.attackTargetCounts.end()) hitFighter92 = hf92->second;
+    bool ok92 = g.badCommands == 0 && hitBomber92 >= 1 &&
+                hitBomber92 > hitFighter92 &&
+                g.logText.find("air intercept:") != std::string::npos;
+    std::printf("air-intercept-priority scenario: bomberHits=%d fighterHits=%d bad=%d\n",
+                hitBomber92, hitFighter92, g.badCommands);
+    ok = ok && ok92;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
