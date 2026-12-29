@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.51";
+static constexpr const char* KORGAI_VERSION = "0.6.52";
 
 class KorgAI {
 public:
@@ -241,6 +241,9 @@ public:
     std::vector<FactorySentOrder> sentFactoryOrders;
     int lastFactoryQueueLogFrame = -100000;
     int lastSquadAssessLogFrame = -100000;
+    int lastDefensePlanLogFrame = -100000;
+    float lastDefenseShare = 0.0f;
+    float lastDefenseProtected = 0.0f;
     std::unordered_map<int, float> squadAssessRatio;
     int focusDoseSkips = 0;
     int lastFactoryFloorLogFrame = -100000;
@@ -4779,6 +4782,52 @@ public:
                              (inDanger ? 2 : 0);
             desiredDefense = std::min(desiredDefense, 16);
         }
+        // Derived defense share: value of the assets the wall protects and
+        // current danger set how much of the base's metal should stand in
+        // static defence, with a hard anti-spam ceiling kept by desiredDefense.
+        float protectedValue = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            if (u.isFactory || u.isExtractor || u.isEnergy ||
+                u.def == converterDef || u.def == advConverterDef ||
+                u.def == fusionDef || u.def == advancedFusionDef ||
+                u.def == shieldDef || u.def == nukeDef || u.def == lrpcDef) {
+                auto pd = defs.find(u.def);
+                if (pd != defs.end())
+                    protectedValue += std::max(0.0f, pd->second.costMetal);
+            }
+        }
+        float dangerShare = std::clamp((enemyThreatPower + (inDanger ? 800.0f : 0.0f)) /
+                                           (protectedValue + 1200.0f), 0.0f, 1.0f);
+        float defenseShare = 0.04f + 0.10f * dangerShare +
+                             (nAdvFactory >= 1 ? 0.02f : 0.0f);
+        float towerCostRef = 180.0f;
+        if (defenseDef >= 0 && defs.count(defenseDef))
+            towerCostRef = std::max(60.0f, defs[defenseDef].costMetal);
+        int shareTowers = int(std::clamp(protectedValue * defenseShare / towerCostRef,
+                                         0.0f, 16.0f));
+        if (nFactory >= 1 && (inDanger || enemyThreatPower >= 500.0f))
+            desiredDefense = std::max(desiredDefense,
+                                      std::min(16, std::max(4, shareTowers)));
+        desiredDefense = std::clamp(desiredDefense, 0, 16);
+        lastDefenseShare = defenseShare;
+        lastDefenseProtected = protectedValue;
+        if (frame - lastDefensePlanLogFrame >= 900) {
+            lastDefensePlanLogFrame = frame;
+            int towersNow = 0, aaNow = 0;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt) continue;
+                if (u.isDefense || u.def == defenseDef || u.def == heavyDefenseDef ||
+                    u.def == eliteDefenseDef) towersNow++;
+                if (u.def == aaDef || u.def == heavyAADef || u.def == eliteAADef) aaNow++;
+            }
+            char dpbuf[240];
+            std::snprintf(dpbuf, sizeof(dpbuf),
+                          "defense plan: protected=%.0f danger=%.0f share=%.2f shareTowers=%d desired=%d towers=%d aa=%d",
+                          protectedValue, enemyThreatPower, defenseShare, shareTowers,
+                          desiredDefense, towersNow, aaNow);
+            log(dpbuf);
+        }
         int desiredAdvEnergy = 0;
         if (advEnergyDef >= 0 && nProduction >= 1 && effIncome >= 22.0f) {
             int a = 1;
@@ -5878,6 +5927,24 @@ public:
                 return c;
             };
             struct DefAnchor { float x, z, value; bool lane; };
+            // Terrain choke probe: fewer buildable ring cells around a point
+            // indicate a narrower approach, which deserves extra anchor weight.
+            auto chokeBonus = [&](float cx, float cz) -> float {
+                if (!cb->Map_isPossibleToBuildAt || towerDef < 0) return 0.0f;
+                float cy = cb->Map_getElevationAt
+                               ? cb->Map_getElevationAt(aiId, cx, cz) : home[1];
+                float pp[3] = {cx, cy, cz};
+                int buildable = 0;
+                for (int k = 0; k < 16; ++k) {
+                    float a = 2.0f * PI * float(k) / 16.0f;
+                    pp[0] = cx + std::cos(a) * 180.0f;
+                    pp[2] = cz + std::sin(a) * 180.0f;
+                    if (cb->Map_isPossibleToBuildAt(aiId, towerDef, pp, 0)) buildable++;
+                }
+                if (buildable >= 3 && buildable <= 9)
+                    return float(10 - buildable) * 28.0f;
+                return 0.0f;
+            };
             std::vector<DefAnchor> defAnchors;
             auto addDefAnchor = [&](float ax, float az, float bonus, bool lane = false) {
                 for (const DefAnchor& a : defAnchors) {
@@ -5928,7 +5995,8 @@ public:
                 float standoff = std::clamp(coverR * 0.85f, 360.0f, 620.0f);
                 float lx = std::clamp(home[0] + dirX * standoff, 180.0f, mapW - 180.0f);
                 float lz = std::clamp(home[2] + dirZ * standoff, 180.0f, mapH - 180.0f);
-                float laneBonus = 220.0f + std::min(260.0f, laneWeight * 0.12f);
+                float laneBonus = 220.0f + std::min(260.0f, laneWeight * 0.12f) +
+                                  chokeBonus(lx, lz);
                 addDefAnchor(lx, lz, laneBonus, true);
                 float px = -dirZ, pz = dirX;
                 addDefAnchor(lx + px * 260.0f, lz + pz * 260.0f, laneBonus * 0.65f, true);
@@ -5982,7 +6050,8 @@ public:
             for (const AttackOrigin& o : attackOrigins) {
                 if (frame - o.frame > 3600) continue;
                 float rec = 1.0f - std::clamp(float(frame - o.frame) / 3600.0f, 0.0f, 1.0f);
-                addDefAnchor(o.x, o.z, 120.0f + rec * 200.0f * o.weight);
+                addDefAnchor(o.x, o.z, 120.0f + rec * 200.0f * o.weight +
+                                               chokeBonus(o.x, o.z) * 0.5f);
                 if (defAnchors.size() >= 52) break;
             }
             std::sort(defAnchors.begin(), defAnchors.end(),

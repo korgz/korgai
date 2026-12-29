@@ -1278,6 +1278,16 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.52 terrain-aware defense share and choke weighting:
+  - Defense target now derives an asset-protection share from the metal value of
+    buildings the wall covers and current danger, blended with the anti-spam count
+    cap under pressure; `defense plan:` logs protected value, danger, share, share
+    towers, desired towers and current towers/AA.
+  - Defense anchor placement adds a terrain choke probe (buildable-cell count on a
+    180-elmo ring) to lane and recent-attack-origin anchors so narrow approaches
+    attract towers first.
+  - Extended scenario 118; all 120 scenarios pass; warning-clean.
+
 - v0.6.51 squad local assessment and focus-fire dosing:
   - Squad state machine now computes health-weighted squad combat power against enemy
     power within reach of the squad centroid, calibrated by the fight ledger; locally
