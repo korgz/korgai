@@ -75,6 +75,8 @@ EVENT_MARKERS = {
     "outer_tower": "KorgAI: outer tower:",
     "mex_upgrade": "KorgAI: mex upgrade:",
     "opening_complete": "KorgAI: opening build sequence complete",
+    "map_share": "KorgAI: map share:",
+    "market": "KorgAI: market: picks=",
 }
 
 STATUS_FIELDS = [

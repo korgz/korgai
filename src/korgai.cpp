@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.42";
+static constexpr const char* KORGAI_VERSION = "0.6.43";
 
 class KorgAI {
 public:
@@ -181,6 +181,19 @@ public:
     bool openingPlanLoggedDone = false;
     std::unordered_set<int> openingPlanSkipped;
     std::unordered_set<int> openingPlanDone;
+    // v0.6.43 market/economy scaling state: incumbent job memory, energy
+    // free-flow EMA (with in-flight accounting), and map-share expansion
+    // pressure estimated from visible/remembered enemy extractors.
+    std::unordered_map<int, int> builderLastJobKind;
+    std::unordered_map<int, int> builderLastJobFrame;
+    float freeEnergyEma = 0.0f;
+    float energyDemandEma = 0.0f;
+    bool energyEmaInit = false;
+    float mapSharePressure = 1.0f;
+    int mapShareOwnMex = 0;
+    int mapShareEnemyMexSeen = 0;
+    int lastMapShareLogFrame = -100000;
+    int lastMarketSummaryLogFrame = -100000;
     int openingStallIndex = -1;
     int openingStallFrame = 0;
     int openingStallCount = 0;
@@ -2700,7 +2713,8 @@ public:
     }
 
     int findUnclaimedSpot(float fromX, float fromZ, bool isCommander, int& outIdx,
-                          bool landOnly = false, bool preferIsland = false) {
+                          bool landOnly = false, bool preferIsland = false,
+                          bool airBuilder = false, float builderSpeed = 30.0f) {
         outIdx = -1;
         if (mexDef < 0) return -1;
         float bestScore = 1e30f;
@@ -2743,12 +2757,43 @@ public:
             if (isCommander && threat > 800.0f) continue;
             if (threat > 2600.0f) continue;
             float fromD = dist2D(fromX, fromZ, sx, sz);
-            float score = fromD + std::min(4000.0f, threat * 1.5f);
-            // Prefer nearby water-crossing/island spots, but never send a
-            // constructor across the map while closer land spots are open.
-            if (preferIsland && !reachableByLand) score = fromD * 0.60f + std::min(4000.0f, threat * 1.5f);
-            // Recently destroyed extractor spots are reclaimed first for a
-            // while so an attack does not permanently cost an income node.
+            // Expansion race estimate: probability the spot is still open
+            // when this constructor arrives. Visible enemy constructors and
+            // the enemy base side shorten the enemy's expected claim time.
+            float ourSpeed = std::max(8.0f, builderSpeed);
+            float ourTime = fromD / ourSpeed;
+            float enemyClaimTime = 1e9f;
+            if (mapW > 0.0f && mapH > 0.0f) {
+                enemyClaimTime = dist2D(enemyBase[0], enemyBase[2], sx, sz) / 32.0f + 12.0f;
+                for (const EnemyInfo& e : enemies) {
+                    if (!e.isConstructor) continue;
+                    float ed = dist2D(e.x, e.z, sx, sz);
+                    if (ed < 800.0f) enemyClaimTime = std::min(enemyClaimTime, ed / 36.0f + 6.0f);
+                }
+            }
+            float pOpen = 0.62f;
+            if (enemyClaimTime < 1e8f) {
+                pOpen = 0.50f + 0.50f * (enemyClaimTime - ourTime) /
+                                   std::max(45.0f, enemyClaimTime + 20.0f);
+                pOpen = std::clamp(pOpen, 0.20f, 1.0f);
+            }
+            bool enemyCtorNear = false;
+            for (const EnemyInfo& e : enemies) {
+                if (e.isConstructor && dist2D(e.x, e.z, sx, sz) < 700.0f) {
+                    enemyCtorNear = true; break;
+                }
+            }
+            if (enemyCtorNear) pOpen *= 0.45f;
+            float ourHomeD = dist2D(home[0], home[2], sx, sz);
+            float theirHomeD = dist2D(enemyBase[0], enemyBase[2], sx, sz);
+            if (theirHomeD < ourHomeD) pOpen *= airBuilder ? 0.88f : 0.72f;
+            float baseScore = (fromD + std::min(4000.0f, threat * 1.5f)) /
+                              std::max(0.22f, pOpen);
+            if (airBuilder && ourHomeD > 2500.0f) baseScore *= 0.86f;
+            float score = baseScore;
+            if (preferIsland && !reachableByLand)
+                score = (fromD * 0.60f + std::min(4000.0f, threat * 1.5f)) /
+                        std::max(0.22f, pOpen);
             for (const LostStructure& ls : lostStructures) {
                 if ((ls.defId != mexDef && ls.defId != advMexDef) ||
                     frame - ls.frame > 3600) continue;
@@ -2756,6 +2801,7 @@ public:
                 float rec = 1.0f - std::clamp(float(frame - ls.frame) / 3600.0f, 0.0f, 1.0f);
                 score -= 450.0f * rec;
             }
+            if (mapSharePressure > 1.01f) score /= std::min(1.25f, mapSharePressure);
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -4074,6 +4120,15 @@ public:
         }
         bool energyLow = (eIncome < eUsage + 0.5f) || (eStorage > 0.0f && eCur < eStorage * 0.25f);
         bool powerDeficit = energyLow && (eIncome < eUsage * 1.12f + 4.0f);
+        float freeEnergyNow = std::max(0.0f, eIncome - eUsage);
+        if (!energyEmaInit) {
+            energyEmaInit = true;
+            freeEnergyEma = freeEnergyNow;
+            energyDemandEma = std::max(0.0f, eUsage);
+        } else {
+            freeEnergyEma = freeEnergyEma * 0.90f + freeEnergyNow * 0.10f;
+            energyDemandEma = energyDemandEma * 0.90f + std::max(0.0f, eUsage) * 0.10f;
+        }
         int enemyAir = countEnemyAir();
         int enemyAirNear = countEnemyAirNear(home[0], home[2], 3200.0f);
         int enemyNukes = 0;
@@ -4088,6 +4143,37 @@ public:
                               ? std::clamp(mCurNow / mStoreNow, 0.0f, 1.0f) : -1.0f;
         float energyFill = (eStorage > 100.0f)
                                ? std::clamp(eCur / eStorage, 0.0f, 1.0f) : -1.0f;
+        {
+            int own = nMex + pendMex;
+            int enemyVisible = 0;
+            for (const EnemyInfo& e : enemies) if (e.isExtractor) enemyVisible++;
+            int enemyRemembered = 0;
+            for (const EnemyStructureMemory& m : enemyStructureMemory) {
+                if (frame - m.frame > 2400) continue;
+                auto md = defs.find(m.defId);
+                if (md != defs.end() && md->second.extractsMetal > 0.01f) enemyRemembered++;
+            }
+            int enemyEst = std::max(enemyVisible, enemyRemembered);
+            int totalKnown = own + enemyEst;
+            if (enemyEst > 0) {
+                float share = float(own) / float(std::max(1, totalKnown));
+                float deficit = std::max(0.0f, 0.50f - share);
+                mapSharePressure = 1.0f + std::min(0.75f, deficit * 2.4f);
+            } else {
+                mapSharePressure = 1.0f;
+            }
+            mapShareOwnMex = own;
+            mapShareEnemyMexSeen = enemyEst;
+            if (frame - lastMapShareLogFrame >= 900) {
+                lastMapShareLogFrame = frame;
+                char msbuf[190];
+                std::snprintf(msbuf, sizeof(msbuf),
+                              "map share: own=%d enemySeen=%d pressure=%.2f spots=%d",
+                              own, enemyEst, mapSharePressure,
+                              int(metalSpotsByHome.size()));
+                log(msbuf);
+            }
+        }
         float enemyThreatPower = 0.0f, ownHomePower = 600.0f;
         for (const EnemyInfo& e : enemies) {
             if (dist2D(e.x, e.z, home[0], home[2]) < 3500.0f)
@@ -4388,10 +4474,27 @@ public:
                 convCap = ait->second.converterCapacity;
             convLimit = 16;
         }
+        float pendingEnergyMake = 0.0f;
+        float pendingConvCap = 0.0f;
+        for (const Pending& q : pending) {
+            auto qd = defs.find(q.defId);
+            if (qd == defs.end()) continue;
+            const DefInfo& qdi = qd->second;
+            if (q.kind == 1 || q.kind == 9 || q.kind == 13) {
+                float em = qdi.energyMake;
+                if (em <= 0.01f) em = std::max(0.0f, -qdi.energyUpkeep);
+                if (em <= 0.01f && qdi.windGen > 0.01f) em = qdi.windGen * avgWind;
+                pendingEnergyMake += std::max(0.0f, em);
+            }
+            if (q.kind == 14)
+                pendingConvCap += std::max(0.0f, qdi.converterCapacity);
+        }
         int convHave = t2ConvSwitch ? nAdvConverter : (nBasicConverter + nAdvConverter);
+        float energyAvailable = freeEnergyEma + pendingEnergyMake * 0.70f -
+                                pendingConvCap * 0.60f;
         float availForConverters = 0.0f;
         if (!energyLow)
-            availForConverters = std::max(0.0f, eIncome - eUsage);
+            availForConverters = std::max(0.0f, energyAvailable);
         int desiredConvertersCap = 0;
         if (availForConverters > 0.0f) {
             desiredConvertersCap = Economy::converterTarget(availForConverters, convCap, convLimit);
@@ -4403,7 +4506,7 @@ public:
                               (convHave < 2 && nProduction >= 1 &&
                                mIncome >= 8.0f &&
                                (eStorage <= 0.0f || eCur > eStorage * 0.15f) &&
-                               eIncome > eUsage * 1.15f + 2.0f);
+                               (freeEnergyEma > 2.0f || eIncome > eUsage * 1.15f + 2.0f));
         int desiredAntinuke = (antinukeDef >= 0 && nAdvFactory >= 1 && effIncome >= 65.0f)
                                   ? 1 + std::min(4, enemyNukes / 2 + (enemyNukes > 0 ? 1 : 0)) +
                                         (effIncome >= 300.0f ? 1 : 0)
@@ -4525,7 +4628,10 @@ public:
             bool landOnly = !waterCapable;
             bool preferIsland = waterCapable;
             int spot = -1;
-            findUnclaimedSpot(builder.x, builder.z, isCom, spot, landOnly, preferIsland);
+            float builderSpeed = 30.0f;
+            if (bdit != defs.end()) builderSpeed = std::max(8.0f, bdit->second.speed);
+            findUnclaimedSpot(builder.x, builder.z, isCom, spot, landOnly, preferIsland,
+                              isAirBuilder, builderSpeed);
             if (spot < 0) return false;
             float x = spotX(spot), z = spotZ(spot);
             snapBuildPos(mexDef, x, z);
@@ -6391,7 +6497,9 @@ public:
         // rotate the cursor so large constructor swarms do not bunch all job
         // scoring into one frame.
         std::vector<int> builderBatch;
-        const size_t kMaxBuildersPerTick = 24;
+        int jobPicked[17] = {0};
+        int jobPickedTotal = 0;
+        const size_t kMaxBuildersPerTick = 32;
         if (idle.size() <= kMaxBuildersPerTick) {
             builderBatch = idle;
         } else {
@@ -6404,6 +6512,7 @@ public:
         for (int idx : builderBatch) {
             const UnitInfo& b = ownUnits[idx];
             bool assigned = false;
+            int chosenJobId = -1;
 
             // Resurrection bots look for wreckage first; if nothing is
             // resurrectable they fall through and act as ordinary builders.
@@ -6696,8 +6805,8 @@ public:
                 if (auto rit = workerRoles.find(b.id); rit != workerRoles.end())
                     role = rit->second;
                 auto roleBias = [&](WorkerRole want) -> float {
-                    if (role == want) return 1.35f;
-                    return (role == WorkerRole::Support) ? 1.0f : 0.88f;
+                    if (role == want) return 1.55f;
+                    return (role == WorkerRole::Support) ? 1.0f : 0.72f;
                 };
                 float ecoX = home[0], ecoZ = home[2];
                 economyClusterAnchor(ecoX, ecoZ);
@@ -6817,7 +6926,19 @@ public:
                 struct Job { int id; float score; };
                 std::vector<Job> jobs;
                 auto addJob = [&](int id, float score) {
-                    if (score > 0.0f) jobs.push_back({id, score});
+                    if (score <= 0.0f) return;
+                    if (id >= 0 && id < 17) {
+                        // Congestion spreading: several idle hands should not
+                        // all choose the same top category on one tick.
+                        score /= 1.0f + 0.22f * float(jobPicked[id]);
+                        auto jit = builderLastJobKind.find(b.id);
+                        auto fit = builderLastJobFrame.find(b.id);
+                        if (jit != builderLastJobKind.end() &&
+                            fit != builderLastJobFrame.end() &&
+                            jit->second == id && frame - fit->second <= 900)
+                            score *= 1.16f;
+                    }
+                    jobs.push_back({id, score});
                 };
                 if (needEnergy && canBasicEnergy) {
                     float s = (powerDeficit ? 520.0f : 0.0f) +
@@ -6949,7 +7070,8 @@ public:
                     }
                     float walk = mexWalk / std::max(1.0f, defs[b.def].speed);
                     float ef = etaPriority(mexDef, mfr, walk);
-                    addJob(13, mkScore(s * ef * spendProfile.economy,
+                    float shareMul = mapSharePressure;
+                    addJob(13, mkScore(s * ef * shareMul * spendProfile.economy,
                                        home[0], home[2], WorkerRole::Extractor));
                 }
                 std::sort(jobs.begin(), jobs.end(), [](const Job& a, const Job& jb) {
@@ -7024,12 +7146,19 @@ public:
                         }
                     }
                     if (assigned) {
+                        chosenJobId = j.id;
                         if (j.id == 14) decisions.hit(DecisionCounters::SHIELD);
                         else if (j.id == 15) decisions.hit(DecisionCounters::COASTAL);
                         else if (j.id == 16) {}
                         else decisions.hit(j.id);
                     }
                 }
+            }
+            if (chosenJobId >= 0) {
+                if (chosenJobId < 17) jobPicked[chosenJobId]++;
+                jobPickedTotal++;
+                builderLastJobKind[b.id] = chosenJobId;
+                builderLastJobFrame[b.id] = frame;
             }
             // Damaged units/buildings get repaired before optional reclaiming.
             if (!assigned) {
@@ -7044,6 +7173,17 @@ public:
             // another idle builder (e.g. a different constructor type) may be
             // able to perform the task.
             if (!assigned) continue;
+        }
+        if (jobPickedTotal > 0 && frame - lastMarketSummaryLogFrame >= 600) {
+            lastMarketSummaryLogFrame = frame;
+            char mkbuf[220];
+            std::snprintf(mkbuf, sizeof(mkbuf),
+                          "market: picks=%d e=%d c=%d n=%d p=%d d=%d aa=%d tech=%d mex=%d up=%d",
+                          jobPickedTotal, jobPicked[0], jobPicked[1], jobPicked[2],
+                          jobPicked[3], jobPicked[4], jobPicked[5],
+                          jobPicked[7] + jobPicked[8] + jobPicked[16],
+                          jobPicked[13], jobPicked[12]);
+            log(mkbuf);
         }
     }
 
@@ -7693,8 +7833,16 @@ public:
                              std::min(16, ownedMex / 2);
         workloadTarget = int(std::round(float(workloadTarget) *
                                         spendProfile.builderNeed));
+        int spillHands = 0;
+        if (nFactory >= 1) {
+            float fill = (mStore > 100.0f)
+                             ? std::clamp(mCur / mStore, 0.0f, 1.0f) : 0.0f;
+            float spillRaw = std::max(0.0f, (fill - 0.55f) * 30.0f) +
+                             std::max(0.0f, mCur - mStore * 0.35f) / 80.0f;
+            spillHands = int(std::clamp(spillRaw, 0.0f, 25.0f));
+        }
         int totalBuilderTarget = std::clamp(
-            std::min(incomeTarget, std::max(16, workloadTarget)), 2, 110);
+            std::min(incomeTarget, std::max(16, workloadTarget)) + spillHands, 2, 110);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
@@ -7704,6 +7852,8 @@ public:
         int airCtorTarget = ctorTargets.air;
         int advAirCtorTarget = ctorTargets.advAir;
         std::unordered_map<int, int> ctorHave;
+        std::unordered_map<int, int> tickOrderedDef;
+        std::vector<float> tickRoleOrdered(16, 0.0f);
         auto haveBuilder = [&](int defId) -> int {
             auto it = ctorHave.find(defId);
             if (it != ctorHave.end()) return it->second;
@@ -7712,8 +7862,11 @@ public:
                 if (x.def == defId) c++;
             }
             // Count a constructor that a factory already has in production
-            // (its nanoframe is not always visible yet).
+            // (its nanoframe is not always visible yet), plus orders issued
+            // earlier in this same tick across other factory lines.
             c += countFactoriesProducingDef(defId);
+            auto to = tickOrderedDef.find(defId);
+            if (to != tickOrderedDef.end()) c += to->second;
             ctorHave[defId] = c;
             return c;
         };
@@ -7831,7 +7984,13 @@ public:
             }
             // Queue depth shrinks under base pressure so stale orders do not
             // bury the next defenders behind a long production queue.
-            int maxQueue = (u.def == airFactoryDef) ? 6 : 4;
+            int maxQueue = (u.def == airFactoryDef || u.def == advAirFactoryDef) ? 6 : 4;
+            // Keep a rolling order window fed ahead of the factory so a line
+            // never idles between elections while there is useful demand.
+            if (mIncome >= 60.0f) maxQueue++;
+            if (mIncome >= 120.0f) maxQueue++;
+            if (mIncome >= 240.0f) maxQueue++;
+            maxQueue = std::min(maxQueue, 10);
             if (basePushThreat && landLab) maxQueue = std::min(maxQueue, 2);
             if (localDefenseUrgent && landLab) maxQueue = std::min(maxQueue, 1);
             if (u.commands >= maxQueue) continue;
@@ -7991,9 +8150,10 @@ public:
                         int r = std::clamp(int(dit->second.role), 0, 15);
                         roleHave[r] += dit->second.costMetal;
                     }
-                    // Include already-queued combat units in role totals so
-                    // multiple factories in the same tick do not all chase the
-                    // same missing role and overshoot its gap together.
+                    // Include already-queued combat units and orders issued
+                    // earlier this tick in role totals so multiple factories
+                    // do not chase the same missing role together.
+                    for (int r = 0; r < 16; ++r) roleHave[r] += tickRoleOrdered[r];
                     if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
                         for (const UnitInfo& qf : ownUnits) {
                             if (!qf.isFactory || qf.beingBuilt) continue;
@@ -8140,9 +8300,16 @@ public:
                     else if (u.def == airFactoryDef) airOrderIndex++;
                 }
                 auto bd = defs.find(toBuild);
+                auto toIt = tickOrderedDef.find(toBuild);
+                if (toIt == tickOrderedDef.end()) tickOrderedDef[toBuild] = 1;
+                else toIt->second++;
                 if (bd != defs.end() && !bd->second.isBuilder &&
                     bd->second.canAttack && bd->second.speed > 0.0f) {
-                    armyValue += std::max(0.0f, bd->second.costMetal);
+                    float mCost = std::max(0.0f, bd->second.costMetal);
+                    armyValue += mCost;
+                    int rr = std::clamp(int(bd->second.role), 0, 15);
+                    tickRoleOrdered[rr] += mCost;
+                    queuedCombatCount++;
                     liveCombat++;
                 }
             }

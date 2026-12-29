@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.42**
+Version: **0.6.43**
 
 Short name: **KorgAI**
 
@@ -457,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.42/` — built AI files
-- `dist/korgai-v0.6.42.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.43/` — built AI files
+- `dist/korgai-v0.6.43.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.42.zip` somewhere.
+2. Extract `dist/korgai-v0.6.43.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -471,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.42\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.43\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -496,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.42` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.43` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.42\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.43\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.42` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.43` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.42\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.43\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.42**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.43**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.42-0.6.42>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.43-0.6.43>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1225,6 +1225,23 @@ first factory.
     cap scales 2-8 with both held extractors and income milestones.
   - Strengthened scenario 112 to require 20+ extractors, a distant (>6200 elmos) extractor claim,
     2+ factories, 6+ builders and a compact 3-8 tower count; all 117 pass; warning-clean.
+
+- v0.6.43 economy/scaling pass:
+  - Builder market: role specialization raised (matching 1.55 vs non-matching 0.72), per-tick
+    category congestion spreading, and incumbent-job persistence so builders keep a category instead
+    of being retasked for a marginal competing job; market summary logs category picks.
+  - Expansion: extractor spots now price expected arrival against the enemy's expected claim time
+    (visible enemy constructors and enemy-base distance), enemy-half risk, and air-constructor
+    remote-site bonus; recently lost extractor spots still reclaim first. Map-share pressure
+    compares own extractors with visible/remembered enemy extractors and boosts extractor work when
+    behind, logged as `map share:`.
+  - Economy: free-energy EMA plus in-flight energy generation and pending converter capacity now
+    determine converter targets; constructor demand adds a bank-spill term (unspent metal at full
+    storage asks for more hands), and factory queues deepen with income (up to 10 slots) while
+    same-tick factory orders are tracked by def and role so parallel lines do not over-order.
+  - Updated scenario 117 (small raid) for resumed constructor work once towers cover the raid and
+    added scenario 118 for map-share pressure plus market summary; analyzer reports `map_share` and
+    `market`; all 118 scenarios pass; warning-clean.
 
 - v0.6.39 base-defence, fighting groups and outer-extractor towers:
   - Full base defence now triggers for any attack within 1800 elmos of home and explicitly orders

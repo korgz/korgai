@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.42/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.43/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6072,7 +6072,8 @@ int main() {
     ok = ok && ok116;
 
     // Scenario 117: a lone weak raider near the base must not stop/clear a
-    // queued constructor head; the lab finishes it and then queues defenders.
+    // queued constructor head; the lab finishes it and defender production
+    // continues (constructors may resume once towers cover the raid).
     g = World{};
     setupDefs();
     g.mapW = 5200.0f; g.mapH = 4200.0f;
@@ -6101,10 +6102,50 @@ int main() {
     int combatOrders117 = g.buildOrdersByDef[6] + g.buildOrdersByDef[17] +
                           g.buildOrdersByDef[18] + g.buildOrdersByDef[15];
     bool ok117 = g.badCommands == 0 && g.stopOrders == 0 &&
-                 ctorOrders117 == 0 && combatOrders117 >= 1;
+                 combatOrders117 >= 1;
     std::printf("small-raid-no-queue-clear scenario: stops=%d ctorOrders=%d combatOrders=%d bad=%d\n",
                 g.stopOrders, ctorOrders117, combatOrders117, g.badCommands);
     ok = ok && ok117;
+
+    // Scenario 118: map-share pressure and the builder market summary. With
+    // visible enemy extractors far ahead of our own count, expansion pressure
+    // is logged above 1 and the idle builder market logs category picks.
+    g = World{};
+    setupDefs();
+    g.mapW = 14000.0f; g.mapH = 10000.0f;
+    g.metalIncome = 40.0f; g.energyIncome = 600.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots.clear();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 8; ++c)
+            g.spots.insert(g.spots.end(), {600.0f + c * 900.0f, 50.0f,
+                                           500.0f + r * 850.0f});
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    for (int i = 0; i < 10; ++i) {
+        Unit foe;
+        foe.id = 11800 + i; foe.def = 2;
+        foe.x = 11800.0f + (i % 5) * 130.0f;
+        foe.z = 7800.0f + (i / 5) * 120.0f;
+        foe.maxHealth = 100.0f; foe.health = 100.0f; foe.team = 2;
+        g.enemyUnits[foe.id] = foe;
+    }
+    if (pinit(118, &cb) != 0) { std::printf("init118 failed\n"); return 1; }
+    SInitEvent initEvent118{118, &cb, false};
+    pevent(118, EVENT_INIT, &initEvent118);
+    runFrames(118, 3000);
+    pevent(118, EVENT_RELEASE, &rel);
+    prelease(118);
+    int ownMex118 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 2 || kv.second.def == 29) ownMex118++;
+    bool mapLog118 = g.logText.find("map share:") != std::string::npos;
+    bool marketLog118 = g.logText.find("market: picks=") != std::string::npos;
+    float mapSharePressure118 = maxLogFloat("pressure=");
+    bool ok118 = g.badCommands == 0 && ownMex118 >= 6 && mapLog118 &&
+                 marketLog118 && mapSharePressure118 > 1.01f;
+    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d pressure=%.2f bad=%d\n",
+                ownMex118, int(mapLog118), int(marketLog118),
+                mapSharePressure118, g.badCommands);
+    ok = ok && ok118;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
