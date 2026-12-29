@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.54";
+static constexpr const char* KORGAI_VERSION = "0.6.55";
 
 class KorgAI {
 public:
@@ -247,6 +247,14 @@ public:
     int airWingState = 0; // 0 idle, 1 holding/forming, 2 striking, 3 returning/abort
     int lastAirPlantLogFrame = -100000;
     std::vector<int> scoutPointVisitedFrame;
+    int spotClaimCacheFrame = -1;
+    std::vector<uint8_t> spotClaimedTick;
+    std::vector<int8_t> spotBuildMemo;
+    std::vector<int8_t> spotLandMemo;
+    long long spotClaimRebuilds = 0;
+    long long spotClaimHits = 0;
+    long long spotMemoHits = 0;
+    int lastPerfLogFrame = -100000;
     int lastScoutPickLogFrame = -100000;
     std::unordered_map<int, float> squadAssessRatio;
     int focusDoseSkips = 0;
@@ -1756,6 +1764,11 @@ public:
         }
         spotHeat.assign(metalSpotsByHome.size(), 0.0f);
         spotLostFrame.assign(metalSpotsByHome.size(), -100000);
+        spotClaimCacheFrame = -1;
+        spotClaimedTick.clear();
+        spotBuildMemo.assign(metalSpots.size() / 2, -1);
+        spotLandMemo.assign(metalSpots.size() / 2, -1);
+        spotClaimRebuilds = spotClaimHits = spotMemoHits = 0;
         metalSpotsScanned = true;
         log("metal spots: " + std::to_string(metalSpotsByHome.size()) + (usedRules ? " (lua)" : " (map)"));
     }
@@ -2680,6 +2693,10 @@ public:
             return true;
         }
         pending.push_back({defId, x, z, frame, spotIndex, kind, builderId});
+        // Keep the per-tick expansion claim cache coherent for builders later
+        // in the same tick so two idle builders never pick one open spot.
+        if (spotIndex >= 0 && spotIndex < int(spotClaimedTick.size()))
+            spotClaimedTick[size_t(spotIndex)] = 1;
         sitesCreatedCount++;
         if (frame - lastSiteLogFrame >= 180 || sitesCreatedCount <= 12) {
             lastSiteLogFrame = frame;
@@ -3094,8 +3111,31 @@ public:
         // can cover the full map so 80-spot maps are not capped to a small
         // home bubble, with remembered threat still priced below.
         float maxD = isCommander ? 950.0f : 11000.0f;
+        // Per-tick spot claim cache: many builders call this in one tick, so
+        // rebuild claimed status once instead of scanning units per spot.
+        int nSpotTotal = int(metalSpots.size() / 2);
+        if (spotClaimCacheFrame != frame ||
+            int(spotClaimedTick.size()) != nSpotTotal) {
+            spotClaimCacheFrame = frame;
+            spotClaimedTick.assign(size_t(std::max(0, nSpotTotal)), 0);
+            for (int idx : metalSpotsByHome) {
+                if (idx >= 0 && idx < nSpotTotal &&
+                    isSpotClaimed(idx, ownUnits))
+                    spotClaimedTick[size_t(idx)] = 1;
+            }
+            spotClaimRebuilds++;
+        }
+        if (int(spotBuildMemo.size()) != nSpotTotal) {
+            spotBuildMemo.assign(size_t(std::max(0, nSpotTotal)), -1);
+            spotLandMemo.assign(size_t(std::max(0, nSpotTotal)), -1);
+        }
         for (int idx : metalSpotsByHome) {
-            if (isSpotClaimed(idx, ownUnits)) continue;
+            if (idx >= 0 && idx < int(spotClaimedTick.size()) &&
+                spotClaimedTick[size_t(idx)]) {
+                spotClaimHits++;
+                continue;
+            }
+            if (idx < 0 || idx >= nSpotTotal) continue;
             float sx = spotX(idx), sz = spotZ(idx);
             snapBuildPos(mexDef, sx, sz);
             float d = dist2D(home[0], home[2], sx, sz);
@@ -3116,10 +3156,23 @@ public:
                 }
             }
             if (recentFail) continue;
-            if (!canBuildAt(mexDef, sx, sz)) continue;
+            // Terrain buildability and land reach are static per spot/mexDef;
+            // memoize them across builders and ticks.
+            if (spotBuildMemo[size_t(idx)] < 0) {
+                spotBuildMemo[size_t(idx)] = canBuildAt(mexDef, sx, sz) ? 1 : 0;
+            } else {
+                spotMemoHits++;
+            }
+            if (spotBuildMemo[size_t(idx)] == 0) continue;
             bool reachableByLand = true;
             if (landOnly || preferIsland) {
-                reachableByLand = spotReachableByLand(sx, sz);
+                if (spotLandMemo[size_t(idx)] < 0) {
+                    spotLandMemo[size_t(idx)] =
+                        spotReachableByLand(sx, sz) ? 1 : 0;
+                } else {
+                    spotMemoHits++;
+                }
+                reachableByLand = spotLandMemo[size_t(idx)] != 0;
                 if (landOnly && !reachableByLand) continue;
             }
             float threat = effectiveThreatAt(sx, sz);
@@ -7850,6 +7903,18 @@ public:
                           ownSpots, openSpots, hotSpots, recentLost,
                           mapShareEnemyMexSeen, mapSharePressure);
             log(elbuf);
+        }
+        if (frame - lastPerfLogFrame >= 1800) {
+            lastPerfLogFrame = frame;
+            char pfbuf[230];
+            std::snprintf(pfbuf, sizeof(pfbuf),
+                          "perf: units=%zu enemies=%zu spots=%zu builders=%d pending=%d groups=%d sentOrders=%d spotClaimRebuilds=%lld spotMemoHits=%lld",
+                          ownUnits.size(), enemies.size(), metalSpotsByHome.size(),
+                          int(idle.size()), int(pending.size()),
+                          int(enemyMobileMemory.size()),
+                          int(sentFactoryOrders.size()), spotClaimRebuilds,
+                          spotMemoHits);
+            log(pfbuf);
         }
         if (jobPickedTotal > 0 && frame - lastMarketSummaryLogFrame >= 600) {
             lastMarketSummaryLogFrame = frame;

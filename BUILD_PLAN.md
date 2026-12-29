@@ -2,7 +2,7 @@
 
 Version: 0.6.46
 Project: `korgai/`
-Package: `dist/korgai-v0.6.54.zip`
+Package: `dist/korgai-v0.6.55.zip`
 
 ## Current build (already in the zip)
 
@@ -104,6 +104,7 @@ Package: `dist/korgai-v0.6.54.zip`
 - [x] v0.6.52: asset-protection defense share, choke-probe anchor weighting and defense-plan diagnostics
 - [x] v0.6.53: air-plant marginal valuation, enemy-air-scaled fighter production, route AA risk and air-wing state diagnostics
 - [x] v0.6.54: information-value scout selection, remembered economy strategy influence and combat health diagnostics
+- [x] v0.6.55: per-tick spot-claim cache, static terrain memoization and perf diagnostics
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -189,7 +190,7 @@ Package: `dist/korgai-v0.6.54.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.54.zip
+   dist/korgai-v0.6.55.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -614,6 +615,8 @@ Package: `dist/korgai-v0.6.54.zip`
   strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
+
+- v0.6.55: perf + cleanup: per-tick expansion spot-claim cache, permanent per-spot extractor buildability/land-reach memoization, perf diagnostics log; scenario 118 extended; all 120 pass; warning-clean; ASan/UBSan clean.
 
 - v0.6.54: intel + scouting: information-value scout waypoint ranking, remembered enemy economy structures decay into strategy profile, unit-track avgHp; scenario checks preserved; all 120 pass; warning-clean.
 

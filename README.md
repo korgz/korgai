@@ -1278,6 +1278,14 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.55 performance caches and diagnostics cleanup:
+  - Expansion spot claim status is cached once per tick across all builder calls;
+    extractor terrain buildability and land-reach results are memoized per spot, with
+    rebuild/memo counters exposed in the new `perf:` log alongside units, enemies,
+    spots, idle builders, pending sites, remembered groups and sent orders.
+  - Analyzer recognizes `perf`; scenario 118 extended; all 120 scenarios pass;
+    warning-clean; ASan/UBSan run clean.
+
 - v0.6.54 intel memory, scouting information value and health tracking:
   - Scout waypoint selection now ranks points by information value (time since
     last visited, proximity to remembered enemy structures, home distance) and logs
