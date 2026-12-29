@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.55";
+static constexpr const char* KORGAI_VERSION = "0.6.56";
 
 class KorgAI {
 public:
@@ -2469,7 +2469,13 @@ public:
     int rememberedEnemyAirCount() const {
         int n = 0;
         for (const MobileMemory& m : enemyMobileMemory) {
-            if (m.isAir && !m.isConstructor && frame - m.frame <= 2400) n++;
+            if (!m.isAir || m.isConstructor || frame - m.frame > 2400)
+                continue;
+            bool visibleNow = false;
+            for (const EnemyInfo& e : enemies) {
+                if (e.id == m.id) { visibleNow = true; break; }
+            }
+            if (!visibleNow) n++;
         }
         return n;
     }
@@ -2715,6 +2721,7 @@ public:
         // Retire persistent factory sent-order records once the unit appears
         // near its line or the order ages out; keeps cross-tick role/queue
         // accounting consistent even when the engine queue lags.
+        std::unordered_set<unsigned long long> retiredPairThisTick;
         for (auto oit = sentFactoryOrders.begin(); oit != sentFactoryOrders.end();) {
             bool retired = false;
             const int age = frame - oit->frame;
@@ -2723,7 +2730,21 @@ public:
             if (sdit != defs.end())
                 maxAge = std::clamp(int(sdit->second.costMetal / 1.5f) + 240, 360, 3600);
             if (age > maxAge) retired = true;
+            if (!retired) {
+                bool factoryAlive = false;
+                for (const UnitInfo& f : ownUnits) {
+                    if (f.id == oit->factoryId) { factoryAlive = true; break; }
+                }
+                if (!factoryAlive) retired = true;
+            }
             if (!retired && age > 5) {
+                unsigned long long pairKey =
+                    (static_cast<unsigned long long>(static_cast<unsigned int>(oit->factoryId)) << 32) |
+                    static_cast<unsigned int>(oit->defId);
+                if (retiredPairThisTick.count(pairKey)) {
+                    ++oit;
+                    continue;
+                }
                 for (const UnitInfo& u : ownUnits) {
                     if (u.def != oit->defId) continue;
                     if (dist2D(u.x, u.z, home[0], home[2]) > 2600.0f) continue;
@@ -2733,7 +2754,11 @@ public:
                         if (dist2D(u.x, u.z, f.x, f.z) < 220.0f) nearFactory = true;
                         break;
                     }
-                    if (nearFactory) { retired = true; break; }
+                    if (nearFactory) {
+                        retired = true;
+                        retiredPairThisTick.insert(pairKey);
+                        break;
+                    }
                 }
             }
             if (retired) {
@@ -3111,6 +3136,8 @@ public:
         // can cover the full map so 80-spot maps are not capped to a small
         // home bubble, with remembered threat still priced below.
         float maxD = isCommander ? 950.0f : 11000.0f;
+        float curMetalInc = (cb->Economy_getIncome && metalId >= 0)
+                                ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
         // Per-tick spot claim cache: many builders call this in one tick, so
         // rebuild claimed status once instead of scanning units per spot.
         int nSpotTotal = int(metalSpots.size() / 2);
@@ -3239,8 +3266,6 @@ public:
                               std::max(0.22f, pOpen);
             // Earlier income compounds: when income is low and the spot is
             // safe, cheaper/faster spots are worth a modest growth premium.
-            float curMetalInc = (cb->Economy_getIncome && metalId >= 0)
-                                    ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
             if (pOpen > 0.55f && roadThreat < 250.0f)
                 baseScore *= 1.0f - std::clamp(0.10f - curMetalInc / 900.0f, 0.0f, 0.10f);
             if (airBuilder && ourHomeD > 2500.0f) baseScore *= 0.86f;
@@ -4971,15 +4996,6 @@ public:
         bool airPlantPayback = effIncome >= airFactoryIncome ||
             (t2Ready && nMex >= 8 && metalFill >= 0.68f) ||
             (haveAnyAirUnit && nAirFactory == 0 && effIncome >= 12.0f);
-        if (frame - lastAirPlantLogFrame >= 900) {
-            lastAirPlantLogFrame = frame;
-            char apbuf[200];
-            std::snprintf(apbuf, sizeof(apbuf),
-                          "air plant value: value=%.1f income=%.0f enemyAir=%d mem=%d aaSeen=%d desired=%d plants=%d",
-                          airPlantValue, effIncome, enemyAir, enemyAirMem,
-                          enemyAAseenCount(), desiredAirFactory, nAirFactory);
-            log(apbuf);
-        }
         if (airFactoryDef >= 0 && nFactory >= 1 &&
             airPlantPayback && (t2Ready || enemyAirKnown)) {
             // A second air plant before the very late game supports the
@@ -4989,6 +5005,15 @@ public:
             // starts, while no air plant meant no fighters against bombers.
             desiredAirFactory = std::min(3, 1 + (effIncome >= 100.0f ? 1 : 0) +
                                               (effIncome >= 420.0f ? 1 : 0));
+        }
+        if (frame - lastAirPlantLogFrame >= 900) {
+            lastAirPlantLogFrame = frame;
+            char apbuf[200];
+            std::snprintf(apbuf, sizeof(apbuf),
+                          "air plant value: value=%.1f income=%.0f enemyAir=%d mem=%d aaSeen=%d desired=%d plants=%d",
+                          airPlantValue, effIncome, enemyAir, enemyAirMem,
+                          enemyAAseenCount(), desiredAirFactory, nAirFactory);
+            log(apbuf);
         }
         int desiredAdvAirFactory = 0;
         if (advAirFactoryDef >= 0 && nAdvFactory >= 1 && nAirFactory >= 1 &&
@@ -6735,7 +6760,7 @@ public:
             return true;
         };
 
-        auto tryCoastalDefense = [&](const UnitInfo& builder) -> bool {
+        auto tryCoastalDefense = [&](const UnitInfo& builder, bool* outAA = nullptr) -> bool {
             if (!hasWaterNear || nNavalFactory < 1) return false;
             if (defenseDef < 0 && aaDef < 0) return false;
             auto coastalTowerCount = [&](int limitRadius) -> int {
@@ -6804,6 +6829,7 @@ public:
                                      x, z, 140.0f, 950.0f, 60.0f, 90.0f))
                 return false;
             if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
+            if (outAA) *outAA = (kind[0] == 'a');
             queueSite(towerDef, x, z, frame, -1, kind[0] == 'a' ? 7 : 3, builder.id);
             if (frame - lastCoastalLogFrame >= 300) {
                 lastCoastalLogFrame = frame;
@@ -7115,7 +7141,6 @@ public:
                 if (travelSec > remainingSec * 0.8f + 4.0f) continue;
                 if (!issueBuild(builder.id, site.defId, site.x, site.z, false, true)) continue;
                 bool adopted = false;
-                struct SiteAdvance { SiteAdvance() {} };
                 for (Pending& p : pending) {
                     if (p.defId == site.defId &&
                         dist2D(p.x, p.z, site.x, site.z) <= 120.0f) {
@@ -7847,9 +7872,10 @@ public:
                     } else if (j.id == 14) {
                         assigned = tryShield(b);
                     } else if (j.id == 15) {
-                        assigned = tryCoastalDefense(b);
+                        bool coastalAA = false;
+                        assigned = tryCoastalDefense(b, &coastalAA);
                         if (assigned) {
-                            if (!pending.empty() && pending.back().kind == 7) pendAA++;
+                            if (coastalAA) pendAA++;
                             else pendDef++;
                         }
                     } else if (j.id == 16) {
@@ -8259,7 +8285,8 @@ public:
             auto dit = defs.find(m.defId);
             if (dit == defs.end()) continue;
             const DefInfo& d = dit->second;
-            if ((d.extractsMetal > 0.002f || d.converterCapacity > 0.5f ||
+            if ((d.extractsMetal > 0.0f || contains(lower(d.name), "mex") ||
+                 d.converterCapacity > 0.5f ||
                  d.energyMake > 5.0f || contains(lower(d.name), "fus")) &&
                 age < 1200)
                 eco++;
@@ -8309,27 +8336,43 @@ public:
         if (frame - lastEnemyEconLogFrame >= 900) {
             lastEnemyEconLogFrame = frame;
             int eMex = 0, eUp = 0, eConv = 0, eFus = 0, eBuilders = 0;
+            float t1Extract = 0.0f;
+            if (mexDef >= 0) {
+                auto tdit = defs.find(mexDef);
+                if (tdit != defs.end()) t1Extract = tdit->second.extractsMetal;
+            }
             auto countEcoDef = [&](int defId, int& mex, int& up, int& conv, int& fus) {
                 auto dit = defs.find(defId);
                 if (dit == defs.end()) return;
                 const DefInfo& d = dit->second;
                 std::string ln = lower(d.name);
-                if (d.extractsMetal > 0.02f) { mex++; up++; }
-                else if (d.extractsMetal > 0.002f) { mex++; }
+                bool isMex = d.extractsMetal > 0.0f || contains(ln, "mex") ||
+                             contains(ln, "moho");
+                if (isMex) {
+                    mex++;
+                    bool upgraded = (advMexDef >= 0 && defId == advMexDef) ||
+                                    contains(ln, "moho") ||
+                                    (d.extractsMetal > 0.0f && t1Extract > 0.0f &&
+                                     d.extractsMetal > t1Extract * 1.5f);
+                    if (upgraded) up++;
+                }
                 if (d.converterCapacity > 0.5f) conv++;
                 if (contains(ln, "fus")) fus++;
             };
+            std::unordered_set<int> visibleEnemyIds;
             for (const EnemyInfo& e : enemies) {
+                visibleEnemyIds.insert(e.id);
                 countEcoDef(e.def, eMex, eUp, eConv, eFus);
                 if (e.isConstructor) eBuilders++;
             }
             for (const EnemyStructureMemory& m : enemyStructureMemory) {
                 if (frame - m.frame > 2400) continue;
+                if (visibleEnemyIds.count(m.id)) continue;
                 countEcoDef(m.defId, eMex, eUp, eConv, eFus);
             }
             for (const MobileMemory& m : enemyMobileMemory) {
                 if (frame - m.frame > 1800) continue;
-                if (m.isConstructor) eBuilders++;
+                if (m.isConstructor && !visibleEnemyIds.count(m.id)) eBuilders++;
             }
             float estIncome = float(eMex - eUp) * 1.0f + float(eUp) * 3.2f +
                               float(eConv) * 1.2f + float(eFus) * 12.0f;
@@ -9022,9 +9065,6 @@ public:
                     if (ownFightersNow < desiredFighters) {
                         int ftr = cheapestWithRole(UnitRole::AntiAir);
                         if (ftr >= 0) { toBuild = ftr; producedCounter++; picked = true; }
-                    } else if ((producedCounter % 3) != 2) {
-                        int ftr = cheapestWithRole(UnitRole::AntiAir);
-                        if (ftr >= 0) { toBuild = ftr; producedCounter++; picked = true; }
                     }
                 } else if (!picked && airSeen && !airFac &&
                            (enemyAir >= 3 ? (producedCounter % 3) != 2
@@ -9616,10 +9656,12 @@ public:
                 if (dist2D(ax, az, e.x, e.z) > 950.0f) continue;
                 auto ed = defs.find(e.def);
                 if (ed == defs.end()) continue;
-                localEnemyPower += std::max(10.0f, e.power) * 0.5f;
-                if (ed->second.canAttack)
-                    localEnemyPower += Military::combatPower(ed->second, e.isAir,
-                                                             ed->second.speed <= 1.0f) * 0.5f;
+                float ehpF = (e.maxHealth > 1.0f)
+                                 ? std::clamp(e.health / e.maxHealth, 0.25f, 1.0f) : 1.0f;
+                float ep = Military::combatPower(ed->second, false,
+                                                 ed->second.speed <= 1.0f);
+                if (ep <= 0.01f) ep = std::max(10.0f, e.power) * 0.25f;
+                localEnemyPower += ep * ehpF;
             }
             float ownP = std::max(1.0f, squadPower[sid]) * calibratedCombatScale;
             float ratio = ownP / (ownP + localEnemyPower + 1.0f);
@@ -9670,7 +9712,7 @@ public:
             }
             float avgHp = totalMax > 1.0f ? std::clamp(totalHp / totalMax, 0.0f, 1.0f) : 1.0f;
             std::snprintf(sqbuf, sizeof(sqbuf),
-                          "squad state: forming=%d moving=%d engaged=%d falling=%d regrouping=%d avgHp=%.0f",
+                          "squad state: forming=%d moving=%d engaged=%d falling=%d regrouping=%d avgHp=%.2f",
                           stateCount[0], stateCount[1], stateCount[2],
                           stateCount[3], stateCount[4], avgHp);
             log(sqbuf);
@@ -10030,7 +10072,7 @@ public:
                               ? std::clamp(hpSumAll / hpMaxAll, 0.0f, 1.0f) : 1.0f;
             char utb[210];
             std::snprintf(utb, sizeof(utb),
-                          "unit track: defs=%d cal=%.2f best=%s:%.2f worst=%s:%.2f avgHp=%.0f",
+                          "unit track: defs=%d cal=%.2f best=%s:%.2f worst=%s:%.2f avgHp=%.2f",
                           tracked, calibratedCombatScale,
                           bestDef >= 0 ? defName(bestDef).c_str() : "-", bestF,
                           worstDef >= 0 ? defName(worstDef).c_str() : "-", worstF,
@@ -10843,6 +10885,7 @@ public:
         int focusAssignedCount = 0;
         int focusFallbackTargetId = -1;
         float focusFallbackTx = 0.0f, focusFallbackTy = 0.0f, focusFallbackTz = 0.0f;
+        float focusFallbackDist = 1e30f;
         if (defend && threat) {
             tx = threat->x; ty = threat->y; tz = threat->z;
             atTarget = true;
@@ -10911,9 +10954,9 @@ public:
                     for (const EnemyInfo& e : enemies) {
                         if (e.id == focus->id || e.radarOnly || e.isAir != focus->isAir)
                             continue;
-                        if (focusFallbackTargetId < 0 ||
-                            dist2D(e.x, e.z, focus->x, focus->z) <
-                                dist2D(tx, tz, focus->x, focus->z)) {
+                        float fd = dist2D(e.x, e.z, focus->x, focus->z);
+                        if (fd < focusFallbackDist) {
+                            focusFallbackDist = fd;
                             focusFallbackTargetId = e.id;
                             focusFallbackTx = e.x; focusFallbackTy = e.y;
                             focusFallbackTz = e.z;

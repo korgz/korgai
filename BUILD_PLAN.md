@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.46
+Version: 0.6.56
 Project: `korgai/`
-Package: `dist/korgai-v0.6.55.zip`
+Package: `dist/korgai-v0.6.56.zip`
 
 ## Current build (already in the zip)
 
@@ -105,6 +105,7 @@ Package: `dist/korgai-v0.6.55.zip`
 - [x] v0.6.53: air-plant marginal valuation, enemy-air-scaled fighter production, route AA risk and air-wing state diagnostics
 - [x] v0.6.54: information-value scout selection, remembered economy strategy influence and combat health diagnostics
 - [x] v0.6.55: per-tick spot-claim cache, static terrain memoization and perf diagnostics
+- [x] v0.6.56: review bug fixes (squad assessment, focus fallback, enemy economy/air intel dedupe, factory order retirement, air-plant log, coastal defense) and cleanup of external names/paths
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -190,7 +191,7 @@ Package: `dist/korgai-v0.6.55.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.55.zip
+   dist/korgai-v0.6.56.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -585,8 +586,8 @@ Package: `dist/korgai-v0.6.55.zip`
     small-raid-no-queue-clear scenarios; strengthened 63rd queue-clear single-stop check; all
     117 pass; warning-clean.
 
-- v0.6.42: reference-scaling strategy pass: no fresh v0.6.41 log was present, so the latest v0.6.40
-  log was compared against the reference AI (which reached 22-28 mex, 138-572 metal/s and 28-95 constructors by
+- v0.6.42: reference-scaling strategy pass: no fresh v0.6.41 log was present, so the latest
+  v0.6.40 log was compared against the reference AI (which reached 22-28 mex, 138-572 metal/s and 28-95 constructors by
   10-16 min while KorgAI plateaued near 11 mex and ~20 builders); full-map extractor search radius
   (6000 -> 11000), uncapped early mex target and higher mex market priority; builder target cap
   64 -> 110 and raised per-type constructor caps (T1 48/T2 28/air 50/advAir 18), relaxed
@@ -615,6 +616,8 @@ Package: `dist/korgai-v0.6.55.zip`
   strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
+
+- v0.6.56: review bug fixes + doc cleanup: symmetric health-weighted squad assessment power, nearest focus-fallback target, single-order sent-ledger retirement and dead-factory cleanup, deduped enemy-economy intel with relative extractor upgrade classification, remembered-air excludes visible aircraft, air-plant log ordering, coastal-defense AA classification, fighter production bias; removed external names and environment paths from docs; corrected stale doc version headers; all 120 pass; warning-clean.
 
 - v0.6.55: perf + cleanup: per-tick expansion spot-claim cache, permanent per-spot extractor buildability/land-reach memoization, perf diagnostics log; scenario 118 extended; all 120 pass; warning-clean; ASan/UBSan clean.
 
