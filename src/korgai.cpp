@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.53";
+static constexpr const char* KORGAI_VERSION = "0.6.54";
 
 class KorgAI {
 public:
@@ -246,6 +246,8 @@ public:
     float lastDefenseProtected = 0.0f;
     int airWingState = 0; // 0 idle, 1 holding/forming, 2 striking, 3 returning/abort
     int lastAirPlantLogFrame = -100000;
+    std::vector<int> scoutPointVisitedFrame;
+    int lastScoutPickLogFrame = -100000;
     std::unordered_map<int, float> squadAssessRatio;
     int focusDoseSkips = 0;
     int lastFactoryFloorLogFrame = -100000;
@@ -1797,6 +1799,7 @@ public:
         if (scoutPoints.empty()) scoutPoints.push_back({enemyBase[0], enemyBase[2]});
         scoutIdx = 0;
         scoutTargetFrame = -1;
+        scoutPointVisitedFrame.assign(scoutPoints.size(), -100000);
     }
 
     void updateScoutTarget() {
@@ -1812,10 +1815,40 @@ public:
             if (!u.isCombat || u.beingBuilt) continue;
             if (dist2D(u.x, u.z, p.first, p.second) < 650.0f) { reached = true; break; }
         }
+        if (reached) scoutPointVisitedFrame[scoutIdx] = frame;
         bool timedOut = (frame - scoutTargetFrame > 900) && enemies.empty();
         if (reached || timedOut) {
-            scoutIdx = (scoutIdx + 1) % scoutPoints.size();
+            // Information-value scout selection: prefer points not visited
+            // recently and points near remembered enemy structures or
+            // unclaimed extractor spots rather than cycling blindly.
+            int bestIdx = -1;
+            float bestVal = -1e30f;
+            for (int i = 0; i < int(scoutPoints.size()); ++i) {
+                if (i == int(scoutIdx) && scoutPoints.size() > 1) continue;
+                int lastVisited = (i < int(scoutPointVisitedFrame.size()))
+                                      ? scoutPointVisitedFrame[i] : -100000;
+                float ageVal = std::min(3600.0f, float(frame - lastVisited)) / 60.0f;
+                float px = scoutPoints[i].first, pz = scoutPoints[i].second;
+                float val = ageVal;
+                for (const EnemyStructureMemory& m : enemyStructureMemory) {
+                    if (frame - m.frame > 2400) continue;
+                    if (dist2D(px, pz, m.x, m.z) < 1200.0f) val += 18.0f;
+                }
+                val -= dist2D(px, pz, home[0], home[2]) * 0.0015f;
+                if (val > bestVal) { bestVal = val; bestIdx = i; }
+            }
+            if (bestIdx >= 0) scoutIdx = size_t(bestIdx);
+            else scoutIdx = (scoutIdx + 1) % scoutPoints.size();
             scoutTargetFrame = frame;
+            if (frame - lastScoutPickLogFrame >= 300) {
+                lastScoutPickLogFrame = frame;
+                char spbuf[180];
+                std::snprintf(spbuf, sizeof(spbuf),
+                              "scout pick: point=%d at (%.0f,%.0f) infoValue=%.1f",
+                              int(scoutIdx), scoutPoints[scoutIdx].first,
+                              scoutPoints[scoutIdx].second, bestVal);
+                log(spbuf);
+            }
         }
     }
 
@@ -8153,6 +8186,19 @@ public:
         // A mass enemy air force counts as credible tech pressure: pull the
         // T2 lab emergency gate forward so air plants and AA tiers arrive
         // before the normal 6:30 transition.
+        // Remembered enemy structures continue to signal economy emphasis
+        // for a decayed window even after they leave vision.
+        for (const EnemyStructureMemory& m : enemyStructureMemory) {
+            int age = frame - m.frame;
+            if (age < 0 || age > 2400) continue;
+            auto dit = defs.find(m.defId);
+            if (dit == defs.end()) continue;
+            const DefInfo& d = dit->second;
+            if ((d.extractsMetal > 0.002f || d.converterCapacity > 0.5f ||
+                 d.energyMake > 5.0f || contains(lower(d.name), "fus")) &&
+                age < 1200)
+                eco++;
+        }
         enemyTechSeen = tech || enemyAirMass >= 4;
         enemyEcoHeavy = (eco >= 5);
         enemyTurtle = (staticDefs >= 4);
@@ -9909,12 +9955,21 @@ public:
                 if (f > bestF) { bestF = f; bestDef = kv.first; }
                 if (f < worstF) { worstF = f; worstDef = kv.first; }
             }
+            float hpSumAll = 0.0f, hpMaxAll = 0.0f;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt || !u.isCombat) continue;
+                hpSumAll += std::max(0.0f, u.health);
+                hpMaxAll += std::max(1.0f, u.maxHealth);
+            }
+            float avgHp = hpMaxAll > 1.0f
+                              ? std::clamp(hpSumAll / hpMaxAll, 0.0f, 1.0f) : 1.0f;
             char utb[210];
             std::snprintf(utb, sizeof(utb),
-                          "unit track: defs=%d cal=%.2f best=%s:%.2f worst=%s:%.2f",
+                          "unit track: defs=%d cal=%.2f best=%s:%.2f worst=%s:%.2f avgHp=%.0f",
                           tracked, calibratedCombatScale,
                           bestDef >= 0 ? defName(bestDef).c_str() : "-", bestF,
-                          worstDef >= 0 ? defName(worstDef).c_str() : "-", worstF);
+                          worstDef >= 0 ? defName(worstDef).c_str() : "-", worstF,
+                          avgHp);
             log(utb);
         }
         prevOwnCombatHealth = std::move(ownNow);

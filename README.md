@@ -1278,6 +1278,15 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.54 intel memory, scouting information value and health tracking:
+  - Scout waypoint selection now ranks points by information value (time since
+    last visited, proximity to remembered enemy structures, home distance) and logs
+    `scout pick:`; remembered enemy economy structures feed the enemy-eco-heavy
+    strategy profile after leaving vision.
+  - `unit track:` now includes the average health fraction of live combat units, and
+    the analyzer understands scout-pick markers.
+  - All 120 scenarios pass; warning-clean.
+
 - v0.6.53 air wing controller and plant valuation:
   - Air plant choice is priced from income, observed/remembered enemy air, seen enemy AA
     and existing air wing value, with rebuild priority when a wing exists without a plant;
