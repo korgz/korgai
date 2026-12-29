@@ -92,6 +92,8 @@ EVENT_MARKERS = {
     "site": "KorgAI: site:",
     "expansion": "KorgAI: expansion:",
     "energy_market": "KorgAI: energy market:",
+    "factory_floor": "KorgAI: factory floor:",
+    "factory_queue": "KorgAI: factory queue:",
 }
 
 STATUS_FIELDS = [

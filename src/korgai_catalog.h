@@ -92,6 +92,12 @@ struct Pending {
     bool loggedActive = false;
 };
 
+struct FactorySentOrder {
+    int factoryId = -1;
+    int defId = -1;
+    int frame = 0;
+};
+
 struct FailedSite {
     int defId = -1;
     float x = 0.0f;

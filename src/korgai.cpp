@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.49";
+static constexpr const char* KORGAI_VERSION = "0.6.50";
 
 class KorgAI {
 public:
@@ -238,6 +238,21 @@ public:
     int lastSiteLogFrame = -100000;
     int lastExpansionPickLogFrame = -100000;
     int lastEnergyMarketLogFrame = -100000;
+    std::vector<FactorySentOrder> sentFactoryOrders;
+    int lastFactoryQueueLogFrame = -100000;
+    int lastFactoryFloorLogFrame = -100000;
+    int sentOrdersRetiredCount = 0;
+    bool isPendingSentOrder(int defId, int factoryId) const {
+        for (const FactorySentOrder& o : sentFactoryOrders)
+            if (o.defId == defId && o.factoryId == factoryId) return true;
+        return false;
+    }
+    int countSentOrders(int defId) const {
+        int c = 0;
+        for (const FactorySentOrder& o : sentFactoryOrders)
+            if (defId < 0 || o.defId == defId) c++;
+        return c;
+    }
     float lastEnergyPrice = 0.0143f;
     float lastDisplacedRate = 0.0f;
     std::vector<float> coverMap; // field: own static/radar coverage strength per cell
@@ -2628,6 +2643,35 @@ public:
     }
 
     void cleanupPending() {
+        // Retire persistent factory sent-order records once the unit appears
+        // near its line or the order ages out; keeps cross-tick role/queue
+        // accounting consistent even when the engine queue lags.
+        for (auto oit = sentFactoryOrders.begin(); oit != sentFactoryOrders.end();) {
+            bool retired = false;
+            const int age = frame - oit->frame;
+            int maxAge = 900;
+            auto sdit = defs.find(oit->defId);
+            if (sdit != defs.end())
+                maxAge = std::clamp(int(sdit->second.costMetal / 1.5f) + 240, 360, 3600);
+            if (age > maxAge) retired = true;
+            if (!retired && age > 5) {
+                for (const UnitInfo& u : ownUnits) {
+                    if (u.def != oit->defId) continue;
+                    if (dist2D(u.x, u.z, home[0], home[2]) > 2600.0f) continue;
+                    bool nearFactory = false;
+                    for (const UnitInfo& f : ownUnits) {
+                        if (f.id != oit->factoryId) continue;
+                        if (dist2D(u.x, u.z, f.x, f.z) < 220.0f) nearFactory = true;
+                        break;
+                    }
+                    if (nearFactory) { retired = true; break; }
+                }
+            }
+            if (retired) {
+                sentOrdersRetiredCount++;
+                oit = sentFactoryOrders.erase(oit);
+            } else ++oit;
+        }
         // Drop active-site records once the structure finishes or disappears.
         for (auto sit = activeBuildSites.begin(); sit != activeBuildSites.end();) {
             bool unfinished = false;
@@ -8408,10 +8452,24 @@ public:
             (2.0f + std::max(0.0f, mIncome) / 5.5f + float(frame) / 1500.0f) *
             spendProfile.builderNeed));
         int ownedMex = std::max(0, int(metalSpotsByHome.size()) - openSpots);
+        int upgradableMexNow = 0;
+        for (const UnitInfo& x : ownUnits) {
+            if (x.beingBuilt) continue;
+            if (x.isExtractor && x.def != advMexDef) upgradableMexNow++;
+        }
+        bool haveT2Builder = false;
+        for (const UnitInfo& x : ownUnits) {
+            if (!x.beingBuilt && isRealConstructorDef(x.def) && x.def != factoryDef &&
+                canBuilderBuild(x.def, advMexDef >= 0 ? advMexDef : mexDef)) {
+                haveT2Builder = true; break;
+            }
+        }
+        int upgradeHands = haveT2Builder ? upgradableMexNow : 0;
         int workloadTarget = 8 + activeSites * 2 + std::min(30, openSpots / 2) +
                              std::min(32, int(std::max(0.0f, mIncome) / 6.0f)) +
                              std::min(24, std::max(0, nFactory) * 4) +
-                             std::min(16, ownedMex / 2);
+                             std::min(16, ownedMex / 2) +
+                             std::min(14, upgradeHands);
         workloadTarget = int(std::round(float(workloadTarget) *
                                         spendProfile.builderNeed));
         int spillHands = 0;
@@ -8428,6 +8486,15 @@ public:
         int totalBuilderTarget = std::clamp(
             std::min(std::min(incomeTarget, std::max(16, workloadTarget)) + spillHands,
                      feedCap), 2, 110);
+        if (frame - lastFactoryFloorLogFrame >= 600) {
+            lastFactoryFloorLogFrame = frame;
+            char ffbuf[230];
+            std::snprintf(ffbuf, sizeof(ffbuf),
+                          "factory floor: incomeTarget=%d workload=%d feedCap=%d spill=%d target=%d workers=%d openSpots=%d upgradeHands=%d",
+                          incomeTarget, workloadTarget, feedCap, spillHands,
+                          totalBuilderTarget, totalBuilders, openSpots, upgradeHands);
+            log(ffbuf);
+        }
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
@@ -8449,7 +8516,11 @@ public:
             // Count a constructor that a factory already has in production
             // (its nanoframe is not always visible yet), plus orders issued
             // earlier in this same tick across other factory lines.
-            c += countFactoriesProducingDef(defId);
+            int queuedNow = countFactoriesProducingDef(defId);
+            c += queuedNow;
+            // Sent-order ledger covers orders already issued but not visible
+            // in engine queues yet; avoid double counting visible ones.
+            c += std::max(0, countSentOrders(defId) - queuedNow);
             auto to = tickOrderedDef.find(defId);
             if (to != tickOrderedDef.end()) c += to->second;
             ctorHave[defId] = c;
@@ -8739,6 +8810,14 @@ public:
                     // earlier this tick in role totals so multiple factories
                     // do not chase the same missing role together.
                     for (int r = 0; r < 16; ++r) roleHave[r] += tickRoleOrdered[r];
+                    for (const FactorySentOrder& so : sentFactoryOrders) {
+                        auto sdit = defs.find(so.defId);
+                        if (sdit == defs.end()) continue;
+                        const DefInfo& sd = sdit->second;
+                        if (sd.isBuilder || !sd.canAttack || sd.speed <= 0.0f) continue;
+                        int sr = std::clamp(int(sd.role), 0, 15);
+                        roleHave[sr] += std::max(0.0f, sd.costMetal) * 0.65f;
+                    }
                     if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
                         for (const UnitInfo& qf : ownUnits) {
                             if (!qf.isFactory || qf.beingBuilt) continue;
@@ -8885,6 +8964,8 @@ public:
                     else if (u.def == advFactoryDef) t2LandOrderIndex++;
                     else if (u.def == airFactoryDef) airOrderIndex++;
                 }
+                if (!isPendingSentOrder(toBuild, u.id))
+                    sentFactoryOrders.push_back({u.id, toBuild, frame});
                 auto bd = defs.find(toBuild);
                 auto toIt = tickOrderedDef.find(toBuild);
                 if (toIt == tickOrderedDef.end()) tickOrderedDef[toBuild] = 1;
@@ -8899,6 +8980,27 @@ public:
                     liveCombat++;
                 }
             }
+        }
+        if (frame - lastFactoryQueueLogFrame >= 600) {
+            lastFactoryQueueLogFrame = frame;
+            int idleLines = 0, totalQueued = 0;
+            if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
+                for (const UnitInfo& f : ownUnits) {
+                    if (!f.isFactory || f.beingBuilt) continue;
+                    int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, f.id));
+                    int pending = 0;
+                    for (int ci = 0; ci < ncmd; ++ci)
+                        if (cb->Unit_CurrentCommand_getId(aiId, f.id, ci) < 0) pending++;
+                    totalQueued += pending;
+                    if (pending == 0) idleLines++;
+                }
+            }
+            char fqbuf[220];
+            std::snprintf(fqbuf, sizeof(fqbuf),
+                          "factory queue: sent=%d retired=%d engineQueued=%d idleLines=%d armyValue=%.0f target=%.0f",
+                          int(sentFactoryOrders.size()), sentOrdersRetiredCount,
+                          totalQueued, idleLines, armyValue, armyValueTarget);
+            log(fqbuf);
         }
     }
 

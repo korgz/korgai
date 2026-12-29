@@ -1278,6 +1278,15 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.50 factory order ledger and derived constructor floor:
+  - Added a persistent factory sent-order ledger (`FactorySentOrder`) that survives
+    engine queue lag, retires when the unit appears near its line or ages out, and feeds
+    constructor counting and role totals without double-counting visible queue commands.
+  - Constructor floor now counts extractor-upgrade hands when a T2 builder exists;
+    `factory floor:` logs target/workload/feed/spill/worker/open-spot/upgrade-hand terms.
+  - `factory queue:` logs sent/retired/engine-queued counts, idle lines and army value vs
+    target; scenario 118 extended; all 120 scenarios pass; warning-clean.
+
 - v0.6.49 energy market and displaced upgrade stream:
   - Live energy price derives from converter ratio plus an energy-deficit premium; an
     `energy market:` log reports excess, pending generation/converter capacity, deficit,
