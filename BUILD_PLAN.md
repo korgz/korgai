@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.44
+Version: 0.6.45
 Project: `korgai/`
-Package: `dist/korgai-v0.6.44.zip`
+Package: `dist/korgai-v0.6.45.zip`
 
 ## Current build (already in the zip)
 
@@ -94,6 +94,7 @@ Package: `dist/korgai-v0.6.44.zip`
 - [x] v0.6.42: reference-scaling strategy pass: full-map expansion, 110-builder constructor swarm, nano/power scaling, builder survival and Moho priority
 - [x] v0.6.43: reference-inspired economy pass: gain/cost builder market with persistence/roles/congestion, spot-race expansion and map-share pressure, EMA/pending converter sizing, bank-spill constructor floors and rolling factory queues
 - [x] v0.6.44: army/defense/air/tech pass: squad state machine, calibrated fight model and unit track record, arrival-time threat map, defense arrival priority, independent raid windows, air wing massing and memory, value-based T2/fusion timing
+- [x] v0.6.45: intel/late-game/perf pass: remembered threat-grid decay and strategy/counter-mix memory, remembered raid targets, intel/unit-track diagnostics, high-ground LRPC placement, gantry carry threshold
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -179,7 +180,7 @@ Package: `dist/korgai-v0.6.44.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.44.zip
+   dist/korgai-v0.6.45.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -599,5 +600,10 @@ Package: `dist/korgai-v0.6.44.zip`
   wing massing hold/log and air memory; T2 value gate with front pressure/upgrade checks,
   extra T2 lab upgrade requirement, fusion threshold discount for upgrade backlog; scenario
   119 air-wing and extended 118 squad-state log; all 119 pass; warning-clean.
+
+- v0.6.45: intel/late-game/diagnostics pass: remembered mobile groups decay into threat grid and
+  strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
+  markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
+  scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
 
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

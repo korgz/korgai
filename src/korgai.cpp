@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.44";
+static constexpr const char* KORGAI_VERSION = "0.6.45";
 
 class KorgAI {
 public:
@@ -219,6 +219,10 @@ public:
     int lastSquadStateLogFrame = -100000;
     int lastAirWingLogFrame = -100000;
     int lastT2ValueLogFrame = -100000;
+    int lastIntelLogFrame = -100000;
+    int lastUnitTrackLogFrame = -100000;
+    int lastBuildCalibLogFrame = -100000;
+    std::unordered_map<int, float> measuredBuildSec;
     int openingStallIndex = -1;
     int openingStallFrame = 0;
     int openingStallCount = 0;
@@ -2013,11 +2017,10 @@ public:
             v *= 0.84f;
             if (v < 1.0f) v = 0.0f;
         }
-        for (const EnemyInfo& e : enemies) {
-            int cx = int(e.x / THREAT_CELL);
-            int cz = int(e.z / THREAT_CELL);
-            if (cx < 0 || cz < 0 || cx >= threatW || cz >= threatH) continue;
-            float w = std::max(10.0f, e.power);
+        auto addThreatCell = [&](float ex, float ez, float w) {
+            int cx = int(ex / THREAT_CELL);
+            int cz = int(ez / THREAT_CELL);
+            if (cx < 0 || cz < 0 || cx >= threatW || cz >= threatH) return;
             for (int dz = -1; dz <= 1; ++dz) {
                 for (int dx = -1; dx <= 1; ++dx) {
                     int nx = cx + dx, nz = cz + dz;
@@ -2027,6 +2030,20 @@ public:
                     cell = std::min(5000.0f, cell + w * fall);
                 }
             }
+        };
+        std::unordered_set<int> visibleIds;
+        for (const EnemyInfo& e : enemies) {
+            visibleIds.insert(e.id);
+            addThreatCell(e.x, e.z, std::max(10.0f, e.power));
+        }
+        // Remembered mobile groups not currently in LOS keep a decaying
+        // threat contribution on the grid instead of vanishing at sight loss.
+        for (const MobileMemory& m : enemyMobileMemory) {
+            if (visibleIds.count(m.id)) continue;
+            int age = frame - m.frame;
+            if (age < 0 || age > 1800) continue;
+            float w = std::max(10.0f, m.power) * (1.0f - float(age) / 1800.0f) * 0.45f;
+            addThreatCell(m.x, m.z, w);
         }
     }
 
@@ -2542,6 +2559,12 @@ public:
             if (neutralSite) noteActiveBuildSite(it->defId, it->x, it->z);
             if (structureExistsNear(it->defId, it->x, it->z, matchR)) {
                 noteActiveBuildSite(it->defId, it->x, it->z);
+                if (age > 30) {
+                    float sec = float(age) / 30.0f;
+                    auto bit = measuredBuildSec.find(it->defId);
+                    if (bit == measuredBuildSec.end()) measuredBuildSec[it->defId] = sec;
+                    else bit->second = bit->second * 0.80f + sec * 0.20f;
+                }
                 done = true;
             }
             // Two allied AIs can still order extractors on the same spot in
@@ -4487,9 +4510,15 @@ public:
             desiredAdvEnergy = std::min(24, a);
         }
         int desiredGant = 0;
+        float gantCost = 0.0f;
+        if (gantDef >= 0) {
+            auto gdit = defs.find(gantDef);
+            if (gdit != defs.end()) gantCost = gdit->second.costMetal;
+        }
+        float gantCarryIncome = std::max(160.0f, gantCost / 40.0f);
         if (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 &&
-            (nFusion >= 2 || nAdvFusionNow >= 1) && nNano >= 10 && effIncome >= 170.0f &&
-            effIncome >= defs[gantDef].costMetal / 60.0f) {
+            (nFusion >= 2 || nAdvFusionNow >= 1) && nNano >= 8 &&
+            effIncome >= gantCarryIncome && effIncome >= 140.0f) {
             desiredGant = 1;
             if ((nFusion >= 3 || nAdvFusionNow >= 1) && nNano >= 16 && effIncome >= 300.0f)
                 desiredGant = 2;
@@ -5115,11 +5144,43 @@ public:
                 cx += dx / len * reach;
                 cz += dz / len * reach;
             }
-            bool found = findBuildSpotAround(cx, cz, lrpcDef, cl, x, z, 140.0f, 1100.0f);
+            // Prefer high ground around the enemy-facing side while keeping
+            // the gun in base coverage; evaluate several candidate centres.
+            bool found = false;
+            float bestH = -1e30f, bestScore = -1e30f;
+            float bx = 0.0f, bz = 0.0f;
+            auto considerCenter = [&](float ccx, float ccz) {
+                float tx = 0.0f, tz = 0.0f;
+                if (!findBuildSpotAround(ccx, ccz, lrpcDef, cl, tx, tz,
+                                         cl, 560.0f, 90.0f, 110.0f))
+                    return;
+                float h = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, tx, tz) : 0.0f;
+                float dEnemy = dist2D(tx, tz, enemyBase[0], enemyBase[2]);
+                float sc = h + std::min(80.0f, 7000.0f / std::max(1.0f, dEnemy)) +
+                           (dist2D(tx, tz, ccx, ccz) < 120.0f ? 2.0f : 0.0f);
+                if (!found || sc > bestScore) {
+                    found = true; bestScore = sc; bestH = h;
+                    bx = tx; bz = tz;
+                }
+            };
+            considerCenter(cx, cz);
+            considerCenter(home[0], home[2]);
+            for (int k = 0; k < 8; ++k) {
+                float a = float(k) * PI * 0.25f + 0.2f;
+                considerCenter(cx + std::cos(a) * 360.0f, cz + std::sin(a) * 360.0f);
+            }
+            if (found) { x = bx; z = bz; }
             if (!found) found = findBuildSpot(lrpcDef, cl, x, z, 220.0f, 3600.0f);
             if (!found) {
                 strategicRetryFrame = frame + 90;
                 return false;
+            }
+            if (frame - lastLrpcFocusFrame >= 300) {
+                char lpbuf[150];
+                std::snprintf(lpbuf, sizeof(lpbuf),
+                              "lrpc placement: at (%.0f,%.0f) elevation=%.0f",
+                              x, z, bestH);
+                log(lpbuf);
             }
             bool firstLrpc = (nLRPC == 0 && pendLRPC == 0);
             if (!issueBuild(builder.id, lrpcDef, x, z, false, firstLrpc)) return false;
@@ -6957,6 +7018,9 @@ public:
                         energyToMetal = cdit->second.converterRatio;
                 }
                 auto defBuildSec = [&](int defId, float fallback) -> float {
+                    auto mit = measuredBuildSec.find(defId);
+                    if (mit != measuredBuildSec.end() && mit->second > 0.5f)
+                        return std::clamp(mit->second, 1.5f, 240.0f);
                     auto dit = defs.find(defId);
                     if (dit == defs.end()) return fallback;
                     float bp = dit->second.buildSpeed > 0.5f ? dit->second.buildSpeed : 4.0f;
@@ -7580,6 +7644,8 @@ public:
         int eco = 0, staticDefs = 0, enemyAirMass = 0;
         bool tech = false;
         float visibleMix[16] = {0.0f};
+        std::unordered_set<int> visIds;
+        for (const EnemyInfo& e : enemies) visIds.insert(e.id);
         for (const EnemyInfo& e : enemies) {
             if (e.isEconomy) eco++;
             int r = std::clamp(int(e.role), 0, 15);
@@ -7616,6 +7682,29 @@ public:
                 tech = true;
             if (d.costMetal >= 450.0f && d.canAttack) tech = true;
         }
+        // Remembered mobile groups not currently visible still inform role
+        // mix, eco-heavy pressure and air mass for a short decay window.
+        for (const MobileMemory& m : enemyMobileMemory) {
+            if (visIds.count(m.id)) continue;
+            int age = frame - m.frame;
+            if (age < 0 || age > 1800) continue;
+            float decay = 1.0f - float(age) / 1800.0f;
+            if (m.isEconomy || m.isConstructor || m.isExtractor) eco++;
+            int r = std::clamp(int(m.role), 0, 15);
+            if (!m.isEconomy && !m.isConstructor && !m.isExtractor &&
+                r != int(UnitRole::Other) && r != int(UnitRole::Support) &&
+                r != int(UnitRole::Scout))
+                visibleMix[r] += std::max(10.0f, m.power) * 0.5f * decay;
+            auto dit = defs.find(m.defId);
+            if (dit != defs.end()) {
+                if (m.isAir) enemyAirMass++;
+                if (!m.isEconomy && dit->second.costMetal >= 350.0f &&
+                    m.role != UnitRole::Other)
+                    tech = true;
+                if (dit->second.costMetal >= 450.0f && dit->second.canAttack)
+                    tech = true;
+            }
+        }
         // A mass enemy air force counts as credible tech pressure: pull the
         // T2 lab emergency gate forward so air plants and AA tiers arrive
         // before the normal 6:30 transition.
@@ -7649,6 +7738,17 @@ public:
                 out += part;
             }
             if (out != "enemy memory:") log(out);
+        }
+        if (frame - lastIntelLogFrame >= 900) {
+            lastIntelLogFrame = frame;
+            char imb[190];
+            std::snprintf(imb, sizeof(imb),
+                          "intel memory: groups=%d visible=%zu airMem=%d arrival=%.0f tech=%d eco=%d",
+                          int(enemyMobileMemory.size()), enemies.size(),
+                          rememberedEnemyAirCount(),
+                          enemyArrivalTimeAt(home[0], home[2]),
+                          int(enemyTechSeen), int(enemyEcoHeavy));
+            log(imb);
         }
     }
 
@@ -9168,6 +9268,31 @@ public:
                 ledgerActive = false;
             }
         }
+        if (frame - lastBuildCalibLogFrame >= 1800 && !measuredBuildSec.empty()) {
+            lastBuildCalibLogFrame = frame;
+            char bcbuf[150];
+            std::snprintf(bcbuf, sizeof(bcbuf), "build calib: defs=%d",
+                          int(measuredBuildSec.size()));
+            log(bcbuf);
+        }
+        if (frame - lastUnitTrackLogFrame >= 1800 && !unitCombatExposure.empty()) {
+            lastUnitTrackLogFrame = frame;
+            int tracked = int(unitCombatExposure.size());
+            int bestDef = -1, worstDef = -1;
+            float bestF = 0.0f, worstF = 2.0f;
+            for (const auto& kv : unitCombatExposure) {
+                float f = unitTrackFactor(kv.first);
+                if (f > bestF) { bestF = f; bestDef = kv.first; }
+                if (f < worstF) { worstF = f; worstDef = kv.first; }
+            }
+            char utb[210];
+            std::snprintf(utb, sizeof(utb),
+                          "unit track: defs=%d cal=%.2f best=%s:%.2f worst=%s:%.2f",
+                          tracked, calibratedCombatScale,
+                          bestDef >= 0 ? defName(bestDef).c_str() : "-", bestF,
+                          worstDef >= 0 ? defName(worstDef).c_str() : "-", worstF);
+            log(utb);
+        }
         prevOwnCombatHealth = std::move(ownNow);
         prevEnemyLosHealth = std::move(enemyNow);
         prevCombatDef = std::move(ownDefNow);
@@ -9832,6 +9957,41 @@ public:
                         bestScore = score; bestDanger = danger; eco = &e;
                     }
                 }
+                bool raidMemTarget = false;
+                if (!eco) {
+                    // Use remembered enemy mobile economy/constructors when
+                    // they left LOS; raiders can still hit their last area.
+                    float bestMemScore = 1e30f;
+                    int bestMemDef = -1;
+                    float bmx = 0.0f, bmz = 0.0f;
+                    for (const MobileMemory& m : enemyMobileMemory) {
+                        int age = frame - m.frame;
+                        if (age < 0 || age > 1800) continue;
+                        if (!(m.isEconomy || m.isConstructor || m.isExtractor))
+                            continue;
+                        float sc = dist2D(m.x, m.z, rcx, rcz) + float(age) * 0.06f;
+                        if (m.isConstructor) sc -= 380.0f;
+                        if (m.isExtractor) sc -= 260.0f;
+                        if (sc < bestMemScore) {
+                            bestMemScore = sc; bestMemDef = m.defId;
+                            bmx = m.x; bmz = m.z;
+                        }
+                    }
+                    if (bestMemDef >= 0) {
+                        rtx = bmx; rtz = bmz;
+                        raidMemTarget = true;
+                        rty = cb->Map_getElevationAt
+                                  ? cb->Map_getElevationAt(aiId, rtx, rtz) : 50.0f;
+                        if (frame - lastRaidMemoryLogFrame >= 600) {
+                            lastRaidMemoryLogFrame = frame;
+                            char rmbuf[190];
+                            std::snprintf(rmbuf, sizeof(rmbuf),
+                                          "raid target: remembered %s at (%.0f,%.0f)",
+                                          defName(bestMemDef).c_str(), rtx, rtz);
+                            log(rmbuf);
+                        }
+                    }
+                }
                 if (eco) {
                     rtx = eco->x; rty = eco->y; rtz = eco->z;
                     if (frame - lastRaidChoiceLogFrame >= 600) {
@@ -9844,7 +10004,7 @@ public:
                                       int(attacking));
                         log(rcbuf);
                     }
-                } else {
+                } else if (!raidMemTarget) {
                     const EnemyStructureMemory* mem = bestRememberedEnemyStructure(rcx, rcz);
                     if (mem) {
                         rtx = mem->x; rtz = mem->z;

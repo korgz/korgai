@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.44/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.45/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6181,6 +6181,40 @@ int main() {
     std::printf("air-wing-massing scenario: wingLog=%d bad=%d\n",
                 int(wingLog119), g.badCommands);
     ok = ok && ok119;
+
+    // Scenario 120: remembered enemy mobile group. A visible enemy
+    // constructor leaves LOS; its last-seen group remains in intel memory so
+    // arrival/raid/defense pricing still knows about it.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit foe;
+        foe.id = 12090; foe.def = 5; foe.x = 3600.0f; foe.z = 2600.0f;
+        foe.maxHealth = g.defs[5].health; foe.health = foe.maxHealth; foe.team = 2;
+        g.enemyUnits[foe.id] = foe;
+    }
+    if (pinit(120, &cb) != 0) { std::printf("init120 failed\n"); return 1; }
+    SInitEvent initEvent120{120, &cb, false};
+    pevent(120, EVENT_INIT, &initEvent120);
+    for (int f120 = 0; f120 <= 1200; ++f120) {
+        g.frame = f120;
+        advanceWorld();
+        if (f120 == 90) g.enemyUnits.clear();
+        SUpdateEvent ev{f120};
+        pevent(120, EVENT_UPDATE, &ev);
+    }
+    pevent(120, EVENT_RELEASE, &rel);
+    prelease(120);
+    bool intelLog120 = g.logText.find("intel memory:") != std::string::npos &&
+                       g.logText.find("groups=1 visible=0") != std::string::npos;
+    bool ok120 = g.badCommands == 0 && intelLog120;
+    std::printf("enemy-mobile-memory scenario: intelLog=%d bad=%d\n",
+                int(intelLog120), g.badCommands);
+    ok = ok && ok120;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

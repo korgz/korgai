@@ -80,6 +80,10 @@ EVENT_MARKERS = {
     "squad_state": "KorgAI: squad state:",
     "air_wing": "KorgAI: air wing:",
     "t2_value": "KorgAI: t2 value:",
+    "intel_memory": "KorgAI: intel memory:",
+    "unit_track": "KorgAI: unit track:",
+    "lrpc_placement": "KorgAI: lrpc placement:",
+    "build_calib": "KorgAI: build calib:",
 }
 
 STATUS_FIELDS = [
