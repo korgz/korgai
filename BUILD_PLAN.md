@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.41
+Version: 0.6.42
 Project: `korgai/`
-Package: `dist/korgai-v0.6.41.zip`
+Package: `dist/korgai-v0.6.42.zip`
 
 ## Current build (already in the zip)
 
@@ -91,6 +91,7 @@ Package: `dist/korgai-v0.6.41.zip`
 - [x] v0.6.39: full base defence selects all combat units in clustered fighting groups; outer-extractor towers
 - [x] v0.6.40: economy-first big-map expansion, compact defense, air plant fix, production continuity, Moho priority
 - [x] v0.6.41: fix T2-site adoption, queue-clear regression, air/Moho stall, opening rewind and lone-scout full recall
+- [x] v0.6.42: reference-scaling strategy pass: full-map expansion, 110-builder constructor swarm, nano/power scaling, builder survival and Moho priority
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -176,7 +177,7 @@ Package: `dist/korgai-v0.6.41.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.41.zip
+   dist/korgai-v0.6.42.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -570,5 +571,16 @@ Package: `dist/korgai-v0.6.41.zip`
   - Added 115th air-plant-under-ground-threat, 116th T2-lab-constructor-Moho and 117th
     small-raid-no-queue-clear scenarios; strengthened 63rd queue-clear single-stop check; all
     117 pass; warning-clean.
+
+- v0.6.42: reference-scaling strategy pass: no fresh v0.6.41 log was present, so the latest v0.6.40
+  log was compared against the reference AI (which reached 22-28 mex, 138-572 metal/s and 28-95 constructors by
+  10-16 min while KorgAI plateaued near 11 mex and ~20 builders); full-map extractor search radius
+  (6000 -> 11000), uncapped early mex target and higher mex market priority; builder target cap
+  64 -> 110 and raised per-type constructor caps (T1 48/T2 28/air 50/advAir 18), relaxed
+  builder/army ratio, larger nano/adv-nano build-power targets; higher advanced-solar/converter
+  caps and earlier fusion threshold; harder-to-kill builders with home-biased dodges and local
+  response for raiders hitting far builders; higher Moho-upgrade priority; outer tower cap scales
+  2-8 with extractors and income; scenario 112 strengthened for 20+ mex/far claim/builders; all
+  117 pass; warning-clean.
 
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

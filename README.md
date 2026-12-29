@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.41**
+Version: **0.6.42**
 
 Short name: **KorgAI**
 
@@ -457,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.41/` — built AI files
-- `dist/korgai-v0.6.41.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.42/` — built AI files
+- `dist/korgai-v0.6.42.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.41.zip` somewhere.
+2. Extract `dist/korgai-v0.6.42.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -471,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.41\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.42\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -496,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.41` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.42` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.41\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.42\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.41` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.42` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.41\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.42\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.41**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.42**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.41-0.6.41>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.42-0.6.42>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1203,6 +1203,28 @@ first factory.
   - Added 115th air-plant-under-ground-threat, 116th T2-lab-constructor-Moho and 117th
     small-raid-no-queue-clear scenarios; strengthened 63rd queue-clear single-stop check; all
     117 pass; warning-clean.
+
+- v0.6.42 reference-scaling strategy pass:
+  - No fresh v0.6.41 game log was present; analysis used the latest available v0.6.40 log against
+    the reference log. The reference AI scaled from 1 to 22 to 28 extractors, 9 to 138 to 572 metal/s and 1 to 28 to
+    95 constructors over 16 minutes, while KorgAI plateaued near 11 extractors, 18-21 builders and
+    30-50 metal/s before losing extractors.
+  - Full-map expansion: extractor search radius 6000 -> 11000 elmos, opening mex target uncapped,
+    extractor market priority raised, so distant spots on 80-spot maps are claimed instead of a
+    home bubble.
+  - Constructor swarm: builder target cap 64 -> 110, per-type caps raised (T1 48, T2 28, air 50,
+    advanced air 18), builder/army ratio relaxed and builder demand scaled harder with income,
+    open spots, factories and owned mex. Nano build-power target cap raised to 40 and advanced nano
+    to 18.
+  - Economy scaling: advanced solar cap 16 -> 24, T2 converter limit 12 -> 16, fusion start
+    threshold lowered to 170/190 by wind, second T2 lab gate eased slightly, advanced power/nano
+    scaling extended.
+  - Builder survival and map response: retreat radius 750 -> 900, flee duration 3 s -> 4 s,
+    dodge 340 -> 480-620 elmos blended toward home; local defenders also answer raiders attacking
+    isolated far builders; Moho upgrade job priority raised (155 -> 230); outer extractor tower
+    cap scales 2-8 with both held extractors and income milestones.
+  - Strengthened scenario 112 to require 20+ extractors, a distant (>6200 elmos) extractor claim,
+    2+ factories, 6+ builders and a compact 3-8 tower count; all 117 pass; warning-clean.
 
 - v0.6.39 base-defence, fighting groups and outer-extractor towers:
   - Full base defence now triggers for any attack within 1800 elmos of home and explicitly orders

@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.41/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.42/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -5902,18 +5902,24 @@ int main() {
     runFrames(112, 7200);
     pevent(112, EVENT_RELEASE, &rel);
     prelease(112);
-    int nMex112 = 0, nFac112 = 0, nDef112 = 0;
+    int nMex112 = 0, nFac112 = 0, nDef112 = 0, farMex112 = 0, ctor112 = 0;
     for (auto& kv : g.units) {
         int d = kv.second.def;
-        if (d == 2 || d == 29) nMex112++;
+        if (d == 2 || d == 29) {
+            nMex112++;
+            float fdx = kv.second.x - g.home[0], fdz = kv.second.z - g.home[2];
+            if (std::sqrt(fdx * fdx + fdz * fdz) > 6200.0f)
+                farMex112++;
+        }
         if (d == 3) nFac112++;
+        if (d == 5 || d == 39) ctor112++;
         if (d == 7 || d == 19 || d == 59 || d == 62 || d == 71 || d == 72)
             nDef112++;
     }
-    bool ok112 = g.badCommands == 0 && nMex112 >= 12 && nFac112 >= 2 &&
-                 nDef112 >= 3 && nDef112 <= 8;
-    std::printf("big-map-opening scenario: mex=%d factories=%d def=%d bad=%d\n",
-                nMex112, nFac112, nDef112, g.badCommands);
+    bool ok112 = g.badCommands == 0 && nMex112 >= 20 && farMex112 >= 1 &&
+                 nFac112 >= 2 && ctor112 >= 6 && nDef112 >= 3 && nDef112 <= 8;
+    std::printf("big-map-opening scenario: mex=%d far=%d factories=%d ctor=%d def=%d bad=%d\n",
+                nMex112, farMex112, nFac112, ctor112, nDef112, g.badCommands);
     ok = ok && ok112;
 
     // Scenario 113: the first air plant is built after T2 even when no four

@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.41";
+static constexpr const char* KORGAI_VERSION = "0.6.42";
 
 class KorgAI {
 public:
@@ -2705,8 +2705,9 @@ public:
         if (mexDef < 0) return -1;
         float bestScore = 1e30f;
         // Commander stays near home (avoids cliff/hill dead-ends); workers
-        // avoid suicide trips across the whole map to unseen enemy spots.
-        float maxD = isCommander ? 950.0f : 6000.0f;
+        // can cover the full map so 80-spot maps are not capped to a small
+        // home bubble, with remembered threat still priced below.
+        float maxD = isCommander ? 950.0f : 11000.0f;
         for (int idx : metalSpotsByHome) {
             if (isSpotClaimed(idx, ownUnits)) continue;
             float sx = spotX(idx), sz = spotZ(idx);
@@ -3910,7 +3911,7 @@ public:
                     ed->second.weaponRange <= 1.0f)
                     continue;
                 float d = dist2D(u.x, u.z, e.x, e.z);
-                if (d < 750.0f && d < best) { best = d; close = &e; }
+                if (d < 900.0f && d < best) { best = d; close = &e; }
             }
             if (!close) continue;
             float tx = home[0], tz = home[2];
@@ -3928,10 +3929,10 @@ public:
             // builders; only fall back all the way to a factory/home when one
             // is already close. Long cross-map retreats abandoned outer
             // extractor sites and wasted the whole builder trip.
-            if (safeFac && bestFacD <= 900.0f) {
+            if (safeFac && bestFacD <= 1100.0f) {
                 tx = safeFac->x; tz = safeFac->z; found = true;
-            } else if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f &&
-                       dist2D(home[0], home[2], close->x, close->z) > 600.0f) {
+            } else if (dist2D(u.x, u.z, home[0], home[2]) <= 1300.0f &&
+                       dist2D(home[0], home[2], close->x, close->z) > 650.0f) {
                 tx = home[0]; tz = home[2]; found = true;
             }
             if (!found ||
@@ -3939,8 +3940,24 @@ public:
                 float dx = u.x - close->x, dz = u.z - close->z;
                 float len = std::sqrt(dx * dx + dz * dz);
                 if (len < 1.0f) { dx = -baseAxisX; dz = -baseAxisZ; len = 1.0f; }
-                tx = std::clamp(u.x + dx / len * 340.0f, 220.0f, mapW - 220.0f);
-                tz = std::clamp(u.z + dz / len * 340.0f, 220.0f, mapH - 220.0f);
+                dx /= len; dz /= len;
+                // Blend the dodge with a pull toward home so a fast raider
+                // does not herd outer builders farther away from support.
+                float hx = home[0] - u.x, hz = home[2] - u.z;
+                float hl = std::sqrt(hx * hx + hz * hz);
+                if (hl > 1.0f) {
+                    dx = dx * 0.72f + (hx / hl) * 0.28f;
+                    dz = dz * 0.72f + (hz / hl) * 0.28f;
+                    len = std::max(0.01f, std::sqrt(dx * dx + dz * dz));
+                    dx /= len; dz /= len;
+                }
+                float bSpeed = 0.0f, eSpeed = 0.0f;
+                if (auto bit = defs.find(u.def); bit != defs.end()) bSpeed = bit->second.speed;
+                if (auto eit = defs.find(close->def); eit != defs.end()) eSpeed = eit->second.speed;
+                float dodge = (bSpeed > 1.0f && eSpeed > bSpeed * 1.05f)
+                                  ? 620.0f : 480.0f;
+                tx = std::clamp(u.x + dx * dodge, 220.0f, mapW - 220.0f);
+                tz = std::clamp(u.z + dz * dodge, 220.0f, mapH - 220.0f);
             }
             float ty = cb->Map_getElevationAt
                            ? cb->Map_getElevationAt(aiId, tx, tz) : u.y;
@@ -3965,7 +3982,7 @@ public:
                     pit = pending.erase(pit);
                 }
             }
-            builderFleeUntil[u.id] = frame + 90;
+            builderFleeUntil[u.id] = frame + 120;
             // Keep the same-tick idle dispatch from immediately replacing the
             // retreat move with a new build job.
             u.commands = std::max(1, u.commands);
@@ -4198,9 +4215,9 @@ public:
             desiredAdvFactories = 1;
             // Extra T2 labs are expensive; only add them once fusion power
             // and a working nano-tower base exist.
-            if (nFusion >= 1 && nNano >= 6 && effIncome >= 150.0f) desiredAdvFactories = 2;
-            if (nFusion >= 2 && nNano >= 12 && effIncome >= 260.0f) desiredAdvFactories = 3;
-            if (nFusion >= 4 && nNano >= 20 && effIncome >= 450.0f) desiredAdvFactories = 4;
+            if (nFusion >= 1 && nNano >= 6 && effIncome >= 135.0f) desiredAdvFactories = 2;
+            if (nFusion >= 2 && nNano >= 10 && effIncome >= 230.0f) desiredAdvFactories = 3;
+            if (nFusion >= 4 && nNano >= 16 && effIncome >= 400.0f) desiredAdvFactories = 4;
         }
         // Scale energy with the real load: cheap wind turbines are strongest
         // on high-wind maps, while converters need many turbines' worth of
@@ -4255,7 +4272,7 @@ public:
                 if (effIncome >= th) a++;
             }
             a += std::min(18, int(std::max(0.0f, effIncome) / 48.0f));
-            desiredAdvEnergy = std::min(16, a);
+            desiredAdvEnergy = std::min(24, a);
         }
         int desiredGant = 0;
         if (gantDef >= 0 && advFactoryDef >= 0 && nAdvFactory >= 1 &&
@@ -4292,7 +4309,7 @@ public:
         // (roughly 10-15 min and 150-300 metal/s), not minute 3.
         int desiredFusion = 0;
         if (fusionDef >= 0 && nAdvFactory >= 1) {
-            float fusionStart = preferWind ? 190.0f : 210.0f;
+            float fusionStart = preferWind ? 170.0f : 190.0f;
             if (effIncome >= fusionStart) {
                 desiredFusion = 1 + (effIncome >= fusionStart * 1.6f ? 1 : 0) +
                                 (effIncome >= fusionStart * 2.3f ? 1 : 0) +
@@ -4369,7 +4386,7 @@ public:
             auto ait = defs.find(advConverterDef);
             if (ait != defs.end() && ait->second.converterCapacity > 1.0f)
                 convCap = ait->second.converterCapacity;
-            convLimit = 12;
+            convLimit = 16;
         }
         int convHave = t2ConvSwitch ? nAdvConverter : (nBasicConverter + nAdvConverter);
         float availForConverters = 0.0f;
@@ -4431,15 +4448,16 @@ public:
             // logs show a dozen basic towers before T2 and over twenty later,
             // because many towers both speed factories and act as a repair
             // pool. Gate on real income so low-econ maps do not overbuild.
-            desiredNano = 2 + std::min(6, nProduction) +
-                          int(std::clamp(mIncome, 0.0f, 360.0f) / 12.0f) +
-                          (nAdvFactory >= 1 ? 2 : 0);
+            desiredNano = 4 + std::min(12, nProduction * 2) +
+                          int(std::clamp(mIncome, 0.0f, 520.0f) / 10.0f) +
+                          (nAdvFactory >= 1 ? 4 : 0);
             if (nFusion >= 1) desiredNano += 2;
-            if (nFusion >= 3) desiredNano += 2;
+            if (nFusion >= 3) desiredNano += 4;
+            if (nAdvFusionNow >= 1) desiredNano += 4;
             if (nGant + nLRPC >= 1 && mIncome >= 120.0f) desiredNano += 1;
             if (pendNuke > 0) desiredNano += 1;
             if (nNuke > 0) desiredNano += 2;
-            desiredNano = std::min(desiredNano, 24);
+            desiredNano = std::min(desiredNano, 40);
         }
         int nAdvNano = 0, pendAdvNano = 0;
         if (advNanoDef >= 0) {
@@ -4447,8 +4465,8 @@ public:
             for (const Pending& p : pending)
                 if (p.kind == 6 && p.defId == advNanoDef) pendAdvNano++;
         }
-        int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 70.0f)
-                                 ? std::min(12, 1 + int(std::max(0.0f, mIncome - 70.0f) / 55.0f))
+        int desiredAdvNano = (advNanoDef >= 0 && nAdvFactory >= 1 && mIncome >= 55.0f)
+                                 ? std::min(18, 1 + int(std::max(0.0f, mIncome - 55.0f) / 45.0f))
                                  : 0;
         // One base radar is enough early; additional radars cover far outer
         // extractors only (never stack three radars on the same base spot).
@@ -5096,11 +5114,13 @@ public:
         };
         auto outerTowerLimit = [&]() -> int {
             int limit = 2;
-            if (mIncome >= 60.0f && nFactory >= 2) limit++;
-            if (mIncome >= 100.0f) limit++;
-            if (mIncome >= 180.0f) limit++;
-            if (mIncome >= 300.0f) limit++;
-            if (mIncome >= 480.0f) limit++;
+            int heldMex = nMex + pendMex;
+            if (mIncome >= 55.0f && heldMex >= 10) limit++;
+            if (mIncome >= 55.0f && heldMex >= 16) limit++;
+            if (mIncome >= 110.0f) limit++;
+            if (mIncome >= 110.0f && heldMex >= 24) limit++;
+            if (mIncome >= 200.0f) limit++;
+            if (mIncome >= 340.0f) limit++;
             return std::clamp(limit, 2, 8);
         };
         auto tryDefense = [&](const UnitInfo& builder, bool forceLight = false) -> bool {
@@ -6608,7 +6628,7 @@ public:
             int desiredMex = std::min(totalSpots,
                                       6 + int(std::min(70.0f, std::max(0.0f, mIncome) * 1.2f)) +
                                           nCtors * 2 + int(frame / 1800));
-            int earlyMexTarget = std::min(desiredMex, 64);
+            int earlyMexTarget = desiredMex;
 
             // Production buildings are strategic capacity rather than routine
             // support: keep them ahead of the priced support election once
@@ -6902,7 +6922,7 @@ public:
                     addJob(11, mkScore(s, facX, facZ, WorkerRole::Support));
                 }
                 if (canUpgrade) {
-                    addJob(12, mkScore(155.0f, home[0], home[2], WorkerRole::Extractor));
+                    addJob(12, mkScore(230.0f, home[0], home[2], WorkerRole::Extractor));
                 }
                 if (wantShield) {
                     float s = 70.0f + (inDanger ? 220.0f : 0.0f) -
@@ -6917,8 +6937,8 @@ public:
                 }
                 if (wantMex) {
                     bool belowGoal = (nMex + pendMex) < desiredMex;
-                    float s = 65.0f + (belowGoal ? 75.0f : 0.0f) +
-                              (totalSpots - nMex > 0 ? 25.0f : 0.0f);
+                    float s = 80.0f + (belowGoal ? 110.0f : 0.0f) +
+                              (totalSpots - nMex > 0 ? 30.0f : 0.0f);
                     float mfr = 0.6f;
                     if (mexDef >= 0) mfr = std::max(0.15f, defs[mexDef].extractsMetal * 3.0f);
                     float mexWalk = dist2D(b.x, b.z, home[0], home[2]);
@@ -7664,15 +7684,17 @@ public:
         for (const UnitInfo& x : ownUnits) if (x.isExtractor) --openSpots;
         openSpots = std::max(0, openSpots);
         int incomeTarget = int(std::round(
-            (2.0f + std::max(0.0f, mIncome) / 6.0f + float(frame) / 1800.0f) *
+            (2.0f + std::max(0.0f, mIncome) / 5.5f + float(frame) / 1500.0f) *
             spendProfile.builderNeed));
-        int workloadTarget = 6 + activeSites * 2 + std::min(10, openSpots / 2) +
-                             std::min(24, int(std::max(0.0f, mIncome) / 8.0f)) +
-                             std::min(16, std::max(0, nFactory) * 3);
+        int ownedMex = std::max(0, int(metalSpotsByHome.size()) - openSpots);
+        int workloadTarget = 8 + activeSites * 2 + std::min(30, openSpots / 2) +
+                             std::min(32, int(std::max(0.0f, mIncome) / 6.0f)) +
+                             std::min(24, std::max(0, nFactory) * 4) +
+                             std::min(16, ownedMex / 2);
         workloadTarget = int(std::round(float(workloadTarget) *
                                         spendProfile.builderNeed));
         int totalBuilderTarget = std::clamp(
-            std::min(incomeTarget, std::max(12, workloadTarget)), 2, 64);
+            std::min(incomeTarget, std::max(16, workloadTarget)), 2, 110);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
@@ -7831,7 +7853,8 @@ public:
                 bool garrisonOk = combatInField >= garrisonFloor ||
                                   (nConstructors == 0 && !localDefenseUrgent);
                 bool queueSlotOk = factoryQueuedCtors < 2;
-                int maxBuildersByArmy = 4 + combatInField + combatInField / 4;
+                int maxBuildersByArmy = 10 + combatInField * 2 +
+                    int(std::min(45.0f, std::max(0.0f, mIncome) * 0.15f));
                 bool armyRatioOk = nonComBuilders < maxBuildersByArmy;
                 bool targetOk = (projectedBuilders < totalBuilderTarget && have < target) ||
                                 (specialWaterCtor && !localDefenseUrgent);
@@ -8839,9 +8862,17 @@ public:
             if (e.isAir) continue;
             bool hitsOuterMex = false;
             for (const UnitInfo& u : ownUnits) {
-                if (!u.isExtractor || u.beingBuilt) continue;
-                if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
-                if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) { hitsOuterMex = true; break; }
+                if (u.beingBuilt) continue;
+                float homeD = dist2D(u.x, u.z, home[0], home[2]);
+                if (homeD <= 1200.0f) continue;
+                if (u.isExtractor) {
+                    if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) {
+                        hitsOuterMex = true; break;
+                    }
+                } else if (isConstructionUnit(u) &&
+                           dist2D(u.x, u.z, e.x, e.z) < 750.0f) {
+                    hitsOuterMex = true; break;
+                }
             }
             if (!hitsOuterMex) continue;
             float d = dist2D(e.x, e.z, home[0], home[2]);

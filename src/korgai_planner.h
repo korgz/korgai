@@ -98,12 +98,12 @@ struct CtorTargets {
 };
 
 inline CtorTargets computeCtorTargets(int totalBuilderTarget) {
-    int t = std::clamp(totalBuilderTarget, 2, 64);
+    int t = std::clamp(totalBuilderTarget, 2, 110);
     CtorTargets ct;
-    ct.t1 = std::clamp((t * 65 + 50) / 100, 8, 32);
-    ct.t2 = std::clamp((t * 35 + 50) / 100, 4, 16);
-    ct.air = std::clamp((t * 55 + 50) / 100, 6, 30);
-    ct.advAir = std::clamp((t * 20 + 50) / 100, 2, 12);
+    ct.t1 = std::clamp((t * 55 + 50) / 100, 8, 48);
+    ct.t2 = std::clamp((t * 40 + 50) / 100, 4, 28);
+    ct.air = std::clamp((t * 55 + 50) / 100, 6, 50);
+    ct.advAir = std::clamp((t * 20 + 50) / 100, 2, 18);
     return ct;
 }
 
