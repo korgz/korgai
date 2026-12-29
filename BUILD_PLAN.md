@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.45
+Version: 0.6.46
 Project: `korgai/`
-Package: `dist/korgai-v0.6.45.zip`
+Package: `dist/korgai-v0.6.46.zip`
 
 ## Current build (already in the zip)
 
@@ -95,6 +95,7 @@ Package: `dist/korgai-v0.6.45.zip`
 - [x] v0.6.43: reference-inspired economy pass: gain/cost builder market with persistence/roles/congestion, spot-race expansion and map-share pressure, EMA/pending converter sizing, bank-spill constructor floors and rolling factory queues
 - [x] v0.6.44: army/defense/air/tech pass: squad state machine, calibrated fight model and unit track record, arrival-time threat map, defense arrival priority, independent raid windows, air wing massing and memory, value-based T2/fusion timing
 - [x] v0.6.45: intel/late-game/perf pass: remembered threat-grid decay and strategy/counter-mix memory, remembered raid targets, intel/unit-track diagnostics, high-ground LRPC placement, gantry carry threshold
+- [x] v0.6.46: priced job terms, builder wage/feed/horizon, spot-heat expansion ledger and crew-cap diagnostics
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -180,7 +181,7 @@ Package: `dist/korgai-v0.6.45.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.45.zip
+   dist/korgai-v0.6.46.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -605,5 +606,11 @@ Package: `dist/korgai-v0.6.45.zip`
   strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
+
+- v0.6.46: priced-job foundations + expansion ledger: shared job price terms (metal, energy
+  opportunity, feed-stretched build time, wage time, lock-up/horizon discount, trip risk) with
+  price-context log; per-spot heat/recent-loss/failed-build ledger and scoring; progress-aware
+  helper crew caps, adoption/peel counters and expansion-ledger diagnostics; scenario 118
+  extended; all 120 pass; warning-clean.
 
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

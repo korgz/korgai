@@ -84,6 +84,8 @@ EVENT_MARKERS = {
     "unit_track": "KorgAI: unit track:",
     "lrpc_placement": "KorgAI: lrpc placement:",
     "build_calib": "KorgAI: build calib:",
+    "price_context": "KorgAI: price context:",
+    "expansion_ledger": "KorgAI: expansion ledger:",
 }
 
 STATUS_FIELDS = [

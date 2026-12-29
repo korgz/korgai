@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.45";
+static constexpr const char* KORGAI_VERSION = "0.6.46";
 
 class KorgAI {
 public:
@@ -223,6 +223,13 @@ public:
     int lastUnitTrackLogFrame = -100000;
     int lastBuildCalibLogFrame = -100000;
     std::unordered_map<int, float> measuredBuildSec;
+    // v0.6.46 expansion ledger and site/crew diagnostics.
+    std::vector<float> spotHeat;
+    std::vector<int> spotLostFrame;
+    int lastExpansionLedgerLogFrame = -100000;
+    int lastPriceContextLogFrame = -100000;
+    int sitesAdoptedCount = 0;
+    int sitesPeeledCount = 0;
     int openingStallIndex = -1;
     int openingStallFrame = 0;
     int openingStallCount = 0;
@@ -1708,6 +1715,8 @@ public:
             metalSpots.push_back(t.z);
             metalSpotsByHome.push_back(int(metalSpotsByHome.size()));
         }
+        spotHeat.assign(metalSpotsByHome.size(), 0.0f);
+        spotLostFrame.assign(metalSpotsByHome.size(), -100000);
         metalSpotsScanned = true;
         log("metal spots: " + std::to_string(metalSpotsByHome.size()) + (usedRules ? " (lua)" : " (map)"));
     }
@@ -2109,6 +2118,19 @@ public:
             }
             if (!duplicate) {
                 statsStructureLosses++;
+                if (d.extractsMetal > 0.01f || contains(lower(defName(kv.second.defId)), "mex")) {
+                    float bestD = 1e30f; int bestI = -1;
+                    for (int si = 0; si < int(metalSpotsByHome.size()); ++si) {
+                        int idx = metalSpotsByHome[si];
+                        float ds = dist2D(kv.second.x, kv.second.z, spotX(idx), spotZ(idx));
+                        if (ds < bestD) { bestD = ds; bestI = si; }
+                    }
+                    if (bestI >= 0 && bestD < 180.0f &&
+                        bestI < int(spotHeat.size())) {
+                        spotHeat[bestI] = std::min(4.0f, spotHeat[bestI] + 1.0f);
+                        spotLostFrame[bestI] = frame;
+                    }
+                }
                 lostStructures.push_back({kv.second.defId, kv.second.x, kv.second.z, frame});
                 noteAttackOrigin(kv.second.x, kv.second.z,
                                  std::clamp(d.costMetal / 400.0f, 0.6f, 2.0f));
@@ -2706,6 +2728,16 @@ public:
                     }
                     if (!updated)
                         failedSites.push_back({it->defId, it->x, it->z, frame + failFrames});
+                    if (it->kind == 0 || it->kind == 12) {
+                        for (int si = 0; si < int(metalSpotsByHome.size()); ++si) {
+                            int idx = metalSpotsByHome[si];
+                            if (dist2D(it->x, it->z, spotX(idx), spotZ(idx)) < 140.0f &&
+                                si < int(spotHeat.size())) {
+                                spotHeat[si] = std::min(4.0f, spotHeat[si] + 0.75f);
+                                break;
+                            }
+                        }
+                    }
                     done = true;
                 }
             }
@@ -2922,6 +2954,15 @@ public:
                 score -= 450.0f * rec;
             }
             if (mapSharePressure > 1.01f) score /= std::min(1.25f, mapSharePressure);
+            // Recent extractor loss / failed build heat raises the price of
+            // the same spot until it cools down.
+            for (int si = 0; si < int(metalSpotsByHome.size()); ++si) {
+                if (metalSpotsByHome[si] != idx) continue;
+                if (si < int(spotHeat.size()))
+                    score += std::min(1200.0f, spotHeat[si] * 240.0f) *
+                             (pOpen > 0.5f ? 1.0f : 0.6f);
+                break;
+            }
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -6608,30 +6649,34 @@ public:
                 const DefInfo& sd = dit->second;
                 float buildSec = (sd.buildTime > 1.0f && sd.buildSpeed > 0.5f)
                                      ? sd.buildTime / sd.buildSpeed : 20.0f;
+                float prog = 0.0f;
+                if (cb->Unit_getBuildProgress && unfinishedId >= 0)
+                    prog = std::clamp(cb->Unit_getBuildProgress(aiId, unfinishedId), 0.0f, 1.0f);
+                float remainingSec = std::max(2.0f, buildSec * (1.0f - prog));
                 int maxWorkers = std::clamp(
-                    1 + int(sd.costMetal / 900.0f) + int(buildSec / 45.0f),
-                    1, 4);
-                if (workers >= maxWorkers) continue;
+                    1 + int(sd.costMetal / 1000.0f) +
+                        int(remainingSec / 35.0f), 1, 4);
+                if (workers >= maxWorkers) {
+                    sitesPeeledCount++;
+                    continue;
+                }
                 float helperDist = dist2D(builder.x, builder.z, site.x, site.z);
                 float builderSpeed = defs.find(builder.def) != defs.end()
                                          ? defs[builder.def].speed : 10.0f;
                 float travelSec = helperDist / std::max(1.0f, builderSpeed);
-                float progress = 0.0f;
-                if (cb->Unit_getBuildProgress && unfinishedId >= 0)
-                    progress = std::clamp(
-                        cb->Unit_getBuildProgress(aiId, unfinishedId), 0.0f, 1.0f);
-                float remainingSec = std::max(2.0f, buildSec * (1.0f - progress));
                 // A helper is only worth the trip when it arrives while a
                 // meaningful amount of work remains.
                 if (travelSec > remainingSec * 0.8f + 4.0f) continue;
                 if (!issueBuild(builder.id, site.defId, site.x, site.z, false, true)) continue;
                 bool adopted = false;
+                struct SiteAdvance { SiteAdvance() {} };
                 for (Pending& p : pending) {
                     if (p.defId == site.defId &&
                         dist2D(p.x, p.z, site.x, site.z) <= 120.0f) {
                         p.builderId = builder.id;
                         p.frame = frame;
                         adopted = true;
+                        sitesAdoptedCount++;
                         break;
                     }
                 }
@@ -7036,6 +7081,16 @@ public:
                         em = dit->second.windGen * avgWind;
                     return std::max(0.03f, em * energyToMetal);
                 };
+                float workerCount = 0.0f;
+                float bpSum = 0.0f;
+                for (const UnitInfo& x : ownUnits) {
+                    if (!x.isMobileBuilder || x.beingBuilt) continue;
+                    workerCount += 1.0f;
+                    auto xd = defs.find(x.def);
+                    if (xd != defs.end()) bpSum += std::max(1.0f, xd->second.buildSpeed);
+                }
+                float priceWage = std::max(0.5f, mIncome /
+                    std::max(1.0f, workerCount));
                 auto etaPriority = [&](int defId, float gainM, float walkSec) -> float {
                     if (defId < 0 || gainM <= 0.0f) return 1.0f;
                     auto dit = defs.find(defId);
@@ -7044,11 +7099,25 @@ public:
                     float cost = std::max(1.0f, d.costMetal +
                         std::max(0.0f, d.costEnergy) * energyToMetal);
                     float buildSec = defBuildSec(defId, 20.0f);
-                    float timeCost = (std::max(0.0f, walkSec) * 0.12f +
-                                      buildSec * 0.04f) * std::max(0.0f, mIncome);
-                    float payback = (cost + timeCost) / gainM;
-                    return std::clamp(70.0f / (payback + 25.0f), 0.72f, 1.35f);
+                    float risk = Market::tripRisk(threatAt(ecoX, ecoZ), walkSec);
+                    Market::JobPrice jp = Market::priceJob(
+                        gainM * 8.0f, d.costMetal, d.costEnergy, energyToMetal,
+                        buildSec, walkSec, risk, priceWage, mIncome, 300.0f);
+                    float baseVal = gainM / cost;
+                    float ratio = (jp.value > 0.00001f && baseVal > 0.00001f)
+                                      ? jp.value / baseVal : 0.0f;
+                    float factor = std::clamp(std::sqrt(std::max(0.05f, ratio)) * 0.75f,
+                                              0.55f, 1.45f);
+                    return factor;
                 };
+                if (frame - lastPriceContextLogFrame >= 600) {
+                    lastPriceContextLogFrame = frame;
+                    char pcbuf[210];
+                    std::snprintf(pcbuf, sizeof(pcbuf),
+                                  "price context: wage=%.2f energyPrice=%.4f builders=%.0f bp=%.1f horizon=300",
+                                  priceWage, energyToMetal, workerCount, bpSum);
+                    log(pcbuf);
+                }
                 auto walkPenalty = [&](float tx, float tz) -> float {
                     return dist2D(b.x, b.z, tx, tz) * 0.025f;
                 };
@@ -7372,6 +7441,22 @@ public:
             // another idle builder (e.g. a different constructor type) may be
             // able to perform the task.
             if (!assigned) continue;
+        }
+        if (frame - lastExpansionLedgerLogFrame >= 900) {
+            lastExpansionLedgerLogFrame = frame;
+            int openSpots = 0, ownSpots = 0, hotSpots = 0, recentLost = 0;
+            for (int idx : metalSpotsByHome) {
+                if (isSpotClaimed(idx, ownUnits)) { ownSpots++; continue; }
+                openSpots++;
+            }
+            for (float h : spotHeat) if (h > 0.5f) hotSpots++;
+            for (int lf : spotLostFrame) if (frame - lf <= 3600) recentLost++;
+            char elbuf[220];
+            std::snprintf(elbuf, sizeof(elbuf),
+                          "expansion ledger: own=%d open=%d hot=%d recentLost=%d enemySeen=%d pressure=%.2f target=0.50",
+                          ownSpots, openSpots, hotSpots, recentLost,
+                          mapShareEnemyMexSeen, mapSharePressure);
+            log(elbuf);
         }
         if (jobPickedTotal > 0 && frame - lastMarketSummaryLogFrame >= 600) {
             lastMarketSummaryLogFrame = frame;
@@ -10774,6 +10859,9 @@ public:
         if (!enemies.empty()) lastEnemySeenFrame = frame;
         updateThreatGrid();
         updateEnemyMobileMemory();
+        if (!spotHeat.empty() && frame % 30 == 0) {
+            for (float& h : spotHeat) h *= 0.985f;
+        }
         updateStructureMemory();
         updateEnemyStructureMemory();
         updateStrategyProfile();
