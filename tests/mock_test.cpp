@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.40/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.41/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -3366,7 +3366,7 @@ int main() {
         3, 2, 4, 2, 4, 2, 4, 7, 31, 4, 16, 4, 12, 16, 23
     };
     const int expectedFactory56[] = {
-        6, 5, 6, 5, 5, 6, 5, 6, 5, 18
+        6, 5, 6, 6, 6, 6, 5, 18, 6, 5
     };
     bool buildSeqOk56 = g.buildingOrderSequence.size() >=
                         sizeof(expectedBuild56) / sizeof(expectedBuild56[0]);
@@ -3681,7 +3681,7 @@ int main() {
     int ctorOrders63 = g.buildOrdersByDef[5] + g.buildOrdersByDef[39];
     int combatOrders63 = g.buildOrdersByDef[6] + g.buildOrdersByDef[17] +
                          g.buildOrdersByDef[18] + g.buildOrdersByDef[15];
-    bool ok63 = g.badCommands == 0 && g.stopOrders >= 1 &&
+    bool ok63 = g.badCommands == 0 && g.stopOrders == 1 &&
                 ctorOrders63 == 0 && combatOrders63 >= 1;
     std::printf("queue-clear scenario: stops=%d ctorOrders=%d combatOrders=%d bad=%d\n",
                 g.stopOrders, ctorOrders63, combatOrders63, g.badCommands);
@@ -5990,6 +5990,115 @@ int main() {
     std::printf("mex-upgrade-priority scenario: orders=%d moho=%d logged=%d bad=%d\n",
                 g.buildOrdersByDef[29], moho114, int(upgradeLog114), g.badCommands);
     ok = ok && ok114;
+
+    // Scenario 115: the first air plant starts after completed T2 even while
+    // an enemy ground unit is near the base (previously groundThreatNearBase
+    // gated air-plant construction and left no fighters against bombers).
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed115 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed115(11500, 3, 420.0f, 320.0f);
+        seed115(11501, 13, 640.0f, 340.0f); // completed T2 lab
+        seed115(11502, 5, 500.0f, 450.0f);
+        for (int i = 0; i < 4; ++i)
+            seed115(11510 + i, 2, g.spots[i * 3], g.spots[i * 3 + 2]);
+        Unit foe;
+        foe.id = 11590; foe.def = 18; foe.x = 1300.0f; foe.z = 900.0f;
+        foe.maxHealth = 180.0f; foe.health = 180.0f; foe.team = 2;
+        g.enemyUnits[foe.id] = foe;
+    }
+    if (pinit(115, &cb) != 0) { std::printf("init115 failed\n"); return 1; }
+    SInitEvent initEvent115{115, &cb, false};
+    pevent(115, EVENT_INIT, &initEvent115);
+    runFrames(115, 600);
+    pevent(115, EVENT_RELEASE, &rel);
+    prelease(115);
+    int airPlants115 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 24) airPlants115++;
+    bool ok115 = g.badCommands == 0 && g.buildOrdersByDef[24] >= 1 &&
+                 airPlants115 >= 1;
+    std::printf("air-plant-under-ground-threat scenario: orders=%d plants=%d bad=%d\n",
+                g.buildOrdersByDef[24], airPlants115, g.badCommands);
+    ok = ok && ok115;
+
+    // Scenario 116: a completed T2 lab produces a T2 constructor which then
+    // upgrades a standing T1 extractor to Moho.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots = {300.0f, 50.0f, 300.0f, 520.0f, 50.0f, 420.0f,
+               740.0f, 50.0f, 540.0f, 1450.0f, 50.0f, 1000.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed116 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed116(11600, 13, 620.0f, 340.0f); // completed T2 lab, no T2 ctor seeded
+        seed116(11601, 2, 300.0f, 300.0f);
+    }
+    if (pinit(116, &cb) != 0) { std::printf("init116 failed\n"); return 1; }
+    SInitEvent initEvent116{116, &cb, false};
+    pevent(116, EVENT_INIT, &initEvent116);
+    runFrames(116, 420);
+    pevent(116, EVENT_RELEASE, &rel);
+    prelease(116);
+    int moho116 = 0;
+    for (auto& kv : g.units) if (kv.second.def == 29) moho116++;
+    bool upgradeLog116 = g.logText.find("mex upgrade:") != std::string::npos;
+    bool ok116 = g.badCommands == 0 && g.buildOrdersByDef[39] >= 1 &&
+                 g.buildOrdersByDef[29] >= 1 && moho116 >= 1 && upgradeLog116;
+    std::printf("t2-ctor-moho-chain scenario: t2ctorOrders=%d mohoOrders=%d moho=%d logged=%d bad=%d\n",
+                g.buildOrdersByDef[39], g.buildOrdersByDef[29], moho116,
+                int(upgradeLog116), g.badCommands);
+    ok = ok && ok116;
+
+    // Scenario 117: a lone weak raider near the base must not stop/clear a
+    // queued constructor head; the lab finishes it and then queues defenders.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 60.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        Unit lab;
+        lab.id = 6300; lab.def = 3; lab.x = 420.0f; lab.z = 320.0f;
+        lab.maxHealth = g.defs[3].health; lab.health = lab.maxHealth; lab.team = 1;
+        g.units[lab.id] = lab;
+        Unit foe;
+        foe.id = 11790; foe.def = 6; foe.x = 620.0f; foe.z = 600.0f;
+        foe.maxHealth = g.defs[6].health; foe.health = foe.maxHealth; foe.team = 2;
+        g.enemyUnits[foe.id] = foe;
+    }
+    g.factoryQueue.push_back({6300, 5});
+    g.factoryFinish[6300] = 180;
+    if (pinit(117, &cb) != 0) { std::printf("init117 failed\n"); return 1; }
+    SInitEvent initEvent117{117, &cb, false};
+    pevent(117, EVENT_INIT, &initEvent117);
+    runFrames(117, 420);
+    pevent(117, EVENT_RELEASE, &rel);
+    prelease(117);
+    int ctorOrders117 = g.buildOrdersByDef[5] + g.buildOrdersByDef[39];
+    int combatOrders117 = g.buildOrdersByDef[6] + g.buildOrdersByDef[17] +
+                          g.buildOrdersByDef[18] + g.buildOrdersByDef[15];
+    bool ok117 = g.badCommands == 0 && g.stopOrders == 0 &&
+                 ctorOrders117 == 0 && combatOrders117 >= 1;
+    std::printf("small-raid-no-queue-clear scenario: stops=%d ctorOrders=%d combatOrders=%d bad=%d\n",
+                g.stopOrders, ctorOrders117, combatOrders117, g.badCommands);
+    ok = ok && ok117;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.40
+Version: 0.6.41
 Project: `korgai/`
-Package: `dist/korgai-v0.6.40.zip`
+Package: `dist/korgai-v0.6.41.zip`
 
 ## Current build (already in the zip)
 
@@ -90,6 +90,7 @@ Package: `dist/korgai-v0.6.40.zip`
 - [x] v0.6.38: fix T2 constructor recognition, early T2 extractor upgrades, and builder retreat task cleanup
 - [x] v0.6.39: full base defence selects all combat units in clustered fighting groups; outer-extractor towers
 - [x] v0.6.40: economy-first big-map expansion, compact defense, air plant fix, production continuity, Moho priority
+- [x] v0.6.41: fix T2-site adoption, queue-clear regression, air/Moho stall, opening rewind and lone-scout full recall
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -175,7 +176,7 @@ Package: `dist/korgai-v0.6.40.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.40.zip
+   dist/korgai-v0.6.41.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -546,4 +547,28 @@ Package: `dist/korgai-v0.6.40.zip`
   routine opening work with redundant terrain check removed and `mex upgrade` log/analyzer; stronger
   T1 fodder bias; 112th big-map-opening, 113th air-plant-no-nano-cluster and 114th
   mex-upgrade-priority scenarios (114 total).
+
+- v0.6.41: real-log Comet Catcher Remake loss fixes:
+  - Pending construction sites whose nanoframe has started (T2 lab, etc.) stay tracked when the
+    assigned builder retreats, and nearby builders can adopt and finish the same hidden neutral
+    nanoframe instead of ordering duplicate projects at new locations; T2 lab placement is bounded
+    closer to home/nano support, and T2-complete checks no longer treat under-construction labs as
+    finished. T2 power switching waits for a completed lab.
+  - Factory queue emergency clearing is limited to a severe close multi-unit T1-lab push, never
+    cancels defenders already queued behind the constructor, and uses a 20 s cooldown; small
+    raiders no longer clear constructor heads or block constructor output when standing towers
+    cover them (lower minimum static-cover value); genuine close pushes still prioritize combat.
+  - Air plant / extra factory placement is no longer gated on `groundThreatNearBase`; air plant
+    starts immediately after complete T2 when income allows, including while raiders are near.
+  - Opening plan step completions are monotonic: losing an extractor mid-opening no longer rewinds
+    the sequence into repeated M5/M6 rebuild loops; replacements resume through the normal market
+    after opening. Versioned build/unit order logs now cap at 120 entries.
+  - Full base recall now requires a real attack group (not a lone cheap perimeter scout); outer
+    extractor raids are prioritized when the home threat is only a distant scout. Outer tower cap
+    scales moderately (2-8 by factory count and income) while base wall reaches its compact
+    floor first; base wall target no longer counts outer towers.
+  - Added 115th air-plant-under-ground-threat, 116th T2-lab-constructor-Moho and 117th
+    small-raid-no-queue-clear scenarios; strengthened 63rd queue-clear single-stop check; all
+    117 pass; warning-clean.
+
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

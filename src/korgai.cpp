@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.40";
+static constexpr const char* KORGAI_VERSION = "0.6.41";
 
 class KorgAI {
 public:
@@ -180,6 +180,7 @@ public:
     int factoryOrderLogCount = 0;
     bool openingPlanLoggedDone = false;
     std::unordered_set<int> openingPlanSkipped;
+    std::unordered_set<int> openingPlanDone;
     int openingStallIndex = -1;
     int openingStallFrame = 0;
     int openingStallCount = 0;
@@ -2428,6 +2429,7 @@ public:
                                       ? 140.0f : std::max(matchR, 48.0f);
             bool neutralSite = neutralNanoframeNear(it->defId, it->x, it->z, neutralRadius,
                                                      it->kind == 0);
+            if (neutralSite) noteActiveBuildSite(it->defId, it->x, it->z);
             if (structureExistsNear(it->defId, it->x, it->z, matchR)) {
                 noteActiveBuildSite(it->defId, it->x, it->z);
                 done = true;
@@ -2466,6 +2468,7 @@ public:
                     if (bd > reach && age > timeoutFrames * 2) done = true;
                 }
             }
+            if (!done && it->builderId < 0 && age > 90 && !neutralSite) done = true;
             if (!done && it->builderId >= 0 && age > 20 && !neutralSite) {
                 if (!b) {
                     done = true;
@@ -3942,12 +3945,25 @@ public:
             float ty = cb->Map_getElevationAt
                            ? cb->Map_getElevationAt(aiId, tx, tz) : u.y;
             if (!issueMove(u.id, tx, ty, tz)) continue;
-            // Abandon the in-flight site record for this builder; otherwise it
-            // stayed locked to the retreating builder until the 40 s timeout
-            // and then blacklisted a perfectly valid outer spot.
+            // Release this builder from its in-flight site record so it can
+            // resume work after fleeing. If a nanoframe has actually started
+            // (common for T2 labs and other large projects), keep the pending
+            // record detached so another builder can adopt and finish the same
+            // site instead of ordering duplicate projects elsewhere.
             for (auto pit = pending.begin(); pit != pending.end();) {
-                if (pit->builderId == u.id) pit = pending.erase(pit);
-                else ++pit;
+                if (pit->builderId != u.id) { ++pit; continue; }
+                float neutralR = (pit->kind == 0 || pit->kind == 12)
+                                     ? 140.0f
+                                     : std::max(structureMatchRadius(pit->defId), 48.0f);
+                bool started = neutralNanoframeNear(pit->defId, pit->x, pit->z,
+                                                    neutralR, pit->kind == 0);
+                if (started) {
+                    noteActiveBuildSite(pit->defId, pit->x, pit->z);
+                    pit->builderId = -1;
+                    ++pit;
+                } else {
+                    pit = pending.erase(pit);
+                }
             }
             builderFleeUntil[u.id] = frame + 90;
             // Keep the same-tick idle dispatch from immediately replacing the
@@ -4134,6 +4150,9 @@ public:
         // production capacity immediately instead of idling behind one lab.
         // Extra T1 lines stay gated on a working mex count and real metal
         // fill; small maps keep the one-starter-lab discipline.
+        bool t2Ready = false;
+        for (const UnitInfo& x : ownUnits)
+            if (x.def == advFactoryDef && !x.beingBuilt) { t2Ready = true; break; }
         int totalSpotsScale = int(metalSpotsByHome.size());
         bool bigMap = totalSpotsScale >= 24 ||
                       (mapW * mapH >= 60000000.0f);
@@ -4142,7 +4161,7 @@ public:
             effIncome >= 18.0f && metalFill >= 0.55f) {
             desiredFactories = 2;
         }
-        if (nAdvFactory >= 1 && (nanoSupportReady || (nNano + pendNano) >= 2)) {
+        if (t2Ready && (nanoSupportReady || (nNano + pendNano) >= 2)) {
             desiredFactories = std::max(desiredFactories, 1);
             desiredFactories += (effIncome >= 180.0f ? 1 : 0) +
                                 (effIncome >= 420.0f ? 1 : 0) +
@@ -4198,7 +4217,7 @@ public:
         // growing the T1 wind/solar grid. T1 power was the main land hog in
         // the limited-space 8v8 game (250+ turbines before T2 replacements).
         bool haveT2PowerDef = advEnergyDef >= 0 || fusionDef >= 0 || advancedFusionDef >= 0;
-        bool t2PowerSwitch = (nAdvFactory >= 1) && haveT2PowerDef;
+        bool t2PowerSwitch = t2Ready && haveT2PowerDef;
         bool t2ConvSwitch = t2PowerSwitch && advConverterDef >= 0;
         if (t2PowerSwitch) desiredEnergy = std::min(desiredEnergy, 8);
         int farUnguarded = 0;
@@ -4250,8 +4269,9 @@ public:
         }
         float airFactoryIncome = (enemyAir > 0 || enemyAirNear > 0) ? 10.0f : 18.0f;
         int desiredAirFactory = 0;
-        if (airFactoryDef >= 0 && nFactory >= 1 && nAdvFactory >= 1 &&
-            effIncome >= airFactoryIncome) {
+        if (airFactoryDef >= 0 && nFactory >= 1 &&
+            effIncome >= airFactoryIncome &&
+            (t2Ready || enemyAir > 0 || enemyAirNear > 0)) {
             // A second air plant before the very late game supports the
             // air-constructor stream that expands and repairs the base.
             // Do not block the first plant on four nanos clustered around
@@ -4452,7 +4472,10 @@ public:
         if (nAdvFactory < 1) {
             desiredEnergy = std::min(desiredEnergy, 10);
             desiredAdvEnergy = std::min(desiredAdvEnergy, 12);
-            desiredDefense = std::min(desiredDefense, 6);
+            // Keep the early wall compact (4 ground + 2 AA by the opening
+            // plan) unless a real enemy push is already near the base.
+            int earlyWallCap = (enemyThreatPower >= 500.0f || inDanger) ? 6 : 4;
+            desiredDefense = std::min(desiredDefense, earlyWallCap);
             desiredAA = std::min(desiredAA, 4);
             desiredNano = std::min(desiredNano, 12);
             desiredConverters = std::min(desiredConverters, 10);
@@ -4902,11 +4925,23 @@ public:
                           return dist2D(a.first, a.second, rx, rz) <
                                  dist2D(b.first, b.second, rx, rz);
                       });
+            bool firstT2 = (nAdvFactory == 0 && pendAdvFactory == 0);
+            // Keep the first T2 lab close to home/nano support so it finishes
+            // promptly; later labs (once the base is crowded) may use the
+            // wider base area again.
+            float nanoMaxR = firstT2 ? 460.0f : 1600.0f;
+            float nanoHomeLimit = firstT2 ? 950.0f : 3000.0f;
+            float labMaxR = firstT2 ? 560.0f : 1800.0f;
+            float labHomeLimit = firstT2 ? 1000.0f : 3000.0f;
+            float homeMaxR = firstT2 ? 950.0f : 2600.0f;
             for (const auto& na : nanoAnchors) {
                 if (found) break;
                 for (float clearance : {260.0f, 230.0f, 210.0f, 190.0f}) {
                     if (findBuildSpotAround(na.first, na.second, advFactoryDef, clearance,
-                                            x, z, clearance, 620.0f, 80.0f, 90.0f)) {
+                                            x, z, clearance, nanoMaxR,
+                                            firstT2 ? 70.0f : 110.0f,
+                                            firstT2 ? 75.0f : 120.0f) &&
+                        dist2D(x, z, home[0], home[2]) <= nanoHomeLimit) {
                         found = true; break;
                     }
                 }
@@ -4914,20 +4949,23 @@ public:
             if (!found && baseLab) {
                 for (float clearance : {320.0f, 280.0f, 245.0f}) {
                     if (findBuildSpotAround(baseLab->x, baseLab->z, advFactoryDef, clearance,
-                                            x, z, clearance, 700.0f)) {
+                                            x, z, clearance, labMaxR) &&
+                        dist2D(x, z, home[0], home[2]) <= labHomeLimit) {
                         found = true; break;
                     }
                 }
             }
             if (!found) {
                 for (float clearance : {320.0f, 280.0f, 245.0f}) {
-                    if (findBuildSpot(advFactoryDef, clearance, x, z)) { found = true; break; }
+                    if (findBuildSpotAround(home[0], home[2], advFactoryDef, clearance,
+                                            x, z, clearance, homeMaxR)) {
+                        found = true; break;
+                    }
                 }
             }
             if (!found) return false;
             // The first T2 lab is the tech priority and must not be starved
             // by the resource cushion while generators/converters are queued.
-            bool firstT2 = (nAdvFactory == 0 && pendAdvFactory == 0);
             if (!issueBuild(builder.id, advFactoryDef, x, z, false, firstT2)) return false;
             pending.push_back({advFactoryDef, x, z, frame, -1, 5, builder.id});
             return true;
@@ -5040,9 +5078,30 @@ public:
             }
             return c;
         };
+        auto baseDefenseTowerCount = [&]() -> int {
+            int c = 0;
+            for (const UnitInfo& d : ownUnits) {
+                if (d.beingBuilt) continue;
+                bool groundTower = (d.def == defenseDef ||
+                                    d.def == heavyDefenseDef ||
+                                    d.def == eliteDefenseDef);
+                if (!groundTower) continue;
+                if (dist2D(d.x, d.z, home[0], home[2]) <= 1200.0f) c++;
+            }
+            for (const Pending& q : pending) {
+                if (q.kind != 3) continue;
+                if (dist2D(q.x, q.z, home[0], home[2]) <= 1200.0f) c++;
+            }
+            return c;
+        };
         auto outerTowerLimit = [&]() -> int {
-            return std::clamp(nFactory + (mIncome >= 80.0f ? 1 : 0) +
-                                  (mIncome >= 180.0f ? 1 : 0), 1, 6);
+            int limit = 2;
+            if (mIncome >= 60.0f && nFactory >= 2) limit++;
+            if (mIncome >= 100.0f) limit++;
+            if (mIncome >= 180.0f) limit++;
+            if (mIncome >= 300.0f) limit++;
+            if (mIncome >= 480.0f) limit++;
+            return std::clamp(limit, 2, 8);
         };
         auto tryDefense = [&](const UnitInfo& builder, bool forceLight = false) -> bool {
             if (defenseDef < 0 || !canBuilderBuild(builder.def, defenseDef)) return false;
@@ -5117,7 +5176,10 @@ public:
             }
             int outerTowerCount = forceLight ? 0 : countOuterTowers();
             int maxOuterTowers = outerTowerLimit();
+            int baseTowersNow = baseDefenseTowerCount();
+            int baseWallFloor = std::min(desiredDefense, 6);
             if (!forceLight && !baseDirectThreat && !inDanger &&
+                baseTowersNow >= baseWallFloor &&
                 (openingComplete || frame >= 5 * 60 * 30) &&
                 outerTowerCount < maxOuterTowers) {
                 // Outer extractor cover uses the cheap standard tower on a
@@ -6120,12 +6182,14 @@ public:
         bool openingPlanComplete = true;
         int openingFirstUnmet = -1;
         for (int pi = 0; pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
-            if (openingPlanSkipped.count(pi)) continue;
-            if (!openStepSatisfied(kOpenPlan[pi])) {
-                openingPlanComplete = false;
-                openingFirstUnmet = pi;
-                break;
+            if (openingPlanSkipped.count(pi) || openingPlanDone.count(pi)) continue;
+            if (openStepSatisfied(kOpenPlan[pi])) {
+                openingPlanDone.insert(pi);
+                continue;
             }
+            openingPlanComplete = false;
+            openingFirstUnmet = pi;
+            break;
         }
         // If the first unmet step makes no count progress for 30 s (blocked
         // spot, missing placement, unreachable extractor), skip just that step
@@ -6158,12 +6222,14 @@ public:
                 openingPlanComplete = true;
                 openingFirstUnmet = -1;
                 for (int pi = 0; pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
-                    if (openingPlanSkipped.count(pi)) continue;
-                    if (!openStepSatisfied(kOpenPlan[pi])) {
-                        openingPlanComplete = false;
-                        openingFirstUnmet = pi;
-                        break;
+                    if (openingPlanSkipped.count(pi) || openingPlanDone.count(pi)) continue;
+                    if (openStepSatisfied(kOpenPlan[pi])) {
+                        openingPlanDone.insert(pi);
+                        continue;
                     }
+                    openingPlanComplete = false;
+                    openingFirstUnmet = pi;
+                    break;
                 }
             }
         }
@@ -6195,7 +6261,10 @@ public:
                         unfinishedId = u.id; break;
                     }
                 }
-                if (unfinishedId < 0) continue;
+                bool neutralSite = neutralNanoframeNear(
+                    site.defId, site.x, site.z,
+                    std::max(structureMatchRadius(site.defId), 48.0f), false);
+                if (unfinishedId < 0 && !neutralSite) continue;
                 int workers = 0;
                 for (const Pending& p : pending) {
                     if (p.defId == site.defId &&
@@ -6234,7 +6303,18 @@ public:
                 // meaningful amount of work remains.
                 if (travelSec > remainingSec * 0.8f + 4.0f) continue;
                 if (!issueBuild(builder.id, site.defId, site.x, site.z, false, true)) continue;
-                pending.push_back({site.defId, site.x, site.z, frame, -1, 30, builder.id});
+                bool adopted = false;
+                for (Pending& p : pending) {
+                    if (p.defId == site.defId &&
+                        dist2D(p.x, p.z, site.x, site.z) <= 120.0f) {
+                        p.builderId = builder.id;
+                        p.frame = frame;
+                        adopted = true;
+                        break;
+                    }
+                }
+                if (!adopted)
+                    pending.push_back({site.defId, site.x, site.z, frame, -1, 30, builder.id});
                 if (crewJoinLogCount < 48) {
                     crewJoinLogCount++;
                     char cbuf[190];
@@ -6356,12 +6436,12 @@ public:
                 canBuilderBuild(b.def, advMexDef)) {
                 assigned = tryMexUpgrade(b);
             }
-            if (!assigned && !groundThreatNearBase && nFactory >= 1 &&
+            if (!assigned && nFactory >= 1 &&
                 (nFactory + pendFactory) < desiredFactories) {
                 assigned = tryFactory(b);
                 if (assigned) pendFactory++;
             }
-            if (!assigned && !groundThreatNearBase && nAdvFactory >= 1 && airFactoryDef >= 0 &&
+            if (!assigned && nAdvFactory >= 1 && airFactoryDef >= 0 &&
                 (nAirFactory + pendAirFactory) < desiredAirFactory) {
                 assigned = tryAirFactory(b);
                 if (assigned) pendAirFactory++;
@@ -6455,12 +6535,12 @@ public:
                 // now, try later steps in order rather than idling the builder.
                 for (int pi = 0; !assigned && pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
                     if (assigned) break;
-                    if (openingPlanSkipped.count(pi)) continue;
+                    if (openingPlanSkipped.count(pi) || openingPlanDone.count(pi)) continue;
                     const OpenStep& s = kOpenPlan[pi];
-                    if (openStepSatisfied(s)) continue;
+                    if (openStepSatisfied(s)) { openingPlanDone.insert(pi); continue; }
                     if (!runOpenStep(s.kind)) continue;
                     assigned = true;
-                    if (openingBuildLogCount < 72) {
+                    if (openingBuildLogCount < 120) {
                         openingBuildLogCount++;
                         std::string sn;
                         switch (s.kind) {
@@ -6533,11 +6613,11 @@ public:
             // Production buildings are strategic capacity rather than routine
             // support: keep them ahead of the priced support election once
             // their target is unlocked and nano-supported.
-            if (!assigned && !groundThreatNearBase && (nFactory + pendFactory) < desiredFactories) {
+            if (!assigned && (nFactory + pendFactory) < desiredFactories) {
                 assigned = tryFactory(b);
                 if (assigned) pendFactory++;
             }
-            if (!assigned && !groundThreatNearBase && (nAirFactory + pendAirFactory) < desiredAirFactory) {
+            if (!assigned && (nAirFactory + pendAirFactory) < desiredAirFactory) {
                 assigned = tryAirFactory(b);
                 if (assigned) pendAirFactory++;
             }
@@ -6673,7 +6753,7 @@ public:
                     (nanoHave < desiredNano ||
                      (nanoHave < 40 && nanoDeficit > 0) || wantAdvNanoForB);
 
-                int defGap = std::max(0, desiredDefense - (nDefense + pendDef));
+                int defGap = std::max(0, desiredDefense - baseDefenseTowerCount());
                 int aaGap = std::max(0, desiredAA - (nAA + pendAA));
                 int radarGap = std::max(0, radarTarget - (nRadar + pendRadar));
                 int jamGap = std::max(0, desiredJammer - (nJammer + pendJammer));
@@ -6757,6 +6837,9 @@ public:
                     float s = float(std::max(defGap, 1)) * 24.0f +
                               (inDanger ? 200.0f : 0.0f) +
                               float(wantOuterTower ? farUnguarded : 0) * 18.0f;
+                    if (wantOuterTower && baseDefenseTowerCount() <
+                        std::min(desiredDefense, 6))
+                        s *= 0.35f;
                     addJob(3, mkScore(s * coverFactor * spendProfile.defense,
                                       facX, facZ, WorkerRole::Support));
                 }
@@ -7344,7 +7427,7 @@ public:
         int nAdvFactoryOwned = 0;
         if (advFactoryDef >= 0) {
             for (const UnitInfo& x : ownUnits)
-                if (x.def == advFactoryDef) nAdvFactoryOwned++;
+                if (x.def == advFactoryDef && !x.beingBuilt) nAdvFactoryOwned++;
         }
         int enemyAir = countEnemyAir();
         int enemyAirNear = countEnemyAirNear(home[0], home[2], 3200.0f);
@@ -7388,8 +7471,17 @@ public:
                 homeStaticDefenseValue += std::min(300.0f, std::max(0.0f, dit->second.costMetal));
         }
         bool staticCoversRaid = enemyGroundNearPower > 0.0f &&
-            homeStaticDefenseValue >= std::max(300.0f, enemyGroundNearPower * 2.5f);
+            homeStaticDefenseValue >= std::max(140.0f, enemyGroundNearPower * 2.5f);
         bool basePushThreat = enemyGroundNearPower >= 200.0f && !staticCoversRaid;
+        float enemyGroundClosePower = 0.0f;
+        int enemyGroundCloseCount = 0;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAir || e.isConstructor || e.isExtractor) continue;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 1500.0f) {
+                enemyGroundClosePower += std::max(0.0f, e.power);
+                enemyGroundCloseCount++;
+            }
+        }
         // Cap standing army metal value. Without this, many T1 factories
         // continuously spam cheap T1 units (huge unit counts, CPU lag) and
         // consume metal that should fund T2 labs/constructors/economy.
@@ -7668,6 +7760,7 @@ public:
             // the head order: under base attack a constructor at the head is
             // cleared so defenders can be queued immediately.
             int factoryQueuedCtors = 0;
+            int factoryQueuedCombat = 0;
             int firstFactoryCmd = 0;
             if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
                 int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, u.id));
@@ -7675,6 +7768,12 @@ public:
                     int cid = cb->Unit_CurrentCommand_getId(aiId, u.id, ci);
                     if (ci == 0) firstFactoryCmd = cid;
                     if (cid < 0 && isRealConstructorDef(-cid)) factoryQueuedCtors++;
+                    if (cid < 0 && !isRealConstructorDef(-cid)) {
+                        auto od = defs.find(-cid);
+                        if (od != defs.end() && od->second.canAttack &&
+                            od->second.speed > 0.0f && !od->second.isBuilder)
+                            factoryQueuedCombat++;
+                    }
                 }
             }
             int combatInField = liveCombat + queuedCombatCount;
@@ -7682,16 +7781,25 @@ public:
             bool landLab = (u.def == factoryDef || u.def == advFactoryDef);
             bool headCtor = (firstFactoryCmd < 0 &&
                              isRealConstructorDef(-firstFactoryCmd));
-            if (localDefenseUrgent && landLab && headCtor) {
+            // Only a severe, close multi-unit push cancels a queued T1 lab
+            // constructor; clearing the queue every few seconds during a
+            // small raid destroyed production progress and repeatedly
+            // restarted constructors. Never cancel defenders queued behind it
+            // and give the emergency stop a longer cooldown.
+            bool severeClosePush = localDefenseUrgent &&
+                                   u.def == factoryDef &&
+                                   enemyGroundCloseCount >= 2 &&
+                                   enemyGroundClosePower >= 300.0f;
+            if (severeClosePush && headCtor && factoryQueuedCombat == 0) {
                 auto sit = factoryStopAt.find(u.id);
-                if (sit == factoryStopAt.end() || frame - sit->second >= 120) {
+                if (sit == factoryStopAt.end() || frame - sit->second >= 600) {
                     if (issueStop(u.id)) {
                         factoryStopAt[u.id] = frame;
                         if (frame - lastFactoryStopLogFrame >= 300) {
                             lastFactoryStopLogFrame = frame;
                             char fsbuf[180];
                             std::snprintf(fsbuf, sizeof(fsbuf),
-                                          "factory queue: cleared constructor head on %s#%d under base attack",
+                                          "factory queue: cleared constructor head on %s#%d under severe close push",
                                           defName(u.def).c_str(), u.id);
                             log(fsbuf);
                         }
@@ -7994,7 +8102,7 @@ public:
                 }
             }
             if (toBuild >= 0 && issueBuild(u.id, toBuild, 0, 0, true)) {
-                if (factoryOrderLogCount < 48) {
+                if (factoryOrderLogCount < 120) {
                     factoryOrderLogCount++;
                     char fbuf[180];
                     std::snprintf(fbuf, sizeof(fbuf),
@@ -8719,34 +8827,43 @@ public:
         // Nearest visible enemy to home; outer extractor hits are also tracked,
         // but the response is proportional: only an enemy that outweighs local
         // defenders (or reaches the core) recalls the whole main army.
-        const EnemyInfo* threat = nullptr;
-        float threatD = 1e30f;
+        const EnemyInfo* homeThreat = nullptr;
+        float homeThreatD = 1e30f;
         for (const EnemyInfo& e : enemies) {
             float d = dist2D(e.x, e.z, home[0], home[2]);
-            if (d < threatD) { threatD = d; threat = &e; }
+            if (d < homeThreatD) { homeThreatD = d; homeThreat = &e; }
+        }
+        const EnemyInfo* outerThreat = nullptr;
+        float outerThreatD = 1e30f;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAir) continue;
+            bool hitsOuterMex = false;
+            for (const UnitInfo& u : ownUnits) {
+                if (!u.isExtractor || u.beingBuilt) continue;
+                if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
+                if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) { hitsOuterMex = true; break; }
+            }
+            if (!hitsOuterMex) continue;
+            float d = dist2D(e.x, e.z, home[0], home[2]);
+            if (d < outerThreatD) { outerThreatD = d; outerThreat = &e; }
         }
         float defendRadius = (aggression == 0) ? 3600.0f : (aggression == 2 ? 2800.0f : 3000.0f);
-        bool anyThreat = (threat != nullptr && threatD < defendRadius);
+        const EnemyInfo* threat = nullptr;
+        float threatD = 1e30f;
         bool outerExtractorThreat = false;
-        if (!anyThreat) {
-            threat = nullptr;
-            float bestOuter = 1e30f;
-            for (const EnemyInfo& e : enemies) {
-                if (e.isAir) continue;
-                bool hitsOuterMex = false;
-                for (const UnitInfo& u : ownUnits) {
-                    if (!u.isExtractor || u.beingBuilt) continue;
-                    if (dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f) continue;
-                    if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) { hitsOuterMex = true; break; }
-                }
-                if (hitsOuterMex && dist2D(e.x, e.z, home[0], home[2]) < bestOuter) {
-                    bestOuter = dist2D(e.x, e.z, home[0], home[2]);
-                    threat = &e;
-                    anyThreat = true;
-                    outerExtractorThreat = true;
-                }
-            }
+        if (homeThreat && homeThreatD < defendRadius) {
+            threat = homeThreat;
+            threatD = homeThreatD;
         }
+        // If the only home threat is a distant perimeter scout but an enemy
+        // is actually attacking an outer extractor, answer the extractor raid
+        // with local responders instead of chasing the scout.
+        if (outerThreat && (!threat || threatD > 1500.0f)) {
+            threat = outerThreat;
+            threatD = outerThreatD;
+            outerExtractorThreat = true;
+        }
+        bool anyThreat = (threat != nullptr && threatD < defendRadius);
         bool defend = false;
         bool localDefend = false;
         float localEnemyPower = 0.0f, localOwnPower = 0.0f;
@@ -8795,9 +8912,11 @@ public:
             // or when it is on the base core and locals are already losing.
             if (localEnemyPower > 250.0f && ratio > 1.25f) defend = true;
             if (baseD < 1100.0f && ratio > 0.70f) defend = true;
-            // Any attack on the base itself commits every combat unit; local
-            // proportional response is only for outer-extractor raids.
-            if (baseD < 1800.0f) defend = true;
+            // A real attack group inside the base defense ring commits every
+            // combat unit together. A lone cheap scout/raider near the
+            // perimeter stays a local response and never freezes the main army
+            // while outer extractors are being killed across the map.
+            if (baseD < 1500.0f && localEnemyPower >= 75.0f) defend = true;
             localDefend = !defend;
             int modeNow = defend ? 2 : (localDefend ? 1 : 0);
             if (modeNow != lastDefendMode ||
@@ -10049,7 +10168,10 @@ public:
         for (const EnemyInfo& e : enemies) if (e.isAir) enemyAirNow++;
         statsPeakEnemyAir = std::max(statsPeakEnemyAir, enemyAirNow);
 
-        if (!t2CompleteLogged && nAdvFactory >= 1) {
+        bool advFactoryComplete = false;
+        for (const UnitInfo& u : ownUnits)
+            if (u.def == advFactoryDef && !u.beingBuilt) { advFactoryComplete = true; break; }
+        if (!t2CompleteLogged && advFactoryComplete) {
             t2CompleteLogged = true;
             char tbuf[128];
             std::snprintf(tbuf, sizeof(tbuf), "t2 plan: lab complete at %.1fs (frame=%d)",

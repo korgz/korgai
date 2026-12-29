@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.40**
+Version: **0.6.41**
 
 Short name: **KorgAI**
 
@@ -457,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.40/` — built AI files
-- `dist/korgai-v0.6.40.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.6.41/` — built AI files
+- `dist/korgai-v0.6.41.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.40.zip` somewhere.
+2. Extract `dist/korgai-v0.6.41.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -471,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.40\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.41\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -496,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.40` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.6.41` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.40\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.41\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.40` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.41` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.40\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.41\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.40**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.41**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.40-0.6.40>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.41-0.6.41>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1180,6 +1180,29 @@ first factory.
   - Updated opening-sequence expectations and seeded AA in crew-join/field-reclaim setups; added
     112th big-map-opening, 113th air-plant-no-nano-cluster and 114th mex-upgrade-priority
     scenarios; all 114 pass; warning-clean.
+
+- v0.6.41 real-log Comet Catcher Remake loss fixes:
+  - Pending construction sites whose nanoframe has started (T2 lab, etc.) stay tracked when the
+    assigned builder retreats, and nearby builders can adopt and finish the same hidden neutral
+    nanoframe instead of ordering duplicate projects at new locations; T2 lab placement is bounded
+    closer to home/nano support, and T2-complete checks no longer treat under-construction labs as
+    finished. T2 power switching waits for a completed lab.
+  - Factory queue emergency clearing is limited to a severe close multi-unit T1-lab push, never
+    cancels defenders already queued behind the constructor, and uses a 20 s cooldown; small
+    raiders no longer clear constructor heads or block constructor output when standing towers
+    cover them (lower minimum static-cover value); genuine close pushes still prioritize combat.
+  - Air plant / extra factory placement is no longer gated on `groundThreatNearBase`; air plant
+    starts immediately after complete T2 when income allows, including while raiders are near.
+  - Opening plan step completions are monotonic: losing an extractor mid-opening no longer rewinds
+    the sequence into repeated M5/M6 rebuild loops; replacements resume through the normal market
+    after opening. Versioned build/unit order logs now cap at 120 entries.
+  - Full base recall now requires a real attack group (not a lone cheap perimeter scout); outer
+    extractor raids are prioritized when the home threat is only a distant scout. Outer tower cap
+    scales moderately (2-8 by factory count and income) while base wall reaches its compact
+    floor first; base wall target no longer counts outer towers.
+  - Added 115th air-plant-under-ground-threat, 116th T2-lab-constructor-Moho and 117th
+    small-raid-no-queue-clear scenarios; strengthened 63rd queue-clear single-stop check; all
+    117 pass; warning-clean.
 
 - v0.6.39 base-defence, fighting groups and outer-extractor towers:
   - Full base defence now triggers for any attack within 1800 elmos of home and explicitly orders

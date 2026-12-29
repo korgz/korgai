@@ -21,14 +21,16 @@ struct RoleWeights {
 // workers.
 inline int earlyLandOrderSlot(int index) {
     static constexpr int seq[] = {
-        int(UnitRole::Raider), -1, int(UnitRole::Riot), -1, -1,
-        int(UnitRole::Raider), -1, int(UnitRole::Raider), -1, int(UnitRole::Assault),
-        -1, -1, -1, -1, int(UnitRole::Skirmish),
-        -1, -1, int(UnitRole::Riot), int(UnitRole::Raider), -1,
-        int(UnitRole::Raider), int(UnitRole::Raider), -1, int(UnitRole::Riot),
-        -1, -1, -1, int(UnitRole::Raider), -1, int(UnitRole::Assault),
-        -1, int(UnitRole::Assault), int(UnitRole::Skirmish), -1,
-        int(UnitRole::Riot), -1, -1, int(UnitRole::Assault), -1
+        int(UnitRole::Raider), -1, int(UnitRole::Raider), int(UnitRole::Riot),
+        int(UnitRole::Raider), int(UnitRole::Raider), -1, int(UnitRole::Assault),
+        int(UnitRole::Raider), -1, int(UnitRole::Skirmish), int(UnitRole::Raider),
+        int(UnitRole::Riot), -1, int(UnitRole::Raider), int(UnitRole::Assault),
+        -1, int(UnitRole::Raider), int(UnitRole::Skirmish), int(UnitRole::Riot),
+        -1, int(UnitRole::Raider), int(UnitRole::Assault), -1,
+        int(UnitRole::Raider), int(UnitRole::Riot), int(UnitRole::Skirmish), -1,
+        int(UnitRole::Raider), int(UnitRole::Assault), -1, int(UnitRole::Raider),
+        int(UnitRole::Riot), -1, int(UnitRole::Assault), int(UnitRole::Raider),
+        int(UnitRole::Skirmish), -1, int(UnitRole::Raider)
     };
     static constexpr int tail[] = {
         -1, -1, int(UnitRole::Raider), -1, int(UnitRole::Assault), -1,
@@ -46,10 +48,10 @@ inline int earlyLandOrderSlot(int index) {
 // constructor/combat rotation.
 inline int midLandOrderSlot(int index) {
     static constexpr int seq[] = {
-        int(UnitRole::Artillery), int(UnitRole::AntiAir), -1, int(UnitRole::Heavy),
-        int(UnitRole::Heavy), int(UnitRole::Artillery), -1, int(UnitRole::AntiAir),
-        -1, int(UnitRole::Assault), int(UnitRole::Artillery), -1, -1, -1, -1,
-        int(UnitRole::Artillery), int(UnitRole::Heavy), -1
+        -1, int(UnitRole::Artillery), int(UnitRole::AntiAir), int(UnitRole::Heavy),
+        int(UnitRole::Heavy), -1, int(UnitRole::Artillery), int(UnitRole::AntiAir),
+        -1, int(UnitRole::Assault), int(UnitRole::Artillery), -1, int(UnitRole::Heavy),
+        -1, int(UnitRole::Artillery), int(UnitRole::AntiAir), int(UnitRole::Heavy), -1
     };
     static constexpr int tail[] = {
         -1, int(UnitRole::Artillery), -1, int(UnitRole::Heavy), -1,
