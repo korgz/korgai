@@ -2,7 +2,7 @@
 
 Version: 0.6.46
 Project: `korgai/`
-Package: `dist/korgai-v0.6.52.zip`
+Package: `dist/korgai-v0.6.53.zip`
 
 ## Current build (already in the zip)
 
@@ -102,6 +102,7 @@ Package: `dist/korgai-v0.6.52.zip`
 - [x] v0.6.50: persistent factory sent-order ledger, upgrade hands in constructor floor, factory floor/queue diagnostics
 - [x] v0.6.51: squad local power assessment and calibrated whole-squad fallback, lethal-dose focus fire with secondary targets
 - [x] v0.6.52: asset-protection defense share, choke-probe anchor weighting and defense-plan diagnostics
+- [x] v0.6.53: air-plant marginal valuation, enemy-air-scaled fighter production, route AA risk and air-wing state diagnostics
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -187,7 +188,7 @@ Package: `dist/korgai-v0.6.52.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.52.zip
+   dist/korgai-v0.6.53.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -612,6 +613,8 @@ Package: `dist/korgai-v0.6.52.zip`
   strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
+
+- v0.6.53: air wing controller: air-plant valuation and rebuild priority, enemy-air-scaled fighter production, flight-route midpoint AA risk, wing state machine logging; scenario 118 extended; all 120 pass; warning-clean.
 
 - v0.6.52: terrain-aware defense: asset-protection defense-share target under pressure, 16-ray buildable choke probe bonus on lane/attack anchors, defense-plan diagnostics; scenario 118 extended; all 120 pass; warning-clean.
 

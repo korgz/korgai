@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.52";
+static constexpr const char* KORGAI_VERSION = "0.6.53";
 
 class KorgAI {
 public:
@@ -244,6 +244,8 @@ public:
     int lastDefensePlanLogFrame = -100000;
     float lastDefenseShare = 0.0f;
     float lastDefenseProtected = 0.0f;
+    int airWingState = 0; // 0 idle, 1 holding/forming, 2 striking, 3 returning/abort
+    int lastAirPlantLogFrame = -100000;
     std::unordered_map<int, float> squadAssessRatio;
     int focusDoseSkips = 0;
     int lastFactoryFloorLogFrame = -100000;
@@ -2511,6 +2513,17 @@ public:
         int c = 0;
         for (const EnemyInfo& e : enemies) {
             if (e.isAir && dist2D(e.x, e.z, x, z) <= radius) c++;
+        }
+        return c;
+    }
+
+    int enemyAAseenCount() const {
+        int c = 0;
+        for (const EnemyInfo& e : enemies) {
+            auto dit = defs.find(e.def);
+            if (dit == defs.end()) continue;
+            if (dit->second.aaDps > 0.01f ||
+                dit->second.role == UnitRole::AntiAir) c++;
         }
         return c;
     }
@@ -4856,8 +4869,31 @@ public:
         }
         float airFactoryIncome = enemyAirKnown ? 10.0f : 18.0f;
         int desiredAirFactory = 0;
+        bool haveAnyAirUnit = false;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || !u.isCombat) continue;
+            auto adit = defs.find(u.def);
+            if (adit != defs.end() && adit->second.isAir &&
+                !adit->second.isBuilder) { haveAnyAirUnit = true; break; }
+        }
+        // Air plant valuation: expected marginal yield from air constructors,
+        // strike wing vs enemy economy and fighters vs observed enemy air.
+        float airPlantValue = effIncome * 0.020f + float(enemyAir) * 6.0f +
+                              float(rememberedEnemyAirCount()) * 3.0f +
+                              (haveAnyAirUnit ? 14.0f : 0.0f) -
+                              float(enemyAAseenCount()) * 2.0f;
         bool airPlantPayback = effIncome >= airFactoryIncome ||
-            (t2Ready && nMex >= 8 && metalFill >= 0.68f);
+            (t2Ready && nMex >= 8 && metalFill >= 0.68f) ||
+            (haveAnyAirUnit && nAirFactory == 0 && effIncome >= 12.0f);
+        if (frame - lastAirPlantLogFrame >= 900) {
+            lastAirPlantLogFrame = frame;
+            char apbuf[200];
+            std::snprintf(apbuf, sizeof(apbuf),
+                          "air plant value: value=%.1f income=%.0f enemyAir=%d mem=%d aaSeen=%d desired=%d plants=%d",
+                          airPlantValue, effIncome, enemyAir, enemyAirMem,
+                          enemyAAseenCount(), desiredAirFactory, nAirFactory);
+            log(apbuf);
+        }
         if (airFactoryDef >= 0 && nFactory >= 1 &&
             airPlantPayback && (t2Ready || enemyAirKnown)) {
             // A second air plant before the very late game supports the
@@ -8853,9 +8889,32 @@ public:
                 }
                 // Strong air answer: under enemy air, air plants bias toward
                 // fighters and ground lines include mobile AA.
-                if (!picked && airSeen && airFac && (producedCounter % 3) != 2) {
-                    int ftr = cheapestWithRole(UnitRole::AntiAir);
-                    if (ftr >= 0) { toBuild = ftr; producedCounter++; picked = true; }
+                if (!picked && airSeen && airFac) {
+                    int ownFightersNow = 0;
+                    for (const UnitInfo& o : ownUnits) {
+                        if (o.beingBuilt || !o.isCombat) continue;
+                        auto od = defs.find(o.def);
+                        if (od != defs.end() && od->second.isAir &&
+                            (od->second.role == UnitRole::AntiAir ||
+                             od->second.aaDps > 0.01f))
+                            ownFightersNow++;
+                    }
+                    for (const FactorySentOrder& so : sentFactoryOrders) {
+                        auto sd = defs.find(so.defId);
+                        if (sd != defs.end() && sd->second.isAir &&
+                            (sd->second.role == UnitRole::AntiAir ||
+                             sd->second.aaDps > 0.01f))
+                            ownFightersNow++;
+                    }
+                    int desiredFighters = std::max(1, (enemyAir + enemyAirMem) / 2 +
+                                                         int(airValue / 900.0f) + 1);
+                    if (ownFightersNow < desiredFighters) {
+                        int ftr = cheapestWithRole(UnitRole::AntiAir);
+                        if (ftr >= 0) { toBuild = ftr; producedCounter++; picked = true; }
+                    } else if ((producedCounter % 3) != 2) {
+                        int ftr = cheapestWithRole(UnitRole::AntiAir);
+                        if (ftr >= 0) { toBuild = ftr; producedCounter++; picked = true; }
+                    }
                 } else if (!picked && airSeen && !airFac &&
                            (enemyAir >= 3 ? (producedCounter % 3) != 2
                                           : (producedCounter % 2) == 0)) {
@@ -10791,6 +10850,25 @@ public:
                         w *= 0.65f + 0.35f * (1.0f - dist / 900.0f);
                         aaThreat += w;
                     }
+                    // Route risk: sample enemy AA around the midpoint of the
+                    // flight so a defended corridor matters, not only the target.
+                    float routeDist = dist2D(e.x, e.z, home[0], home[2]);
+                    if (routeDist > 2600.0f) {
+                        float mxx = (home[0] + e.x) * 0.5f;
+                        float mzz = (home[2] + e.z) * 0.5f;
+                        float routeAA = 0.0f;
+                        for (const EnemyInfo& re : enemies) {
+                            if (re.radarOnly) continue;
+                            auto rd = defs.find(re.def);
+                            if (rd == defs.end()) continue;
+                            if (rd->second.aaDps <= 0.01f && !re.isAir &&
+                                rd->second.role != UnitRole::AntiAir)
+                                continue;
+                            if (dist2D(re.x, re.z, mxx, mzz) < 900.0f)
+                                routeAA += std::clamp(rd->second.aaDps / 12.0f, 0.4f, 2.0f);
+                        }
+                        aaThreat += routeAA * 0.30f;
+                    }
                     sc -= std::min(3200.0f, aaThreat * 700.0f);
                     sc -= dist2D(e.x, e.z, home[0], home[2]) * 0.12f;
                     if (sc > airBest) {
@@ -10850,15 +10928,37 @@ public:
                 ownStrikeAir++;
             }
             int airWingNeed = std::clamp(2 + ownAirPlants, 2, 6);
+            int enemyAirNow = countEnemyAir();
+            int enemyAirMemNow = rememberedEnemyAirCount();
+            int ownAirFighters = 0;
+            for (const UnitInfo& au : ownUnits) {
+                if (au.beingBuilt || !au.isCombat) continue;
+                auto ad = defs.find(au.def);
+                if (ad != defs.end() && ad->second.isAir &&
+                    (ad->second.role == UnitRole::AntiAir || ad->second.aaDps > 0.01f))
+                    ownAirFighters++;
+            }
+            int desiredFightersWing = std::max(1, (enemyAirNow + enemyAirMemNow) / 2 +
+                                                   ownStrikeAir / 3 + 1);
             if (ownStrikeAir > 0 && ownStrikeAir < airWingNeed) {
                 airHold = true;
+            }
+            if (ownStrikeAir > 0 || ownAirFighters > 0) {
+                if (airHold && useAirTarget) airWingState = 2;
+                else if (airHold || ownStrikeAir < airWingNeed) airWingState = 1;
+                else if (airAbortUntilFrame > frame) airWingState = 3;
+                else if (useAirTarget) airWingState = 2;
+                else airWingState = 0;
+                if (useAirTarget && !airHold) airWingState = 2;
+                if (airAbortUntilFrame > frame) airWingState = 3;
                 if (frame - lastAirWingLogFrame >= 600) {
                     lastAirWingLogFrame = frame;
-                    char awbuf[190];
+                    char awbuf[230];
                     std::snprintf(awbuf, sizeof(awbuf),
-                                  "air wing: strike=%d need=%d plants=%d hold=%d",
+                                  "air wing: strike=%d need=%d plants=%d hold=%d fighters=%d fightersNeed=%d state=%d",
                                   ownStrikeAir, airWingNeed, ownAirPlants,
-                                  int(airHold));
+                                  int(airHold), ownAirFighters, desiredFightersWing,
+                                  airWingState);
                     log(awbuf);
                 }
             }

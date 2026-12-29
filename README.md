@@ -1278,6 +1278,15 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.53 air wing controller and plant valuation:
+  - Air plant choice is priced from income, observed/remembered enemy air, seen enemy AA
+    and existing air wing value, with rebuild priority when a wing exists without a plant;
+    `air plant value:` logs valuation components.
+  - Air-factory fighter production scales against enemy air plus wing size; strike
+    targeting adds a route midpoint AA-risk sample; `air wing:` logs wing state
+    (holding/striking/aborting) and fighter count vs desired.
+  - Extended scenario 118; all 120 scenarios pass; warning-clean.
+
 - v0.6.52 terrain-aware defense share and choke weighting:
   - Defense target now derives an asset-protection share from the metal value of
     buildings the wall covers and current danger, blended with the anti-spam count

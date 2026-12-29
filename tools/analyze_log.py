@@ -96,6 +96,7 @@ EVENT_MARKERS = {
     "factory_queue": "KorgAI: factory queue:",
     "squad_assess": "KorgAI: squad assess:",
     "defense_plan": "KorgAI: defense plan:",
+    "air_plant_value": "KorgAI: air plant value:",
 }
 
 STATUS_FIELDS = [
