@@ -1278,6 +1278,18 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.48 site registry and expansion ledger:
+  - All builder tasks are admitted through a central site registry adapter
+    (`queueSite`) that collapses duplicate requests on the same def/position,
+    adopts unowned requests, counts created/deduped/adopted/peeled/contested
+    sites and logs `site: new ...` lifecycle summaries.
+  - Extraction spot scoring adds sampled road-heat along the walk, parallel
+    enemy-claim pressure from visible and remembered enemy constructors, and a
+    low-income growth premium for safe fast spots; each chosen spot logs
+    `expansion: pick ...` with score/threat/heat.
+  - Contested extractor claims are counted separately; analyzer markers and
+    scenario 118 extended for site and expansion-pick logs; all 120 pass.
+
 - v0.6.47 cover fields, enemy economy and predicted intel:
   - Own coverage/influence field (`coverMap`) projects tower/radar protection on the threat
     grid; effective threat discounts builder job risk, and `fields:` logs home threat/cover.

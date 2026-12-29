@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.47";
+static constexpr const char* KORGAI_VERSION = "0.6.48";
 
 class KorgAI {
 public:
@@ -232,6 +232,11 @@ public:
     int lastPriceContextLogFrame = -100000;
     int sitesAdoptedCount = 0;
     int sitesPeeledCount = 0;
+    int sitesCreatedCount = 0;
+    int sitesDedupeCount = 0;
+    int sitesContestedCount = 0;
+    int lastSiteLogFrame = -100000;
+    int lastExpansionPickLogFrame = -100000;
     std::vector<float> coverMap; // field: own static/radar coverage strength per cell
     int lastFieldsLogFrame = -100000;
     int lastEnemyEconLogFrame = -100000;
@@ -2588,6 +2593,37 @@ public:
         log(msg);
     }
 
+    // Central small site registry adapter: every builder task is admitted
+    // through here so duplicate requests on the same building/spots collapse,
+    // unowned requests can be adopted, and lifecycle transitions are counted.
+    bool queueSite(int defId, float x, float z, int /*reqFrame*/, int spotIndex, int kind, int builderId) {
+        float r = std::max(structureMatchRadius(defId) * 1.25f, 30.0f);
+        for (Pending& p : pending) {
+            if (p.defId != defId) continue;
+            if (dist2D(p.x, p.z, x, z) > r) continue;
+            sitesDedupeCount++;
+            if (p.builderId < 0 && builderId >= 0) {
+                p.builderId = builderId;
+                p.frame = frame;
+                sitesAdoptedCount++;
+            }
+            return true;
+        }
+        pending.push_back({defId, x, z, frame, spotIndex, kind, builderId});
+        sitesCreatedCount++;
+        if (frame - lastSiteLogFrame >= 180 || sitesCreatedCount <= 12) {
+            lastSiteLogFrame = frame;
+            char sb[200];
+            std::snprintf(sb, sizeof(sb),
+                          "site: new def=%s(%d) kind=%d at (%.0f,%.0f) spot=%d builder=%d created=%d dedupe=%d adopted=%d peeled=%d contested=%d",
+                          defName(defId).c_str(), defId, kind, x, z, spotIndex,
+                          builderId, sitesCreatedCount, sitesDedupeCount,
+                          sitesAdoptedCount, sitesPeeledCount, sitesContestedCount);
+            log(sb);
+        }
+        return true;
+    }
+
     void cleanupPending() {
         // Drop active-site records once the structure finishes or disappears.
         for (auto sit = activeBuildSites.begin(); sit != activeBuildSites.end();) {
@@ -2681,6 +2717,7 @@ public:
                 for (const auto& ep : otherTeamExtractors) {
                     if (dist2D(ep.first, ep.second, it->x, it->z) < 120.0f) {
                         done = true;
+                        sitesContestedCount++;
                         break;
                     }
                 }
@@ -2993,18 +3030,41 @@ public:
             if (isCommander && threat > 800.0f) continue;
             if (threat > 2600.0f) continue;
             float fromD = dist2D(fromX, fromZ, sx, sz);
+            // Road heat: sample the middle of the walk so a hot corridor costs
+            // more than a single endpoint threat sample would suggest.
+            float roadThreat = threat;
+            if (fromD > 500.0f) {
+                float mx = fromX + (sx - fromX) * 0.45f;
+                float mz = fromZ + (sz - fromZ) * 0.45f;
+                float nx = fromX + (sx - fromX) * 0.75f;
+                float nz = fromZ + (sz - fromZ) * 0.75f;
+                roadThreat = std::max({threat, effectiveThreatAt(mx, mz) * 0.85f,
+                                       effectiveThreatAt(nx, nz) * 0.85f});
+            }
             // Expansion race estimate: probability the spot is still open
             // when this constructor arrives. Visible enemy constructors and
-            // the enemy base side shorten the enemy's expected claim time.
+            // the enemy base side shorten the enemy's expected claim time;
+            // more observed enemy builders means parallel claim pressure.
             float ourSpeed = std::max(8.0f, builderSpeed);
             float ourTime = fromD / ourSpeed;
             float enemyClaimTime = 1e9f;
             if (mapW > 0.0f && mapH > 0.0f) {
-                enemyClaimTime = dist2D(enemyBase[0], enemyBase[2], sx, sz) / 32.0f + 12.0f;
+                int enemyCtorCount = 0;
+                for (const EnemyInfo& e : enemies) if (e.isConstructor) enemyCtorCount++;
+                float parallel = 1.0f + 0.18f * float(std::min(8, enemyCtorCount));
+                enemyClaimTime = dist2D(enemyBase[0], enemyBase[2], sx, sz) /
+                                 (32.0f * parallel) + 12.0f;
                 for (const EnemyInfo& e : enemies) {
                     if (!e.isConstructor) continue;
                     float ed = dist2D(e.x, e.z, sx, sz);
                     if (ed < 800.0f) enemyClaimTime = std::min(enemyClaimTime, ed / 36.0f + 6.0f);
+                }
+                // Remembered enemy builders extend pressure at a decayed rate.
+                for (const MobileMemory& m : enemyMobileMemory) {
+                    if (!m.isConstructor || frame - m.frame > 1500) continue;
+                    float ed = dist2D(m.x, m.z, sx, sz);
+                    if (ed < 900.0f) enemyClaimTime = std::min(enemyClaimTime,
+                                                              ed / 36.0f + 10.0f);
                 }
             }
             float pOpen = 0.62f;
@@ -3023,8 +3083,14 @@ public:
             float ourHomeD = dist2D(home[0], home[2], sx, sz);
             float theirHomeD = dist2D(enemyBase[0], enemyBase[2], sx, sz);
             if (theirHomeD < ourHomeD) pOpen *= airBuilder ? 0.88f : 0.72f;
-            float baseScore = (fromD + std::min(4000.0f, threat * 1.5f)) /
+            float baseScore = (fromD + std::min(4000.0f, roadThreat * 1.5f)) /
                               std::max(0.22f, pOpen);
+            // Earlier income compounds: when income is low and the spot is
+            // safe, cheaper/faster spots are worth a modest growth premium.
+            float curMetalInc = (cb->Economy_getIncome && metalId >= 0)
+                                    ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
+            if (pOpen > 0.55f && roadThreat < 250.0f)
+                baseScore *= 1.0f - std::clamp(0.10f - curMetalInc / 900.0f, 0.0f, 0.10f);
             if (airBuilder && ourHomeD > 2500.0f) baseScore *= 0.86f;
             float score = baseScore;
             if (preferIsland && !reachableByLand)
@@ -3051,6 +3117,20 @@ public:
                 bestScore = score;
                 outIdx = idx;
             }
+        }
+        if (outIdx >= 0 && frame - lastExpansionPickLogFrame >= 240) {
+            lastExpansionPickLogFrame = frame;
+            int si = -1;
+            for (int k = 0; k < int(metalSpotsByHome.size()); ++k)
+                if (metalSpotsByHome[k] == outIdx) { si = k; break; }
+            float heat = (si >= 0 && si < int(spotHeat.size())) ? spotHeat[si] : 0.0f;
+            float sx = spotX(outIdx), sz = spotZ(outIdx);
+            char exb[230];
+            std::snprintf(exb, sizeof(exb),
+                          "expansion: pick spot=%d at (%.0f,%.0f) score=%.0f threat=%.0f heat=%.2f from=(%.0f,%.0f) air=%d landOnly=%d",
+                          outIdx, sx, sz, bestScore, effectiveThreatAt(sx, sz), heat,
+                          fromX, fromZ, int(airBuilder), int(landOnly));
+            log(exb);
         }
         return outIdx;
     }
@@ -4922,7 +5002,7 @@ public:
             snapBuildPos(mexDef, x, z);
             if (!canBuildAt(mexDef, x, z)) return false;
             if (!issueBuild(builder.id, mexDef, x, z, false)) return false;
-            pending.push_back({mexDef, x, z, frame, spot, 0, builder.id});
+            queueSite(mexDef, x, z, frame, spot, 0, builder.id);
             return true;
         };
 
@@ -4976,7 +5056,7 @@ public:
             if (!target) return false;
             float ax = target->x, az = target->z;
             if (!issueBuild(builder.id, advMexDef, ax, az, false, true)) return false;
-            pending.push_back({advMexDef, ax, az, frame, -1, 12, builder.id});
+            queueSite(advMexDef, ax, az, frame, -1, 12, builder.id);
             if (frame - lastMexUpgradeLogFrame >= 300) {
                 lastMexUpgradeLogFrame = frame;
                 char mubuf[190];
@@ -5045,7 +5125,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, buildDef, x, z, false)) return false;
-            pending.push_back({buildDef, x, z, frame, -1, 1, builder.id});
+            queueSite(buildDef, x, z, frame, -1, 1, builder.id);
             return true;
         };
 
@@ -5068,7 +5148,7 @@ public:
             if (!found) found = findBuildSpot(advEnergyDef, tight, x, z);
             if (!found) return false;
             if (!issueBuild(builder.id, advEnergyDef, x, z, false)) return false;
-            pending.push_back({advEnergyDef, x, z, frame, -1, 9, builder.id});
+            queueSite(advEnergyDef, x, z, frame, -1, 9, builder.id);
             return true;
         };
 
@@ -5095,7 +5175,7 @@ public:
             if (!found) return false;
             bool firstFusion = ((nFusion + pendFusion) < 2);
             if (!issueBuild(builder.id, fusionDef, x, z, false, firstFusion)) return false;
-            pending.push_back({fusionDef, x, z, frame, -1, 13, builder.id});
+            queueSite(fusionDef, x, z, frame, -1, 13, builder.id);
             return true;
         };
 
@@ -5131,7 +5211,7 @@ public:
             bool firstAdv = (nAdvFusionNow == 0 && pendingCount(22) == 0);
             if (!issueBuild(builder.id, advancedFusionDef, x, z, false, firstAdv))
                 return false;
-            pending.push_back({advancedFusionDef, x, z, frame, -1, 22, builder.id});
+            queueSite(advancedFusionDef, x, z, frame, -1, 22, builder.id);
             return true;
         };
 
@@ -5221,7 +5301,7 @@ public:
             }
             bool firstAnti = (nAntinuke == 0 && pendAntinuke == 0);
             if (!issueBuild(builder.id, antinukeDef, x, z, false, firstAnti)) return false;
-            pending.push_back({antinukeDef, x, z, frame, -1, 17, builder.id});
+            queueSite(antinukeDef, x, z, frame, -1, 17, builder.id);
             if (frame - lastAntinukeLogFrame >= 300) {
                 lastAntinukeLogFrame = frame;
                 char anbuf[190];
@@ -5249,7 +5329,7 @@ public:
             }
             bool firstNuke = (nNuke == 0 && pendNuke == 0);
             if (!issueBuild(builder.id, nukeDef, x, z, false, firstNuke)) return false;
-            pending.push_back({nukeDef, x, z, frame, -1, 18, builder.id});
+            queueSite(nukeDef, x, z, frame, -1, 18, builder.id);
             return true;
         };
 
@@ -5309,7 +5389,7 @@ public:
             }
             bool firstLrpc = (nLRPC == 0 && pendLRPC == 0);
             if (!issueBuild(builder.id, lrpcDef, x, z, false, firstLrpc)) return false;
-            pending.push_back({lrpcDef, x, z, frame, -1, 19, builder.id});
+            queueSite(lrpcDef, x, z, frame, -1, 19, builder.id);
             return true;
         };
 
@@ -5328,7 +5408,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, factoryDef, x, z, false)) return false;
-            pending.push_back({factoryDef, x, z, frame, -1, 2, builder.id});
+            queueSite(factoryDef, x, z, frame, -1, 2, builder.id);
             return true;
         };
 
@@ -5408,7 +5488,7 @@ public:
             // The first T2 lab is the tech priority and must not be starved
             // by the resource cushion while generators/converters are queued.
             if (!issueBuild(builder.id, advFactoryDef, x, z, false, firstT2)) return false;
-            pending.push_back({advFactoryDef, x, z, frame, -1, 5, builder.id});
+            queueSite(advFactoryDef, x, z, frame, -1, 5, builder.id);
             return true;
         };
 
@@ -5435,7 +5515,7 @@ public:
             }
             bool firstGantry = (nGant == 0 && pendGant == 0);
             if (!issueBuild(builder.id, gantDef, x, z, false, firstGantry)) return false;
-            pending.push_back({gantDef, x, z, frame, -1, 8, builder.id});
+            queueSite(gantDef, x, z, frame, -1, 8, builder.id);
             return true;
         };
 
@@ -5454,7 +5534,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, airFactoryDef, x, z, false)) return false;
-            pending.push_back({airFactoryDef, x, z, frame, -1, 10, builder.id});
+            queueSite(airFactoryDef, x, z, frame, -1, 10, builder.id);
             return true;
         };
 
@@ -5467,7 +5547,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, advAirFactoryDef, x, z, false)) return false;
-            pending.push_back({advAirFactoryDef, x, z, frame, -1, 11, builder.id});
+            queueSite(advAirFactoryDef, x, z, frame, -1, 11, builder.id);
             return true;
         };
 
@@ -5485,7 +5565,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, navalFactoryDef, x, z, false)) return false;
-            pending.push_back({navalFactoryDef, x, z, frame, -1, 16, builder.id});
+            queueSite(navalFactoryDef, x, z, frame, -1, 16, builder.id);
             return true;
         };
 
@@ -5499,7 +5579,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, hoverFactoryDef, x, z, false)) return false;
-            pending.push_back({hoverFactoryDef, x, z, frame, -1, 20, builder.id});
+            queueSite(hoverFactoryDef, x, z, frame, -1, 20, builder.id);
             return true;
         };
 
@@ -5599,7 +5679,7 @@ public:
                     }
                     if (spotOk) {
                         if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-                        pending.push_back({towerDef, x, z, frame, -1, 3, builder.id});
+                        queueSite(towerDef, x, z, frame, -1, 3, builder.id);
                         return true;
                     }
                 }
@@ -5668,7 +5748,7 @@ public:
                             outerTarget->x, outerTarget->z, outerTowerDef,
                             90.0f, ox, oz, 120.0f, 520.0f, 55.0f, 90.0f);
                         if (placed && issueBuild(builder.id, outerTowerDef, ox, oz, false)) {
-                            pending.push_back({outerTowerDef, ox, oz, frame, -1, 3, builder.id});
+                            queueSite(outerTowerDef, ox, oz, frame, -1, 3, builder.id);
                             if (frame - lastOuterTowerLogFrame >= 300) {
                                 lastOuterTowerLogFrame = frame;
                                 char otbuf[200];
@@ -5836,7 +5916,7 @@ public:
                                          100.0f, maxSearchR, 70.0f, 90.0f))
                     continue;
                 if (!issueBuild(builder.id, useDef, x, z, false)) return false;
-                pending.push_back({useDef, x, z, frame, -1, 3, builder.id});
+                queueSite(useDef, x, z, frame, -1, 3, builder.id);
                 return true;
             }
             float x = 0, z = 0;
@@ -5846,7 +5926,7 @@ public:
                     return false;
             }
             if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-            pending.push_back({towerDef, x, z, frame, -1, 3, builder.id});
+            queueSite(towerDef, x, z, frame, -1, 3, builder.id);
             return true;
         };
 
@@ -5956,7 +6036,7 @@ public:
                 if (!ok) continue;
                 if (aaNear(x, z, 96.0f) > 0) continue;
                 if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-                pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
+                queueSite(towerDef, x, z, frame, -1, 7, builder.id);
                 return true;
             }
             // All anchors satisfied: extra AA covers the base approach / nearest
@@ -5984,13 +6064,13 @@ public:
                     continue;
                 if (aaNear(x, z, 110.0f) > 0) continue;
                 if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-                pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
+                queueSite(towerDef, x, z, frame, -1, 7, builder.id);
                 return true;
             }
             float x = 0, z = 0;
             if (!findBuildSpot(towerDef, 85.0f, x, z, 220.0f, 2600.0f)) return false;
             if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-            pending.push_back({towerDef, x, z, frame, -1, 7, builder.id});
+            queueSite(towerDef, x, z, frame, -1, 7, builder.id);
             return true;
         };
 
@@ -6009,7 +6089,7 @@ public:
             float nanoPitch = std::ceil(towerClear / 16.0f) * 16.0f;
             auto addNano = [&](float x, float z) -> bool {
                 if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-                pending.push_back({towerDef, x, z, frame, -1, 6, builder.id});
+                queueSite(towerDef, x, z, frame, -1, 6, builder.id);
                 return true;
             };
             float coverR = 390.0f;
@@ -6216,7 +6296,7 @@ public:
                     if (findBuildSpotAround(outer->x, outer->z, radarTowerDef, 100.0f, x, z, 120.0f, 700.0f) &&
                         !radarSiteCovered(x, z)) {
                         if (issueBuild(builder.id, radarTowerDef, x, z, false)) {
-                            pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
+                            queueSite(radarTowerDef, x, z, frame, -1, 4, builder.id);
                             placedOuter = true;
                             return true;
                         }
@@ -6237,7 +6317,7 @@ public:
             if (!foundRadar && !findBuildSpot(radarTowerDef, 100.0f, x, z, 140.0f, 1200.0f))
                 return false;
             if (!issueBuild(builder.id, radarTowerDef, x, z, false)) return false;
-            pending.push_back({radarTowerDef, x, z, frame, -1, 4, builder.id});
+            queueSite(radarTowerDef, x, z, frame, -1, 4, builder.id);
             return true;
         };
 
@@ -6360,7 +6440,7 @@ public:
             }
             bool firstShield = (nShield == 0 && nShieldPending == 0);
             if (!issueBuild(builder.id, shieldDef, x, z, false, firstShield)) return false;
-            pending.push_back({shieldDef, x, z, frame, -1, 21, builder.id});
+            queueSite(shieldDef, x, z, frame, -1, 21, builder.id);
             if (frame - lastShieldLogFrame >= 300) {
                 lastShieldLogFrame = frame;
                 char shbuf[190];
@@ -6442,7 +6522,7 @@ public:
                                      x, z, 140.0f, 950.0f, 60.0f, 90.0f))
                 return false;
             if (!issueBuild(builder.id, towerDef, x, z, false)) return false;
-            pending.push_back({towerDef, x, z, frame, -1, kind[0] == 'a' ? 7 : 3, builder.id});
+            queueSite(towerDef, x, z, frame, -1, kind[0] == 'a' ? 7 : 3, builder.id);
             if (frame - lastCoastalLogFrame >= 300) {
                 lastCoastalLogFrame = frame;
                 char cdbuf[190];
@@ -6502,7 +6582,7 @@ public:
             }
             if (!found) return false;
             if (!issueBuild(builder.id, useDef, x, z, false)) return false;
-            pending.push_back({useDef, x, z, frame, -1, 14, builder.id});
+            queueSite(useDef, x, z, frame, -1, 14, builder.id);
             return true;
         };
 
@@ -6521,14 +6601,14 @@ public:
                 }
                 if (findBuildSpotAround(cx, cz, jammerDef, 100.0f, x, z, 130.0f, 900.0f)) {
                     if (issueBuild(builder.id, jammerDef, x, z, false)) {
-                        pending.push_back({jammerDef, x, z, frame, -1, 15, builder.id});
+                        queueSite(jammerDef, x, z, frame, -1, 15, builder.id);
                         return true;
                     }
                 }
             }
             if (!findBuildSpot(jammerDef, 100.0f, x, z, 220.0f, 1500.0f)) return false;
             if (!issueBuild(builder.id, jammerDef, x, z, false)) return false;
-            pending.push_back({jammerDef, x, z, frame, -1, 15, builder.id});
+            queueSite(jammerDef, x, z, frame, -1, 15, builder.id);
             return true;
         };
 
@@ -6765,7 +6845,7 @@ public:
                     }
                 }
                 if (!adopted)
-                    pending.push_back({site.defId, site.x, site.z, frame, -1, 30, builder.id});
+                    queueSite(site.defId, site.x, site.z, frame, -1, 30, builder.id);
                 if (crewJoinLogCount < 48) {
                     crewJoinLogCount++;
                     char cbuf[190];
