@@ -1278,6 +1278,15 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.51 squad local assessment and focus-fire dosing:
+  - Squad state machine now computes health-weighted squad combat power against enemy
+    power within reach of the squad centroid, calibrated by the fight ledger; locally
+    losing mauled squads fall back as a group and `squad assess:` logs own/enemy/weak/cal.
+  - Ground focus fire applies a lethal-dose budget (enough squad DPS to kill the focus
+    target in ~2.5 s); surplus shooters switch to a secondary target instead of
+    overkilling, with `focusSkips` surfaced in squad-assess diagnostics.
+  - Extended scenario 118; all 120 scenarios pass; warning-clean.
+
 - v0.6.50 factory order ledger and derived constructor floor:
   - Added a persistent factory sent-order ledger (`FactorySentOrder`) that survives
     engine queue lag, retires when the unit appears near its line or ages out, and feeds

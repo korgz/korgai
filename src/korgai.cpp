@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.50";
+static constexpr const char* KORGAI_VERSION = "0.6.51";
 
 class KorgAI {
 public:
@@ -240,6 +240,9 @@ public:
     int lastEnergyMarketLogFrame = -100000;
     std::vector<FactorySentOrder> sentFactoryOrders;
     int lastFactoryQueueLogFrame = -100000;
+    int lastSquadAssessLogFrame = -100000;
+    std::unordered_map<int, float> squadAssessRatio;
+    int focusDoseSkips = 0;
     int lastFactoryFloorLogFrame = -100000;
     int sentOrdersRetiredCount = 0;
     bool isPendingSentOrder(int defId, int factoryId) const {
@@ -9325,6 +9328,7 @@ public:
         std::unordered_map<int, float> hpSum, hpMax;
         std::unordered_map<int, int> cnt;
         std::unordered_map<int, float> cx, cz;
+        std::unordered_map<int, float> squadPower;
         for (const UnitInfo& u : ownUnits) {
             if (!u.isCombat || u.beingBuilt) continue;
             auto sit = squadByUnit.find(u.id);
@@ -9334,7 +9338,17 @@ public:
             hpMax[sid] += u.maxHealth;
             cnt[sid] += 1;
             cx[sid] += u.x; cz[sid] += u.z;
+            auto ud = defs.find(u.def);
+            if (ud != defs.end()) {
+                float hpF = (u.maxHealth > 1.0f)
+                                ? std::clamp(u.health / u.maxHealth, 0.25f, 1.0f) : 1.0f;
+                squadPower[sid] += Military::combatPower(ud->second, false,
+                                                         ud->second.speed <= 1.0f) * hpF;
+            }
         }
+        squadAssessRatio.clear();
+        float assessOwn = 0.0f, assessEnemy = 0.0f;
+        int assessWeak = 0;
         for (const auto& kv : cnt) {
             int sid = kv.first;
             int n = std::max(1, kv.second);
@@ -9353,11 +9367,37 @@ public:
                 if (sit != squadByUnit.end() && sit->second == sid &&
                     waveCommitted.count(u.id)) { anyCommitted = true; break; }
             }
+            // Local squad assessment: compare this squad's health-weighted
+            // combat power with enemy combat power within reach of its
+            // centroid, calibrated by the fight ledger. A locally losing
+            // mauled squad falls back as a whole instead of feeding singles.
+            float localEnemyPower = 0.0f;
+            for (const EnemyInfo& e : enemies) {
+                if (e.radarOnly || e.isConstructor || e.isExtractor) continue;
+                if (dist2D(ax, az, e.x, e.z) > 950.0f) continue;
+                auto ed = defs.find(e.def);
+                if (ed == defs.end()) continue;
+                localEnemyPower += std::max(10.0f, e.power) * 0.5f;
+                if (ed->second.canAttack)
+                    localEnemyPower += Military::combatPower(ed->second, e.isAir,
+                                                             ed->second.speed <= 1.0f) * 0.5f;
+            }
+            float ownP = std::max(1.0f, squadPower[sid]) * calibratedCombatScale;
+            float ratio = ownP / (ownP + localEnemyPower + 1.0f);
+            if (localEnemyPower > 1.0f) {
+                squadAssessRatio[sid] = ratio;
+                assessOwn += ownP;
+                assessEnemy += localEnemyPower;
+                if (ratio < 0.42f) assessWeak++;
+            }
+            bool localLosing = localEnemyPower > 40.0f && ratio < 0.42f &&
+                               hpFrac < 0.68f && nearEnemy < 900.0f;
             int st = 0;
             if (defend) st = 2;
             else if (frame < regroupUntilFrame) st = 4;
             else if (!attacking) st = 0;
             else if (hpFrac < 0.34f && nearEnemy < 1000.0f) st = 3;
+            else if (localLosing) st = 3;
             else if (anyCommitted && nearEnemy < 750.0f) st = 2;
             else if (anyCommitted) st = 1;
             if (st == 3) squadFallingBack.insert(sid);
@@ -9371,6 +9411,15 @@ public:
         for (auto it = squadState.begin(); it != squadState.end();) {
             if (!cnt.count(it->first)) it = squadState.erase(it);
             else ++it;
+        }
+        if (frame - lastSquadAssessLogFrame >= 300) {
+            lastSquadAssessLogFrame = frame;
+            char sab[200];
+            std::snprintf(sab, sizeof(sab),
+                          "squad assess: squads=%zu own=%.0f enemy=%.0f weak=%d cal=%.2f focusSkips=%d",
+                          squadPower.size(), assessOwn, assessEnemy, assessWeak,
+                          calibratedCombatScale, focusDoseSkips);
+            log(sab);
         }
         if (frame - lastSquadStateLogFrame >= 600) {
             lastSquadStateLogFrame = frame;
@@ -10540,6 +10589,12 @@ public:
         int focusTargetId = -1;
         bool focusIsAir = false;
         int airFocusTargetId = -1;
+        float focusTargetHp = 0.0f;
+        float focusDoseDps = 0.0f;
+        float focusAssignedDps = 0.0f;
+        int focusAssignedCount = 0;
+        int focusFallbackTargetId = -1;
+        float focusFallbackTx = 0.0f, focusFallbackTy = 0.0f, focusFallbackTz = 0.0f;
         if (defend && threat) {
             tx = threat->x; ty = threat->y; tz = threat->z;
             atTarget = true;
@@ -10599,7 +10654,24 @@ public:
             }
             if (focus) {
                 tx = focus->x; ty = focus->y; tz = focus->z;
-                if (!defend) { focusTargetId = focus->id; focusIsAir = focus->isAir; }
+                if (!defend) {
+                    focusTargetId = focus->id; focusIsAir = focus->isAir;
+                    focusTargetHp = std::max(1.0f, focus->health);
+                    // Lethal dose: enough squad dps to kill in ~2.5 seconds,
+                    // not the whole squad overkilling one target.
+                    focusDoseDps = focusTargetHp / 2.5f;
+                    for (const EnemyInfo& e : enemies) {
+                        if (e.id == focus->id || e.radarOnly || e.isAir != focus->isAir)
+                            continue;
+                        if (focusFallbackTargetId < 0 ||
+                            dist2D(e.x, e.z, focus->x, focus->z) <
+                                dist2D(tx, tz, focus->x, focus->z)) {
+                            focusFallbackTargetId = e.id;
+                            focusFallbackTx = e.x; focusFallbackTy = e.y;
+                            focusFallbackTz = e.z;
+                        }
+                    }
+                }
             } else if (scouting) {
                 tx = sx; ty = sy; tz = sz;
             } else {
@@ -11112,7 +11184,27 @@ public:
                         continue;
                     }
                 }
-                if (issueAttackUnit(u.id, focusTargetId)) continue;
+                float udps = 0.0f;
+                if (auto udit = defs.find(u.def); udit != defs.end())
+                    udps = std::max(0.0f, udit->second.dps + udit->second.aaDps);
+                bool takeDose = focusAssignedCount == 0 ||
+                                focusAssignedDps < focusDoseDps ||
+                                focusTargetHp < 1.0f;
+                if (takeDose) {
+                    if (issueAttackUnit(u.id, focusTargetId)) {
+                        focusAssignedCount++;
+                        focusAssignedDps += udps;
+                        continue;
+                    }
+                }
+                // Enough damage is already assigned to kill the focus target;
+                // send surplus shooters at the next target instead of piling on.
+                focusDoseSkips++;
+                if (focusFallbackTargetId >= 0 &&
+                    issueAttackUnit(u.id, focusFallbackTargetId)) continue;
+                uTx = focusFallbackTargetId >= 0 ? focusFallbackTx : uTx;
+                uTy = focusFallbackTargetId >= 0 ? focusFallbackTy : uTy;
+                uTz = focusFallbackTargetId >= 0 ? focusFallbackTz : uTz;
             }
             float mx = uTx, my = uTy, mz = uTz;
             if (atTarget && (attacking || defend)) {
