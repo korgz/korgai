@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.6.43
+Version: 0.6.44
 Project: `korgai/`
-Package: `dist/korgai-v0.6.43.zip`
+Package: `dist/korgai-v0.6.44.zip`
 
 ## Current build (already in the zip)
 
@@ -93,6 +93,7 @@ Package: `dist/korgai-v0.6.43.zip`
 - [x] v0.6.41: fix T2-site adoption, queue-clear regression, air/Moho stall, opening rewind and lone-scout full recall
 - [x] v0.6.42: reference-scaling strategy pass: full-map expansion, 110-builder constructor swarm, nano/power scaling, builder survival and Moho priority
 - [x] v0.6.43: reference-inspired economy pass: gain/cost builder market with persistence/roles/congestion, spot-race expansion and map-share pressure, EMA/pending converter sizing, bank-spill constructor floors and rolling factory queues
+- [x] v0.6.44: army/defense/air/tech pass: squad state machine, calibrated fight model and unit track record, arrival-time threat map, defense arrival priority, independent raid windows, air wing massing and memory, value-based T2/fusion timing
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -178,7 +179,7 @@ Package: `dist/korgai-v0.6.43.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.43.zip
+   dist/korgai-v0.6.44.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -590,5 +591,13 @@ Package: `dist/korgai-v0.6.43.zip`
   pressure log; free-energy EMA with in-flight energy/converter accounting; bank-spill constructor
   demand; deeper rolling factory queues (up to 10) and same-tick def/role order ledger; scenario
   117 updated and scenario 118 added; all 118 pass; warning-clean.
+
+- v0.6.44: army/defense/air/tech pass: remembered mobile enemy groups + arrival-time query;
+  defense dispatch/tower anchors weight arrival time; fight ledger calibrated combat scale +
+  per-def exposure/loss production factor; explicit squad state machine with squad fallback
+  and join-window consistency; raid packs from surplus and remembered-defense danger; air
+  wing massing hold/log and air memory; T2 value gate with front pressure/upgrade checks,
+  extra T2 lab upgrade requirement, fusion threshold discount for upgrade backlog; scenario
+  119 air-wing and extended 118 squad-state log; all 119 pass; warning-clean.
 
 - ABI note: vendored Recoil headers remain pinned to engine tag `2026.09.03`.

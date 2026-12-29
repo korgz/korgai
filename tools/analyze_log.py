@@ -77,6 +77,9 @@ EVENT_MARKERS = {
     "opening_complete": "KorgAI: opening build sequence complete",
     "map_share": "KorgAI: map share:",
     "market": "KorgAI: market: picks=",
+    "squad_state": "KorgAI: squad state:",
+    "air_wing": "KorgAI: air wing:",
+    "t2_value": "KorgAI: t2 value:",
 }
 
 STATUS_FIELDS = [

@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.43/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.44/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6139,13 +6139,48 @@ int main() {
     for (auto& kv : g.units) if (kv.second.def == 2 || kv.second.def == 29) ownMex118++;
     bool mapLog118 = g.logText.find("map share:") != std::string::npos;
     bool marketLog118 = g.logText.find("market: picks=") != std::string::npos;
+    bool squadLog118 = g.logText.find("squad state:") != std::string::npos;
     float mapSharePressure118 = maxLogFloat("pressure=");
     bool ok118 = g.badCommands == 0 && ownMex118 >= 6 && mapLog118 &&
-                 marketLog118 && mapSharePressure118 > 1.01f;
-    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d pressure=%.2f bad=%d\n",
-                ownMex118, int(mapLog118), int(marketLog118),
+                 marketLog118 && squadLog118 && mapSharePressure118 > 1.01f;
+    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d squadLog=%d pressure=%.2f bad=%d\n",
+                ownMex118, int(mapLog118), int(marketLog118), int(squadLog118),
                 mapSharePressure118, g.badCommands);
     ok = ok && ok118;
+
+    // Scenario 119: air wing massing. One strike aircraft is not committed
+    // alone against an enemy position; the air wing holds and logs until the
+    // minimum wing size is available.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed119 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 5; ++i)
+            seed119(11900 + i, 18, 360.0f + (i % 3) * 35.0f,
+                    360.0f + (i / 3) * 35.0f, 1);
+        seed119(11910, 28, 520.0f, 480.0f, 1); // single strike aircraft
+        seed119(11990, 2, 2200.0f, 1700.0f, 2); // distant enemy economy
+    }
+    if (pinit(119, &cb) != 0) { std::printf("init119 failed\n"); return 1; }
+    SInitEvent initEvent119{119, &cb, false};
+    pevent(119, EVENT_INIT, &initEvent119);
+    runFrames(119, 1500);
+    pevent(119, EVENT_RELEASE, &rel);
+    prelease(119);
+    bool wingLog119 = g.logText.find("air wing:") != std::string::npos &&
+                      g.logText.find("strike=1") != std::string::npos;
+    bool ok119 = g.badCommands == 0 && wingLog119;
+    std::printf("air-wing-massing scenario: wingLog=%d bad=%d\n",
+                int(wingLog119), g.badCommands);
+    ok = ok && ok119;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
