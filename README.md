@@ -1278,6 +1278,15 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.49 energy market and displaced upgrade stream:
+  - Live energy price derives from converter ratio plus an energy-deficit premium; an
+    `energy market:` log reports excess, pending generation/converter capacity, deficit,
+    price, upgrade backlog and displaced-stream rate.
+  - Expensive non-upgrade projects (fusion/advanced fusion) now pay a modest displaced
+    extractor-upgrade-stream charge when T2 builders are available and upgrades are waiting;
+    `t2 value:` logs derived readiness, displaced rate and energy price.
+  - Extended scenario 118 for the energy-market log; all 120 scenarios pass; warning-clean.
+
 - v0.6.48 site registry and expansion ledger:
   - All builder tasks are admitted through a central site registry adapter
     (`queueSite`) that collapses duplicate requests on the same def/position,

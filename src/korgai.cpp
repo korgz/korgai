@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.48";
+static constexpr const char* KORGAI_VERSION = "0.6.49";
 
 class KorgAI {
 public:
@@ -237,6 +237,9 @@ public:
     int sitesContestedCount = 0;
     int lastSiteLogFrame = -100000;
     int lastExpansionPickLogFrame = -100000;
+    int lastEnergyMarketLogFrame = -100000;
+    float lastEnergyPrice = 0.0143f;
+    float lastDisplacedRate = 0.0f;
     std::vector<float> coverMap; // field: own static/radar coverage strength per cell
     int lastFieldsLogFrame = -100000;
     int lastEnemyEconLogFrame = -100000;
@@ -4466,6 +4469,25 @@ public:
         int enemyNukes = 0;
         for (const EnemyInfo& e : enemies) if (e.isNuke) enemyNukes++;
         float effIncome = std::max(0.0f, mIncome);
+        // Live energy price (converter ratio floor + deficit premium) and the
+        // displaced-stream charge for non-upgrade projects.
+        float baseEnergyPrice = 0.0143f;
+        if (converterDef >= 0) {
+            auto cdit = defs.find(converterDef);
+            if (cdit != defs.end() && cdit->second.converterRatio > 0.0001f)
+                baseEnergyPrice = cdit->second.converterRatio;
+        }
+        float energyDeficit = std::max(0.0f, eUsage + 0.5f - eIncome);
+        float energyPrice = baseEnergyPrice *
+            (1.0f + std::min(1.25f, energyDeficit / std::max(1.0f, eIncome)));
+        lastEnergyPrice = energyPrice;
+        int upgradeBacklog = std::max(0, nMex - nAdvMex);
+        int pendingMex2S = pendingCount(12);
+        float displacedBase = float(upgradeBacklog) * 0.006f +
+                              float(pendingMex2S) * 0.01f +
+                              float(pendingCount(0)) * 0.004f;
+        float displacedRate = std::min(0.35f, displacedBase);
+        lastDisplacedRate = displacedRate;
 
         float mCurNow = (cb->Economy_getCurrent && metalId >= 0)
                             ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
@@ -4637,10 +4659,16 @@ public:
             frame - lastT2ValueLogFrame >= 600) {
             lastT2ValueLogFrame = frame;
             char t2vbuf[210];
+            float t2Derived = std::min(1.0f,
+                effIncome / 60.0f * 0.30f +
+                float(nAdvMex + nNano) / 10.0f * 0.30f +
+                (t2Safe ? 0.25f : 0.0f) +
+                (nFusion >= 1 ? 0.15f : 0.0f));
             std::snprintf(t2vbuf, sizeof(t2vbuf),
-                          "t2 value: unlocked=%d safe=%d threat=%.0f ownHome=%.0f upgradable=%d income=%.0f",
+                          "t2 value: unlocked=%d safe=%d threat=%.0f ownHome=%.0f upgradable=%d income=%.0f derived=%.2f displaced=%.3f energyPrice=%.4f",
                           int(t2Unlocked), int(t2Safe), enemyThreatPower,
-                          ownHomePower, std::max(0, nMex - nAdvMex), effIncome);
+                          ownHomePower, std::max(0, nMex - nAdvMex), effIncome,
+                          t2Derived, displacedRate, energyPrice);
             log(t2vbuf);
         }
         int desiredAdvFactories = 0;
@@ -4761,6 +4789,10 @@ public:
             int upgradableMex = std::max(0, nMex - nAdvMex);
             fusionStart = std::max(120.0f, fusionStart -
                                             std::min(35.0f, float(upgradableMex) * 3.5f));
+            // Expensive non-upgrade projects pay for the extractor-upgrade
+            // stream they displace while T2 builders are available.
+            if (upgradeBacklog > 0 && nAdvMex > 0)
+                fusionStart *= 1.0f + displacedRate * 0.8f;
             if (effIncome >= fusionStart) {
                 desiredFusion = 1 + (effIncome >= fusionStart * 1.6f ? 1 : 0) +
                                 (effIncome >= fusionStart * 2.3f ? 1 : 0) +
@@ -4780,6 +4812,8 @@ public:
             fusionDef >= 0 && nFusion >= 1) {
             float afCost = defs[advancedFusionDef].costMetal;
             if (afCost > 1.0f) advFusionStart = std::max(200.0f, afCost / 45.0f);
+            if (upgradeBacklog > 0 && nAdvMex > 0)
+                advFusionStart *= 1.0f + displacedRate * 0.6f;
             if (effIncome >= advFusionStart) {
                 desiredAdvFusion = 1 + (effIncome >= advFusionStart * 1.5f ? 1 : 0) +
                                    (effIncome >= advFusionStart * 2.2f ? 1 : 0) +
@@ -4857,6 +4891,16 @@ public:
         int convHave = t2ConvSwitch ? nAdvConverter : (nBasicConverter + nAdvConverter);
         float energyAvailable = freeEnergyEma + pendingEnergyMake * 0.70f -
                                 pendingConvCap * 0.60f;
+        if (frame - lastEnergyMarketLogFrame >= 600) {
+            lastEnergyMarketLogFrame = frame;
+            char embuf[220];
+            std::snprintf(embuf, sizeof(embuf),
+                          "energy market: excess=%.1f pendingGen=%.1f pendingConv=%.1f deficit=%.1f price=%.4f upgradeBacklog=%d pendingUp=%d displaced=%.3f",
+                          energyAvailable, pendingEnergyMake, pendingConvCap,
+                          energyDeficit, energyPrice, upgradeBacklog,
+                          pendingMex2S, displacedRate);
+            log(embuf);
+        }
         float availForConverters = 0.0f;
         if (!energyLow)
             availForConverters = std::max(0.0f, energyAvailable);

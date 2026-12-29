@@ -2,7 +2,7 @@
 
 Version: 0.6.46
 Project: `korgai/`
-Package: `dist/korgai-v0.6.48.zip`
+Package: `dist/korgai-v0.6.49.zip`
 
 ## Current build (already in the zip)
 
@@ -98,6 +98,7 @@ Package: `dist/korgai-v0.6.48.zip`
 - [x] v0.6.46: priced job terms, builder wage/feed/horizon, spot-heat expansion ledger and crew-cap diagnostics
 - [x] v0.6.47: cover/influence field, predicted mobile-group intel and enemy-economy estimate, air worth/loss abort, squad avgHp diagnostics
 - [x] v0.6.48: central site registry adapter, duplicate/adoption/contested counters, road-heat/claim-rate/growth-priced expansion picks and logs
+- [x] v0.6.49: energy price/deficit model, displaced upgrade-stream charge on fusion projects and T2 derived diagnostics
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -183,7 +184,7 @@ Package: `dist/korgai-v0.6.48.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.48.zip
+   dist/korgai-v0.6.49.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -608,6 +609,8 @@ Package: `dist/korgai-v0.6.48.zip`
   strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
+
+- v0.6.49: energy market + displaced stream: converter-floor/deficit energy price, energy-market diagnostics, displaced upgrade-stream charge on fusion/advanced fusion, derived T2 readiness log; scenario 118 extended; all 120 pass; warning-clean.
 
 - v0.6.48: site registry + expansion ledger: central queueSite dedupe/adoption/contested lifecycle logs; road-heat path sampling, parallel enemy claim rate, remembered enemy builder pressure and low-income growth premium in spot scoring; expansion pick diagnostics; scenario 118 extended; all 120 pass; warning-clean.
 

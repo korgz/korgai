@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.48/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.49/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6149,16 +6149,18 @@ int main() {
     bool expansionPickLog118 = g.logText.find("expansion: pick ") != std::string::npos;
     float mapSharePressure118 = maxLogFloat("pressure=");
     bool siteCounters118 = g.logText.find("dedupe=") != std::string::npos;
+    bool energyMarket118 = g.logText.find("energy market:") != std::string::npos;
     bool ok118 = g.badCommands == 0 && ownMex118 >= 6 && mapLog118 &&
                  marketLog118 && squadLog118 && priceLog118 && expLog118 &&
                  fieldsLog118 && enemyEconLog118 && strategyLog118 &&
                  siteLog118 && expansionPickLog118 && siteCounters118 &&
-                 mapSharePressure118 > 1.01f;
-    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d squadLog=%d priceLog=%d expLog=%d fieldsLog=%d econLog=%d stratLog=%d siteLog=%d pickLog=%d pressure=%.2f bad=%d\n",
+                 energyMarket118 && mapSharePressure118 > 1.01f;
+    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d squadLog=%d priceLog=%d expLog=%d fieldsLog=%d econLog=%d stratLog=%d siteLog=%d pickLog=%d energyLog=%d pressure=%.2f bad=%d\n",
                 ownMex118, int(mapLog118), int(marketLog118), int(squadLog118),
                 int(priceLog118), int(expLog118), int(fieldsLog118),
                 int(enemyEconLog118), int(strategyLog118), int(siteLog118),
-                int(expansionPickLog118), mapSharePressure118, g.badCommands);
+                int(expansionPickLog118), int(energyMarket118),
+                mapSharePressure118, g.badCommands);
     ok = ok && ok118;
 
     // Scenario 119: air wing massing. One strike aircraft is not committed
