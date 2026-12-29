@@ -1278,6 +1278,17 @@ first factory.
   - Added scenario 120 for remembered enemy mobile-group intel; all 120 scenarios pass;
     warning-clean.
 
+- v0.6.47 cover fields, enemy economy and predicted intel:
+  - Own coverage/influence field (`coverMap`) projects tower/radar protection on the threat
+    grid; effective threat discounts builder job risk, and `fields:` logs home threat/cover.
+  - Remembered enemy mobile groups now estimate velocity and extrapolate predicted position
+    when computing defense/expansion arrival time; `enemy economy:` estimates visible/remembered
+    enemy extractors, upgrades, converters, fusions and builders, and `strategy:` logs posture.
+  - Air strike scoring adds target worth and expected loss abort checks (`air target:` includes
+    `worth=`/`loss=`); squad state log adds average health fraction `avgHp=`.
+  - Extended scenario 118 for fields/enemy-economy/strategy logs; analyzer markers updated;
+    all 120 scenarios pass; warning-clean.
+
 - v0.6.46 priced jobs and expansion ledger:
   - Builder pricing now computes a shared job price (metal, energy opportunity at converter
     rate, build time stretched by metal feed, wage-priced walk/build time, lock-up/late-start

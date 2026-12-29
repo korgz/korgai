@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.46";
+static constexpr const char* KORGAI_VERSION = "0.6.47";
 
 class KorgAI {
 public:
@@ -207,6 +207,8 @@ public:
         bool isConstructor = false;
         bool isExtractor = false;
         UnitRole role = UnitRole::Other;
+        float vx = 0.0f, vz = 0.0f;
+        float lastVisibleFrame = -100000;
     };
     std::vector<MobileMemory> enemyMobileMemory;
     float calibratedCombatScale = 1.0f;
@@ -230,6 +232,10 @@ public:
     int lastPriceContextLogFrame = -100000;
     int sitesAdoptedCount = 0;
     int sitesPeeledCount = 0;
+    std::vector<float> coverMap; // field: own static/radar coverage strength per cell
+    int lastFieldsLogFrame = -100000;
+    int lastEnemyEconLogFrame = -100000;
+    int lastStrategyLogFrame = -100000;
     int openingStallIndex = -1;
     int openingStallFrame = 0;
     int openingStallCount = 0;
@@ -2017,6 +2023,7 @@ public:
         threatW = std::max(1, int(std::ceil(mapW / THREAT_CELL)));
         threatH = std::max(1, int(std::ceil(mapH / THREAT_CELL)));
         threatMap.assign(size_t(threatW) * size_t(threatH), 0.0f);
+        coverMap.assign(size_t(threatW) * size_t(threatH), 0.0f);
     }
 
     void updateThreatGrid() {
@@ -2054,6 +2061,52 @@ public:
             float w = std::max(10.0f, m.power) * (1.0f - float(age) / 1800.0f) * 0.45f;
             addThreatCell(m.x, m.z, w);
         }
+        if (coverMap.size() != threatMap.size()) coverMap.assign(threatMap.size(), 0.0f);
+        for (float& cv : coverMap) {
+            cv *= 0.90f;
+            if (cv < 0.02f) cv = 0.0f;
+        }
+        // Own influence/cover field: static defences, radars and shield/AA
+        // coverage project protective strength on nearby cells.
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end()) continue;
+            const DefInfo& d = dit->second;
+            bool defends = d.canAttack && d.speed <= 1.0f;
+            bool senses = d.radarRadius > 1.0f;
+            if (!defends && !senses) continue;
+            float radius = defends ? std::clamp(d.weaponRange > 60.0f ? d.weaponRange : 360.0f,
+                                                260.0f, 760.0f)
+                                   : std::clamp(d.radarRadius * 0.65f, 320.0f, 850.0f);
+            float w = defends ? std::clamp(std::max(24.0f, d.dps) / 80.0f, 0.35f, 1.8f)
+                              : 0.25f;
+            int cx = int(u.x / THREAT_CELL), cz = int(u.z / THREAT_CELL);
+            int cr = std::max(1, int(radius / THREAT_CELL));
+            for (int dz = -cr; dz <= cr; ++dz) {
+                for (int dx = -cr; dx <= cr; ++dx) {
+                    int nx = cx + dx, nz = cz + dz;
+                    if (nx < 0 || nz < 0 || nx >= threatW || nz >= threatH) continue;
+                    float px = (float(nx) + 0.5f) * THREAT_CELL;
+                    float pz = (float(nz) + 0.5f) * THREAT_CELL;
+                    float dist = dist2D(px, pz, u.x, u.z);
+                    if (dist > radius) continue;
+                    float fall = 1.0f - dist / radius;
+                    float& cell = coverMap[size_t(nz) * size_t(threatW) + size_t(nx)];
+                    cell = std::min(3.0f, cell + w * fall * 0.55f);
+                }
+            }
+        }
+        if (frame - lastFieldsLogFrame >= 900) {
+            lastFieldsLogFrame = frame;
+            float th = threatAt(home[0], home[2]);
+            float cv = coverAt(home[0], home[2]);
+            char flbuf[170];
+            std::snprintf(flbuf, sizeof(flbuf),
+                          "fields: threatHome=%.0f coverHome=%.2f coverCells=%d",
+                          th, cv, int(coverMap.size()));
+            log(flbuf);
+        }
     }
 
     float threatAt(float x, float z) const {
@@ -2062,6 +2115,19 @@ public:
         int cz = int(z / THREAT_CELL);
         if (cx < 0 || cz < 0 || cx >= threatW || cz >= threatH) return 0.0f;
         return threatMap[size_t(cz) * size_t(threatW) + size_t(cx)];
+    }
+
+    float coverAt(float x, float z) const {
+        if (coverMap.empty()) return 0.0f;
+        int cx = int(x / THREAT_CELL);
+        int cz = int(z / THREAT_CELL);
+        if (cx < 0 || cz < 0 || cx >= threatW || cz >= threatH) return 0.0f;
+        return coverMap[size_t(cz) * size_t(threatW) + size_t(cx)];
+    }
+
+    float effectiveThreatAt(float x, float z) const {
+        float t = threatAt(x, z);
+        return t / (1.0f + std::min(1.0f, coverAt(x, z)) * 0.45f);
     }
 
     void addThreatPulse(float x, float z, float value) {
@@ -2285,10 +2351,23 @@ public:
             bool found = false;
             for (MobileMemory& m : enemyMobileMemory) {
                 if (m.id != e.id) continue;
+                if (m.frame > 0 && frame > m.frame) {
+                    float dt = float(frame - m.frame) / 30.0f;
+                    if (dt > 0.05f) {
+                        float nvx = (e.x - m.x) / dt;
+                        float nvz = (e.z - m.z) / dt;
+                        float sp = std::sqrt(nvx * nvx + nvz * nvz);
+                        float maxSp = 90.0f;
+                        if (sp > maxSp) { nvx *= maxSp / sp; nvz *= maxSp / sp; }
+                        m.vx = m.vx * 0.35f + nvx * 0.65f;
+                        m.vz = m.vz * 0.35f + nvz * 0.65f;
+                    }
+                }
                 m.defId = e.def; m.x = e.x; m.z = e.z; m.power = e.power;
                 m.frame = frame; m.isAir = e.isAir;
                 m.isEconomy = e.isEconomy; m.isConstructor = e.isConstructor;
                 m.isExtractor = e.isExtractor; m.role = e.role;
+                m.lastVisibleFrame = frame;
                 found = true;
                 break;
             }
@@ -2340,8 +2419,13 @@ public:
             auto dit = defs.find(m.defId);
             if (dit == defs.end() || dit->second.speed <= 1.0f ||
                 !dit->second.canAttack) continue;
-            float t = dist2D(m.x, m.z, x, z) / std::max(8.0f, dit->second.speed) +
-                      float(ageFrames) / 30.0f * 0.35f;
+            float ageSec = float(ageFrames) / 30.0f;
+            float predX = std::clamp(m.x + m.vx * std::min(ageSec, 8.0f) * 0.5f,
+                                     80.0f, mapW - 80.0f);
+            float predZ = std::clamp(m.z + m.vz * std::min(ageSec, 8.0f) * 0.5f,
+                                     80.0f, mapH - 80.0f);
+            float t = dist2D(predX, predZ, x, z) / std::max(8.0f, dit->second.speed) +
+                      ageSec * 0.35f;
             if (t < best) best = t;
         }
         return best;
@@ -2902,7 +2986,7 @@ public:
                 reachableByLand = spotReachableByLand(sx, sz);
                 if (landOnly && !reachableByLand) continue;
             }
-            float threat = threatAt(sx, sz);
+            float threat = effectiveThreatAt(sx, sz);
             // Commander stays out of heavily remembered enemy concentrations;
             // constructors keep expanding (soft threat penalty, not a hard block)
             // so expansion never halts at the frontline forever.
@@ -7099,7 +7183,7 @@ public:
                     float cost = std::max(1.0f, d.costMetal +
                         std::max(0.0f, d.costEnergy) * energyToMetal);
                     float buildSec = defBuildSec(defId, 20.0f);
-                    float risk = Market::tripRisk(threatAt(ecoX, ecoZ), walkSec);
+                    float risk = Market::tripRisk(effectiveThreatAt(ecoX, ecoZ), walkSec);
                     Market::JobPrice jp = Market::priceJob(
                         gainM * 8.0f, d.costMetal, d.costEnergy, energyToMetal,
                         buildSec, walkSec, risk, priceWage, mIncome, 300.0f);
@@ -7126,7 +7210,7 @@ public:
                     float walkDist = dist2D(b.x, b.z, anchorX, anchorZ);
                     float walkSec = walkDist /
                                     std::max(1.0f, defs[b.def].speed);
-                    float risk = Market::tripRisk(threatAt(anchorX, anchorZ), walkSec);
+                    float risk = Market::tripRisk(effectiveThreatAt(anchorX, anchorZ), walkSec);
                     return (base - walkDist * 0.025f) * risk * roleBias(want);
                 };
 
@@ -7835,6 +7919,48 @@ public:
                           int(enemyTechSeen), int(enemyEcoHeavy));
             log(imb);
         }
+        if (frame - lastEnemyEconLogFrame >= 900) {
+            lastEnemyEconLogFrame = frame;
+            int eMex = 0, eUp = 0, eConv = 0, eFus = 0, eBuilders = 0;
+            auto countEcoDef = [&](int defId, int& mex, int& up, int& conv, int& fus) {
+                auto dit = defs.find(defId);
+                if (dit == defs.end()) return;
+                const DefInfo& d = dit->second;
+                std::string ln = lower(d.name);
+                if (d.extractsMetal > 0.02f) { mex++; up++; }
+                else if (d.extractsMetal > 0.002f) { mex++; }
+                if (d.converterCapacity > 0.5f) conv++;
+                if (contains(ln, "fus")) fus++;
+            };
+            for (const EnemyInfo& e : enemies) {
+                countEcoDef(e.def, eMex, eUp, eConv, eFus);
+                if (e.isConstructor) eBuilders++;
+            }
+            for (const EnemyStructureMemory& m : enemyStructureMemory) {
+                if (frame - m.frame > 2400) continue;
+                countEcoDef(m.defId, eMex, eUp, eConv, eFus);
+            }
+            for (const MobileMemory& m : enemyMobileMemory) {
+                if (frame - m.frame > 1800) continue;
+                if (m.isConstructor) eBuilders++;
+            }
+            float estIncome = float(eMex - eUp) * 1.0f + float(eUp) * 3.2f +
+                              float(eConv) * 1.2f + float(eFus) * 12.0f;
+            char eebuf[210];
+            std::snprintf(eebuf, sizeof(eebuf),
+                          "enemy economy: mex=%d upgraded=%d conv=%d fusion=%d builders=%d estIncome=%.0f",
+                          eMex, eUp, eConv, eFus, eBuilders, estIncome);
+            log(eebuf);
+        }
+        if (frame - lastStrategyLogFrame >= 900) {
+            lastStrategyLogFrame = frame;
+            char stbuf[170];
+            std::snprintf(stbuf, sizeof(stbuf),
+                          "strategy: mode=%d tech=%d ecoHeavy=%d turtle=%d mapPressure=%.2f",
+                          strategyMode, int(enemyTechSeen), int(enemyEcoHeavy),
+                          int(enemyTurtle), mapSharePressure);
+            log(stbuf);
+        }
     }
 
     // Coarse land-grid corridor search used when the direct line crosses water
@@ -8172,8 +8298,12 @@ public:
                              std::max(0.0f, mCur - mStore * 0.35f) / 80.0f;
             spillHands = int(std::clamp(spillRaw, 0.0f, 25.0f));
         }
+        int feedCap = std::max(4, int((std::max(0.0f, mIncome) * 1.6f +
+                                       std::max(0.0f, mCur) * 0.05f + 20.0f) / 7.0f) +
+                                  spillHands);
         int totalBuilderTarget = std::clamp(
-            std::min(incomeTarget, std::max(16, workloadTarget)) + spillHands, 2, 110);
+            std::min(std::min(incomeTarget, std::max(16, workloadTarget)) + spillHands,
+                     feedCap), 2, 110);
         int projectedBuilders = totalBuilders;
         // Per-type caps only prevent every factory from making the same
         // constructor; the global target above is the real limit.
@@ -9019,10 +9149,16 @@ public:
         if (frame - lastSquadStateLogFrame >= 600) {
             lastSquadStateLogFrame = frame;
             char sqbuf[190];
+            float totalHp = 0.0f, totalMax = 0.0f;
+            for (const auto& kv : hpSum) {
+                totalHp += kv.second;
+                totalMax += hpMax[kv.first];
+            }
+            float avgHp = totalMax > 1.0f ? std::clamp(totalHp / totalMax, 0.0f, 1.0f) : 1.0f;
             std::snprintf(sqbuf, sizeof(sqbuf),
-                          "squad state: forming=%d moving=%d engaged=%d falling=%d regrouping=%d",
+                          "squad state: forming=%d moving=%d engaged=%d falling=%d regrouping=%d avgHp=%.0f",
                           stateCount[0], stateCount[1], stateCount[2],
-                          stateCount[3], stateCount[4]);
+                          stateCount[3], stateCount[4], avgHp);
             log(sqbuf);
         }
     }
@@ -10173,6 +10309,7 @@ public:
         bool airHold = false;
         int ownAir = 0;
         float airRiskAA = 0.0f, airBudget = 1.4f;
+        float airTargetWorth = 0.0f, airExpectedLoss = 0.0f;
         bool atTarget = false;
         int focusTargetId = -1;
         bool focusIsAir = false;
@@ -10249,11 +10386,14 @@ public:
                 const EnemyInfo* airFocus = nullptr;
                 float airBest = -1e30f;
                 float airBestAA = 0.0f;
+                float airBestWorth = 0.0f;
                 for (const EnemyInfo& e : enemies) {
                     if (e.radarOnly) continue;
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = 0.0f;
-                    if (e.isNuke) sc += 1800.0f;
+                    float targetWorth = std::max(20.0f, e.power);
+                    if (e.isNuke) { sc += 1800.0f; targetWorth += 2500.0f; }
+                    if (e.isAntiNuke) { targetWorth += 1000.0f; }
                     if (e.isAntiNuke) sc += 500.0f;
                     if (e.isEconomy) sc += 550.0f;
                     if (e.isExtractor) sc += 280.0f;
@@ -10290,6 +10430,7 @@ public:
                         airBest = sc;
                         airFocus = &e;
                         airBestAA = aaThreat;
+                        airBestWorth = targetWorth;
                     }
                 }
                 if (airFocus) {
@@ -10298,7 +10439,10 @@ public:
                     float budget = std::max(1.4f, 0.55f * float(ownAir));
                     airRiskAA = riskAA;
                     airBudget = budget;
-                    if (riskAA > budget || airAbortUntilFrame > frame) {
+                    airTargetWorth = airBestWorth;
+                    airExpectedLoss = riskAA * 55.0f;
+                    if (riskAA > budget || airAbortUntilFrame > frame ||
+                        (airTargetWorth > 0.0f && airExpectedLoss > airTargetWorth * 1.25f)) {
                         airHold = true;
                     } else {
                         airTx = airFocus->x; airTy = airFocus->y; airTz = airFocus->z;
@@ -10308,10 +10452,10 @@ public:
                             lastAirTargetLogFrame = frame;
                             char atbuf[200];
                             std::snprintf(atbuf, sizeof(atbuf),
-                                          "air target: %s#%d at (%.0f,%.0f) riskAA=%.1f budget=%.1f fighters=%d",
+                                          "air target: %s#%d at (%.0f,%.0f) riskAA=%.1f budget=%.1f fighters=%d worth=%.0f loss=%.0f",
                                           defName(airFocus->def).c_str(), airFocus->id,
                                           airFocus->x, airFocus->z, riskAA, budget,
-                                          ownAirFighters);
+                                          ownAirFighters, airTargetWorth, airExpectedLoss);
                             log(atbuf);
                         }
                     }

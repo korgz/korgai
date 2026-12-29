@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.6.46/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.6.47/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6142,13 +6142,19 @@ int main() {
     bool squadLog118 = g.logText.find("squad state:") != std::string::npos;
     bool priceLog118 = g.logText.find("price context:") != std::string::npos;
     bool expLog118 = g.logText.find("expansion ledger:") != std::string::npos;
+    bool fieldsLog118 = g.logText.find("fields:") != std::string::npos;
+    bool enemyEconLog118 = g.logText.find("enemy economy:") != std::string::npos;
+    bool strategyLog118 = g.logText.find("strategy:") != std::string::npos;
     float mapSharePressure118 = maxLogFloat("pressure=");
     bool ok118 = g.badCommands == 0 && ownMex118 >= 6 && mapLog118 &&
                  marketLog118 && squadLog118 && priceLog118 && expLog118 &&
+                 fieldsLog118 && enemyEconLog118 && strategyLog118 &&
                  mapSharePressure118 > 1.01f;
-    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d squadLog=%d priceLog=%d expLog=%d pressure=%.2f bad=%d\n",
+    std::printf("market-map-share scenario: mex=%d mapLog=%d marketLog=%d squadLog=%d priceLog=%d expLog=%d fieldsLog=%d econLog=%d stratLog=%d pressure=%.2f bad=%d\n",
                 ownMex118, int(mapLog118), int(marketLog118), int(squadLog118),
-                int(priceLog118), int(expLog118), mapSharePressure118, g.badCommands);
+                int(priceLog118), int(expLog118), int(fieldsLog118),
+                int(enemyEconLog118), int(strategyLog118),
+                mapSharePressure118, g.badCommands);
     ok = ok && ok118;
 
     // Scenario 119: air wing massing. One strike aircraft is not committed

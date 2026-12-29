@@ -2,7 +2,7 @@
 
 Version: 0.6.46
 Project: `korgai/`
-Package: `dist/korgai-v0.6.46.zip`
+Package: `dist/korgai-v0.6.47.zip`
 
 ## Current build (already in the zip)
 
@@ -96,6 +96,7 @@ Package: `dist/korgai-v0.6.46.zip`
 - [x] v0.6.44: army/defense/air/tech pass: squad state machine, calibrated fight model and unit track record, arrival-time threat map, defense arrival priority, independent raid windows, air wing massing and memory, value-based T2/fusion timing
 - [x] v0.6.45: intel/late-game/perf pass: remembered threat-grid decay and strategy/counter-mix memory, remembered raid targets, intel/unit-track diagnostics, high-ground LRPC placement, gantry carry threshold
 - [x] v0.6.46: priced job terms, builder wage/feed/horizon, spot-heat expansion ledger and crew-cap diagnostics
+- [x] v0.6.47: cover/influence field, predicted mobile-group intel and enemy-economy estimate, air worth/loss abort, squad avgHp diagnostics
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -181,7 +182,7 @@ Package: `dist/korgai-v0.6.46.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.6.46.zip
+   dist/korgai-v0.6.47.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -606,6 +607,8 @@ Package: `dist/korgai-v0.6.46.zip`
   strategy/counter-mix/eco/air profile, remembered economy raid targets, intel/unit-track log
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
+
+- v0.6.47: cover/influence fields + predicted intel: own tower/radar cover field discounts effective threat for job risk; remembered mobile groups track velocity and extrapolate predicted arrival position; enemy-economy estimate and strategy diagnostics; air strike worth/expected-loss abort and squad avgHp log; scenario 118 extended; all 120 pass; warning-clean.
 
 - v0.6.46: priced-job foundations + expansion ledger: shared job price terms (metal, energy
   opportunity, feed-stretched build time, wage time, lock-up/horizon discount, trip risk) with

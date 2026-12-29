@@ -86,6 +86,9 @@ EVENT_MARKERS = {
     "build_calib": "KorgAI: build calib:",
     "price_context": "KorgAI: price context:",
     "expansion_ledger": "KorgAI: expansion ledger:",
+    "fields": "KorgAI: fields:",
+    "enemy_economy": "KorgAI: enemy economy:",
+    "strategy": "KorgAI: strategy:",
 }
 
 STATUS_FIELDS = [
