@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.56";
+static constexpr const char* KORGAI_VERSION = "0.6.57";
 
 class KorgAI {
 public:
@@ -629,7 +629,10 @@ public:
         cb = callback;
         if (!cb) return false;
 
-        team = cb->Game_getMyTeam ? cb->Game_getMyTeam(aiId) : cb->SkirmishAI_getTeamId(aiId);
+        team = cb->Game_getMyTeam
+                   ? cb->Game_getMyTeam(aiId)
+                   : (cb->SkirmishAI_getTeamId ? cb->SkirmishAI_getTeamId(aiId) : 0);
+        if (team < 0) team = 0;
         metalId = cb->getResourceByName ? cb->getResourceByName(aiId, "Metal") : -1;
         energyId = cb->getResourceByName ? cb->getResourceByName(aiId, "Energy") : -1;
 
@@ -906,10 +909,12 @@ public:
 
         int n = cb->getUnitDefs(aiId, nullptr, 0);
         if (n <= 0) return;
-        std::vector<int> ids(n);
+        n = std::min(n, 100000);
+        std::vector<int> ids;
+        ids.resize(size_t(n));
         int got = cb->getUnitDefs(aiId, ids.data(), n);
         if (got <= 0) return;
-        ids.resize(std::min(got, n));
+        ids.resize(size_t(std::clamp(got, 0, n)));
 
         for (int id : ids) {
             if (id < 0) continue;
@@ -918,8 +923,10 @@ public:
             const char* nm = cb->UnitDef_getName ? cb->UnitDef_getName(aiId, id) : nullptr;
             d.name = nm ? nm : "";
 
-            if (metalId >= 0) d.costMetal = cb->UnitDef_getCost(aiId, id, metalId);
-            if (energyId >= 0) d.costEnergy = cb->UnitDef_getCost(aiId, id, energyId);
+            if (metalId >= 0 && cb->UnitDef_getCost)
+                d.costMetal = cb->UnitDef_getCost(aiId, id, metalId);
+            if (energyId >= 0 && cb->UnitDef_getCost)
+                d.costEnergy = cb->UnitDef_getCost(aiId, id, energyId);
             d.speed = cb->UnitDef_getSpeed ? cb->UnitDef_getSpeed(aiId, id) : 0.0f;
             d.isBuilder = cb->UnitDef_isBuilder ? cb->UnitDef_isBuilder(aiId, id) : false;
             // UnitDef_isAbleToAttack returns the raw canAttack flag, which defaults
@@ -1024,9 +1031,10 @@ public:
                 d.buildOptionsKnown = true;
                 int nb = cb->UnitDef_getBuildOptions(aiId, id, nullptr, 0);
                 if (nb > 0) {
-                    d.buildOptions.resize(nb);
+                    nb = std::min(nb, 512);
+                    d.buildOptions.resize(size_t(nb));
                     int b = cb->UnitDef_getBuildOptions(aiId, id, d.buildOptions.data(), nb);
-                    d.buildOptions.resize(std::max(0, b));
+                    d.buildOptions.resize(size_t(std::clamp(b, 0, nb)));
                 }
             }
             d.role = inferRole(d, lower(d.name));
@@ -1731,6 +1739,7 @@ public:
                 if (++metalSpotAttempts >= 30) metalSpotsScanned = true;
                 return;
             }
+            floats = std::min(floats, 16384);
             raw.resize(size_t(floats));
             int got = cb->Map_getResourceMapSpotsPositions(aiId, metalId, raw.data(), floats);
             if (got <= 0) {
@@ -2096,9 +2105,21 @@ public:
         return std::sqrt(dx * dx + dz * dz);
     }
 
+    float clampMapX(float v, float margin) const {
+        float hi = std::max(margin, mapW - margin);
+        if (!std::isfinite(v)) return margin;
+        return std::clamp(v, margin, hi);
+    }
+
+    float clampMapZ(float v, float margin) const {
+        float hi = std::max(margin, mapH - margin);
+        if (!std::isfinite(v)) return margin;
+        return std::clamp(v, margin, hi);
+    }
+
     void initThreatGrid() {
-        threatW = std::max(1, int(std::ceil(mapW / THREAT_CELL)));
-        threatH = std::max(1, int(std::ceil(mapH / THREAT_CELL)));
+        threatW = std::clamp(int(std::ceil(std::max(0.0f, mapW) / THREAT_CELL)), 1, 512);
+        threatH = std::clamp(int(std::ceil(std::max(0.0f, mapH) / THREAT_CELL)), 1, 512);
         threatMap.assign(size_t(threatW) * size_t(threatH), 0.0f);
         coverMap.assign(size_t(threatW) * size_t(threatH), 0.0f);
     }
@@ -2269,7 +2290,8 @@ public:
                         if (ds < bestD) { bestD = ds; bestI = si; }
                     }
                     if (bestI >= 0 && bestD < 180.0f &&
-                        bestI < int(spotHeat.size())) {
+                        bestI < int(spotHeat.size()) &&
+                        bestI < int(spotLostFrame.size())) {
                         spotHeat[bestI] = std::min(4.0f, spotHeat[bestI] + 1.0f);
                         spotLostFrame[bestI] = frame;
                     }
@@ -2337,16 +2359,16 @@ public:
             if (!getter) return;
             int n = getter(aiId, nullptr, 0);
             if (n <= 0 || n > 4000000) return;
-            int mip = mipGetter ? std::max(0, mipGetter(aiId)) : 0;
-            int sqW = std::max(1, int(std::lround(mapW / 8.0f)));
-            int sqH = std::max(1, int(std::lround(mapH / 8.0f)));
+            int mip = mipGetter ? std::clamp(mipGetter(aiId), 0, 20) : 0;
+            int sqW = std::max(1, int(std::lround(std::max(0.0f, mapW) / 8.0f)));
+            int sqH = std::max(1, int(std::lround(std::max(0.0f, mapH) / 8.0f)));
             int w = std::max(1, sqW >> mip);
             int h = std::max(1, sqH >> mip);
-            if (w * h != n) return;
+            if (1LL * w * h != 1LL * n) return;
             cache.values.resize(size_t(n));
             int got = getter(aiId, cache.values.data(), n);
             if (got <= 0) { cache.values.clear(); return; }
-            cache.values.resize(size_t(std::min(n, got)));
+            cache.values.resize(size_t(std::clamp(got, 0, n)));
             cache.w = w; cache.h = h; cache.mip = mip;
             cache.valid = (int(cache.values.size()) == w * h);
         };
@@ -2503,10 +2525,8 @@ public:
             if (dit == defs.end() || dit->second.speed <= 1.0f ||
                 !dit->second.canAttack) continue;
             float ageSec = float(ageFrames) / 30.0f;
-            float predX = std::clamp(m.x + m.vx * std::min(ageSec, 8.0f) * 0.5f,
-                                     80.0f, mapW - 80.0f);
-            float predZ = std::clamp(m.z + m.vz * std::min(ageSec, 8.0f) * 0.5f,
-                                     80.0f, mapH - 80.0f);
+            float predX = clampMapX(m.x + m.vx * std::min(ageSec, 8.0f) * 0.5f, 80.0f);
+            float predZ = clampMapZ(m.z + m.vz * std::min(ageSec, 8.0f) * 0.5f, 80.0f);
             float t = dist2D(predX, predZ, x, z) / std::max(8.0f, dit->second.speed) +
                       ageSec * 0.35f;
             if (t < best) best = t;
@@ -2718,6 +2738,22 @@ public:
     }
 
     void cleanupPending() {
+        // Drop per-unit bookkeeping for units that no longer exist so maps
+        // keyed by transient unit IDs do not grow without bound in long games.
+        if (workerRoles.size() > 512 || builderLastJobKind.size() > 512 ||
+            factoryStopAt.size() > 128) {
+            std::unordered_set<int> aliveIds;
+            aliveIds.reserve(ownUnits.size());
+            for (const UnitInfo& u : ownUnits) aliveIds.insert(u.id);
+            for (auto it = workerRoles.begin(); it != workerRoles.end();)
+                if (!aliveIds.count(it->first)) it = workerRoles.erase(it); else ++it;
+            for (auto it = builderLastJobKind.begin(); it != builderLastJobKind.end();)
+                if (!aliveIds.count(it->first)) it = builderLastJobKind.erase(it); else ++it;
+            for (auto it = builderLastJobFrame.begin(); it != builderLastJobFrame.end();)
+                if (!aliveIds.count(it->first)) it = builderLastJobFrame.erase(it); else ++it;
+            for (auto it = factoryStopAt.begin(); it != factoryStopAt.end();)
+                if (!aliveIds.count(it->first)) it = factoryStopAt.erase(it); else ++it;
+        }
         // Retire persistent factory sent-order records once the unit appears
         // near its line or the order ages out; keeps cross-tick role/queue
         // accounting consistent even when the engine queue lags.
@@ -4504,8 +4540,8 @@ public:
                 if (auto eit = defs.find(close->def); eit != defs.end()) eSpeed = eit->second.speed;
                 float dodge = (bSpeed > 1.0f && eSpeed > bSpeed * 1.05f)
                                   ? 620.0f : 480.0f;
-                tx = std::clamp(u.x + dx * dodge, 220.0f, mapW - 220.0f);
-                tz = std::clamp(u.z + dz * dodge, 220.0f, mapH - 220.0f);
+                tx = clampMapX(u.x + dx * dodge, 220.0f);
+                tz = clampMapZ(u.z + dz * dodge, 220.0f);
             }
             float ty = cb->Map_getElevationAt
                            ? cb->Map_getElevationAt(aiId, tx, tz) : u.y;
@@ -5544,8 +5580,8 @@ public:
             struct AntiCand { float x, z, score; };
             std::vector<AntiCand> cands;
             auto addAntiCand = [&](float cx, float cz) {
-                cx = std::clamp(cx, 160.0f, mapW - 160.0f);
-                cz = std::clamp(cz, 160.0f, mapH - 160.0f);
+                cx = clampMapX(cx, 160.0f);
+                cz = clampMapZ(cz, 160.0f);
                 for (const AntiCand& e : cands) {
                     if (dist2D(e.x, e.z, cx, cz) < 140.0f) return;
                 }
@@ -6140,8 +6176,8 @@ public:
             if (laneLen > 0.01f) {
                 float dirX = laneVX / laneLen, dirZ = laneVZ / laneLen;
                 float standoff = std::clamp(coverR * 0.85f, 360.0f, 620.0f);
-                float lx = std::clamp(home[0] + dirX * standoff, 180.0f, mapW - 180.0f);
-                float lz = std::clamp(home[2] + dirZ * standoff, 180.0f, mapH - 180.0f);
+                float lx = clampMapX(home[0] + dirX * standoff, 180.0f);
+                float lz = clampMapZ(home[2] + dirZ * standoff, 180.0f);
                 float laneBonus = 220.0f + std::min(260.0f, laneWeight * 0.12f) +
                                   chokeBonus(lx, lz);
                 addDefAnchor(lx, lz, laneBonus, true);
@@ -6676,8 +6712,8 @@ public:
             struct ShieldCand { float x, z, score; };
             std::vector<ShieldCand> c1;
             auto addShieldCand = [&](float cx, float cz) {
-                cx = std::clamp(cx, 180.0f, mapW - 180.0f);
-                cz = std::clamp(cz, 180.0f, mapH - 180.0f);
+                cx = clampMapX(cx, 180.0f);
+                cz = clampMapZ(cz, 180.0f);
                 for (const ShieldCand& e : c1) {
                     if (dist2D(e.x, e.z, cx, cz) < 140.0f) return;
                 }
@@ -6806,9 +6842,11 @@ public:
                         enemyAir >= 3 && canBuilderBuild(builder.def, eliteAADef))
                         towerDef = eliteAADef;
                     if (!canBuilderBuild(builder.def, towerDef)) towerDef = aaDef;
-                    if (!canBuilderBuild(builder.def, towerDef) || towerDef < 0)
-                        towerDef = defenseDef;
                     kind = "aa";
+                    if (!canBuilderBuild(builder.def, towerDef) || towerDef < 0) {
+                        towerDef = defenseDef;
+                        kind = "ground";
+                    }
                 }
             }
             if (towerDef < 0 || !canBuilderBuild(builder.def, towerDef)) {
@@ -8707,8 +8745,9 @@ public:
         // active sites, open extractor spots and future expansion room. Idle
         // constructor swarms stop once the base has enough hands for its work.
         int activeSites = int(pending.size());
-        int openSpots = std::max(0, int(metalSpotsByHome.size()) - int(ownUnits.size() ? 0 : 0));
+        int openSpots = int(metalSpotsByHome.size());
         for (const UnitInfo& x : ownUnits) if (x.isExtractor) --openSpots;
+        for (const Pending& p : pending) if (p.kind == 0) --openSpots;
         openSpots = std::max(0, openSpots);
         int incomeTarget = int(std::round(
             (2.0f + std::max(0.0f, mIncome) / 5.5f + float(frame) / 1500.0f) *
@@ -9322,6 +9361,7 @@ public:
         int nTeams = std::clamp(cb->Game_getTeams(aiId), 1, 16);
         int myAlly = cb->Game_getTeamAllyTeam(aiId, team);
         auto shareOne = [&](int resId, float minAmount, const char* resName) -> bool {
+            if (resId < 0) return false;
             float cur = cb->Economy_getCurrent(aiId, resId);
             float store = cb->Economy_getStorage(aiId, resId);
             if (store <= 1.0f) return false;
@@ -9559,8 +9599,8 @@ public:
             for (int side = -1; side <= 1; side += 2) {
                 float px = wx + nx * sd * float(side);
                 float pz = wz + nz * sd * float(side);
-                px = std::clamp(px, 260.0f, mapW - 260.0f);
-                pz = std::clamp(pz, 260.0f, mapH - 260.0f);
+                px = clampMapX(px, 260.0f);
+                pz = clampMapZ(pz, 260.0f);
                 if (!isUnitOpenGround(px, pz, 80.0f, 48.0f)) continue;
                 if (dist2D(fx, fz, px, pz) < 150.0f) continue;
                 float th = threatAt(px, pz);
@@ -9801,10 +9841,8 @@ public:
         int flankCount = std::max(1, squadCountActive - 1);
         int fi = std::min(it->second - 1, flankCount - 1);
         float angle = float(fi) * 2.0f * PI / float(flankCount) + 0.37f;
-        float px = std::clamp(cx + std::cos(angle) * flankRadius,
-                              180.0f, mapW - 180.0f);
-        float pz = std::clamp(cz + std::sin(angle) * flankRadius,
-                              180.0f, mapH - 180.0f);
+        float px = clampMapX(cx + std::cos(angle) * flankRadius, 180.0f);
+        float pz = clampMapZ(cz + std::sin(angle) * flankRadius, 180.0f);
         if (isUnitOpenGround(px, pz, 60.0f, 45.0f)) { ax = px; az = pz; }
     }
 
@@ -9812,7 +9850,8 @@ public:
         float bx = rally[0], bz = rally[2];
         squadAnchorForUnit(u.id, rally[0], rally[2], 195.0f, bx, bz);
         x = bx; z = bz;
-        float a = float((u.id * 37) % 360) * PI / 180.0f;
+        long long uid = static_cast<long long>(u.id);
+        float a = float((uid * 37) % 360) * PI / 180.0f;
         float r = (squadCountActive > 1)
                       ? 55.0f + float((u.id / 7) % 3) * 22.0f
                       : 105.0f + float((u.id / 7) % 3) * 45.0f;
@@ -10379,7 +10418,9 @@ public:
                               [&](const UnitInfo* a, const UnitInfo* b) {
                         float da = dist2D(a->x, a->z, guardX, guardZ);
                         float db = dist2D(b->x, b->z, guardX, guardZ);
-                        if (std::fabs(da - db) > 1.0f) return da < db;
+                        if (!std::isfinite(da)) da = 1e30f;
+                        if (!std::isfinite(db)) db = 1e30f;
+                        if (da != db) return da < db;
                         auto ad = defs.find(a->def);
                         auto bd = defs.find(b->def);
                         float ca = ad == defs.end() ? 0.0f : ad->second.costMetal;
@@ -10432,7 +10473,9 @@ public:
                           [&](const UnitInfo* a, const UnitInfo* b) {
                     float da = dist2D(a->x, a->z, allyThreat->x, allyThreat->z);
                     float db = dist2D(b->x, b->z, allyThreat->x, allyThreat->z);
-                    if (std::fabs(da - db) > 1.0f) return da < db;
+                    if (!std::isfinite(da)) da = 1e30f;
+                    if (!std::isfinite(db)) db = 1e30f;
+                    if (da != db) return da < db;
                     return a->id < b->id;
                 });
                 for (const UnitInfo* c : cands) {
@@ -10498,9 +10541,11 @@ public:
                           [&](const UnitInfo* a, const UnitInfo* b) {
                     float da = dist2D(a->x, a->z, threat->x, threat->z);
                     float db = dist2D(b->x, b->z, threat->x, threat->z);
+                    if (!std::isfinite(da)) da = 1e30f;
+                    if (!std::isfinite(db)) db = 1e30f;
                     if (attacking && waveCommitted.count(a->id)) da += 1500.0f;
                     if (attacking && waveCommitted.count(b->id)) db += 1500.0f;
-                    if (std::fabs(da - db) > 1.0f) return da < db;
+                    if (da != db) return da < db;
                     return a->id < b->id;
                 });
                 for (const UnitInfo* c : cands) {
@@ -10645,8 +10690,12 @@ public:
                 bool rb = (b->role == UnitRole::Raider || b->role == UnitRole::Scout);
                 if (ra != rb) return ra;
                 float sa = speedOf(a), sb = speedOf(b);
-                if (std::fabs(sa - sb) > 0.01f) return sa > sb;
-                return costOf(a) < costOf(b);
+                if (!std::isfinite(sa)) sa = 0.0f;
+                if (!std::isfinite(sb)) sb = 0.0f;
+                if (sa != sb) return sa > sb;
+                float ca = costOf(a), cb_ = costOf(b);
+                if (ca != cb_) return ca < cb_;
+                return a->id < b->id;
             });
             int maxScouts = (nCombat >= 8) ? 2 : 1;
             for (int i = 0; i < int(candidates.size()) && i < maxScouts; ++i) {
@@ -10690,8 +10739,12 @@ public:
                     bool rb = (b->role == UnitRole::Raider || b->role == UnitRole::Scout);
                     if (ra != rb) return ra;
                     float sa = speedOf(a), sb = speedOf(b);
-                    if (std::fabs(sa - sb) > 0.01f) return sa > sb;
-                    return costOf(a) < costOf(b);
+                    if (!std::isfinite(sa)) sa = 0.0f;
+                    if (!std::isfinite(sb)) sb = 0.0f;
+                    if (sa != sb) return sa > sb;
+                    float ca = costOf(a), cb_ = costOf(b);
+                    if (ca != cb_) return ca < cb_;
+                    return a->id < b->id;
                 });
                 for (int i = 0; i < int(candidates.size()) && i < maxRaids; ++i) {
                     raidIds.push_back(candidates[i]->id);
@@ -11196,10 +11249,8 @@ public:
                 float dx = waterPoint[0] - home[0], dz = waterPoint[1] - home[2];
                 float len = std::sqrt(dx * dx + dz * dz);
                 if (len > 1.0f) {
-                    navalRallyX = std::clamp(waterPoint[0] + dx / len * 140.0f,
-                                             240.0f, mapW - 240.0f);
-                    navalRallyZ = std::clamp(waterPoint[1] + dz / len * 140.0f,
-                                             240.0f, mapH - 240.0f);
+                    navalRallyX = clampMapX(waterPoint[0] + dx / len * 140.0f, 240.0f);
+                    navalRallyZ = clampMapZ(waterPoint[1] + dz / len * 140.0f, 240.0f);
                 }
             }
             float bestNavalD = 1e30f;
@@ -11557,11 +11608,11 @@ public:
                     float len = std::sqrt(dx * dx + dz * dz);
                     if (len > 1.0f) {
                         float dirX = dx / len, dirZ = dz / len;
-                        float lateral = float((u.id * 97) % 21 - 10) * 11.0f;
+                        float lateral = float((static_cast<long long>(u.id) * 97) % 21 - 10) * 11.0f;
                         float px = uTx + dirX * standoff - dirZ * lateral;
                         float pz = uTz + dirZ * standoff + dirX * lateral;
-                        px = std::clamp(px, 120.0f, mapW - 120.0f);
-                        pz = std::clamp(pz, 120.0f, mapH - 120.0f);
+                        px = clampMapX(px, 120.0f);
+                        pz = clampMapZ(pz, 120.0f);
                         if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) {
                             float prevLen = std::sqrt((fx - uTx) * (fx - uTx) +
                                                       (fz - uTz) * (fz - uTz));

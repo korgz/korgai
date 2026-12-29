@@ -24,10 +24,22 @@ public:
 
     void query(float x, float z, float radius, std::vector<int>& out) const {
         out.clear();
-        int x0 = int(std::floor((x - radius) / CELL));
-        int x1 = int(std::floor((x + radius) / CELL));
-        int z0 = int(std::floor((z - radius) / CELL));
-        int z1 = int(std::floor((z + radius) / CELL));
+        if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(radius) ||
+            radius < 0.0f)
+            return;
+        radius = std::min(radius, 8192.0f);
+        float x0f = (x - radius) / CELL, x1f = (x + radius) / CELL;
+        float z0f = (z - radius) / CELL, z1f = (z + radius) / CELL;
+        if (!std::isfinite(x0f) || !std::isfinite(x1f) ||
+            !std::isfinite(z0f) || !std::isfinite(z1f))
+            return;
+        // Limit the cell span so a degenerate coordinate cannot trigger an
+        // unbounded nested loop.
+        int x0 = std::clamp(int(std::floor(x0f)), -10000, 10000);
+        int x1 = std::clamp(int(std::floor(x1f)), -10000, 10000);
+        int z0 = std::clamp(int(std::floor(z0f)), -10000, 10000);
+        int z1 = std::clamp(int(std::floor(z1f)), -10000, 10000);
+        if (x1 - x0 > 128 || z1 - z0 > 128) return;
         for (int cz = z0; cz <= z1; ++cz) {
             for (int cx = x0; cx <= x1; ++cx) {
                 auto it = buckets.find(key(cx, cz));

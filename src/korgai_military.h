@@ -13,7 +13,8 @@ inline void formationOffset(int unitId, float baseRadius, bool rearRole, bool fr
     float roleR = baseRadius;
     if (rearRole) roleR = baseRadius * 1.35f;
     else if (frontRole) roleR = baseRadius * 0.65f;
-    float a = float((unitId * 53) % 360) * pi / 180.0f;
+    long long uid = static_cast<long long>(unitId);
+    float a = float((uid * 53) % 360) * pi / 180.0f;
     dx = std::cos(a) * roleR;
     dz = std::sin(a) * roleR;
 }
