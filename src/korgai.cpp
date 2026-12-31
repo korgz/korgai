@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.6.57";
+static constexpr const char* KORGAI_VERSION = "0.7.0";
 
 class KorgAI {
 public:
@@ -154,6 +154,39 @@ public:
     std::vector<EnemyInfo> enemies;
     std::vector<std::pair<float, float>> allyExtractors;
     std::vector<std::pair<float, float>> allyStructures;
+    struct AllyStructureInfo {
+        int id = -1;
+        int defId = -1;
+        float x = 0.0f, z = 0.0f;
+        bool isDefense = false;
+        bool isExtractor = false;
+        bool isFactory = false;
+        bool isNano = false;
+    };
+    struct AllyDefenseCluster {
+        float x = 0.0f, z = 0.0f;
+        int towers = 0;
+        int aa = 0;
+    };
+    std::vector<AllyStructureInfo> allyStructureInfo;
+    std::vector<std::pair<float, float>> allyArmyPoints;
+    std::vector<AllyDefenseCluster> allyDefenseClusters;
+    float frontAnchor[3] = {0.0f, 0.0f, 0.0f}; // x, z, elevation
+    bool frontAnchorValid = false;
+    int frontAnchorType = 0;
+    int frontAnchorFrame = -100000;
+    int lastFrontLogFrame = -100000;
+    int lastAllyFortifyLogFrame = -100000;
+    int lastStatusLogFrame = -100000;
+    int attackLaunchCount = 0;
+    int raidLaunchCount = 0;
+    int localRaidCount = 0;
+    int coreEmergencyCount = 0;
+    bool coreEmergencyActive = false;
+    bool wasAttackingPrevious = false;
+    bool wasRaiding = false;
+    std::vector<float> ownHeldField;
+    std::vector<float> allyHeldField;
     std::vector<std::pair<float, float>> otherTeamExtractors;
     std::vector<std::pair<float, float>> humanStructures;
     int unitBuffer[UNIT_BUFFER];
@@ -327,7 +360,7 @@ public:
     std::unordered_map<int, int> squadIndexByUnit;
     int nextSquadId = 1;
     int squadCountActive = 0;
-    float fightRetreatRatio = 1.45f;
+    float fightRetreatRatio = 1.80f;
     std::unordered_map<int, float> prevOwnCombatHealth;
     std::unordered_map<int, float> prevEnemyLosHealth;
     float ledgerOwnLost = 0.0f, ledgerEnemyLost = 0.0f;
@@ -1881,6 +1914,8 @@ public:
         ownUnits.clear();
         allyExtractors.clear();
         allyStructures.clear();
+        allyStructureInfo.clear();
+        allyArmyPoints.clear();
         otherTeamExtractors.clear();
         humanStructures.clear();
         if (!cb->getFriendlyUnits) return;
@@ -1923,6 +1958,23 @@ public:
                      ad.extractsMetal > 0.0f)) {
                     allyStructures.push_back({apos[0], apos[2]});
                 }
+                if (allyStructureInfo.size() < 256 && apos[0] > 0.0f &&
+                    apos[2] > 0.0f) {
+                    AllyStructureInfo ai;
+                    ai.id = id; ai.defId = def; ai.x = apos[0]; ai.z = apos[2];
+                    ai.isDefense = ad.canAttack && ad.speed <= 1.0f;
+                    ai.isExtractor = ad.extractsMetal > 0.0f || contains(aln, "mex") ||
+                                     contains(aln, "moho");
+                    ai.isFactory = ad.isBuilder && ad.speed <= 1.0f &&
+                                   !ad.buildOptions.empty();
+                    ai.isNano = contains(aln, "nano");
+                    if (ai.isDefense || ai.isExtractor || ai.isFactory ||
+                        ai.isNano || ad.speed <= 1.0f)
+                        allyStructureInfo.push_back(ai);
+                }
+                if (ad.canAttack && !ad.isBuilder && ad.speed > 1.0f && apos[0] > 0.0f &&
+                    apos[2] > 0.0f && allyArmyPoints.size() < 128)
+                    allyArmyPoints.push_back({apos[0], apos[2]});
                 continue;
             }
             const DefInfo& d = it->second;
@@ -2122,6 +2174,8 @@ public:
         threatH = std::clamp(int(std::ceil(std::max(0.0f, mapH) / THREAT_CELL)), 1, 512);
         threatMap.assign(size_t(threatW) * size_t(threatH), 0.0f);
         coverMap.assign(size_t(threatW) * size_t(threatH), 0.0f);
+        ownHeldField.assign(size_t(threatW) * size_t(threatH), 0.0f);
+        allyHeldField.assign(size_t(threatW) * size_t(threatH), 0.0f);
     }
 
     void updateThreatGrid() {
@@ -2348,6 +2402,185 @@ public:
             best = std::max(best, o.weight * rec);
         }
         return best;
+    }
+
+    void updateFrontGeometry() {
+        // Rebuild allied defence clusters every call (cheap).
+        allyDefenseClusters.clear();
+        for (const AllyStructureInfo& a : allyStructureInfo) {
+            if (!a.isDefense) continue;
+            int found = -1;
+            for (int i = 0; i < int(allyDefenseClusters.size()); ++i) {
+                if (dist2D(allyDefenseClusters[i].x, allyDefenseClusters[i].z,
+                           a.x, a.z) < 750.0f) { found = i; break; }
+            }
+            if (found < 0) {
+                AllyDefenseCluster c; c.x = a.x; c.z = a.z;
+                c.towers = 1;
+                auto dit = defs.find(a.defId);
+                if (dit != defs.end() &&
+                    (dit->second.aaDps > 0.01f ||
+                     dit->second.role == UnitRole::AntiAir)) c.aa = 1;
+                allyDefenseClusters.push_back(c);
+            } else {
+                AllyDefenseCluster& c = allyDefenseClusters[size_t(found)];
+                c.towers++;
+                auto dit = defs.find(a.defId);
+                if (dit != defs.end() &&
+                    (dit->second.aaDps > 0.01f ||
+                     dit->second.role == UnitRole::AntiAir)) c.aa++;
+            }
+        }
+        {
+            int n = threatW * threatH;
+            if (int(ownHeldField.size()) != n) ownHeldField.assign(size_t(n), 0.0f);
+            if (int(allyHeldField.size()) != n) allyHeldField.assign(size_t(n), 0.0f);
+            for (float& v : ownHeldField) v *= 0.985f;
+            for (float& v : allyHeldField) v *= 0.985f;
+            auto stamp = [&](std::vector<float>& field, float x, float z, float w) {
+                int cx = int(x / THREAT_CELL), cz = int(z / THREAT_CELL);
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        int nx = cx + dx, nz = cz + dz;
+                        if (nx < 0 || nz < 0 || nx >= threatW || nz >= threatH) continue;
+                        float& c = field[size_t(nz) * size_t(threatW) + size_t(nx)];
+                        c = std::min(4.0f, c + w * ((dx == 0 && dz == 0) ? 1.0f : 0.45f));
+                    }
+            };
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt || u.isMobileBuilder) continue;
+                stamp(ownHeldField, u.x, u.z, 1.0f);
+            }
+            for (const AllyStructureInfo& a : allyStructureInfo)
+                stamp(allyHeldField, a.x, a.z, 1.0f);
+        }
+        if (frame - frontAnchorFrame < 150 && frontAnchorValid) return;
+        frontAnchorFrame = frame;
+        if (!homeSet || mapW <= 0.0f || mapH <= 0.0f) return;
+
+        // Team centre from our own static buildings and observed allies.
+        float cx = 0.0f, cz = 0.0f, cw = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || u.isMobileBuilder) continue;
+            cx += u.x; cz += u.z; cw += 1.0f;
+        }
+        for (const AllyStructureInfo& a : allyStructureInfo) {
+            cx += a.x; cz += a.z; cw += 1.0f;
+        }
+        if (cw < 1.0f) { cx = home[0]; cz = home[2]; cw = 1.0f; }
+        cx /= cw; cz /= cw;
+
+        // Enemy centre: visible units/structures, fallback to mirrored base.
+        float ex = enemyBase[0], ez = enemyBase[2], ew = 0.25f;
+        bool haveEnemy = false;
+        for (const EnemyInfo& e : enemies) {
+            if (e.radarOnly) continue;
+            ex += e.x * 1.0f; ez += e.z * 1.0f; ew += 1.0f;
+            haveEnemy = true;
+        }
+        if (!haveEnemy) {
+            ex = enemyBase[0]; ez = enemyBase[2]; ew = 1.0f;
+        } else { ex /= ew; ez /= ew; }
+        // Remembered enemy structure centre supplements live contact.
+        float mx = 0.0f, mz = 0.0f; int mc = 0;
+        for (const EnemyStructureMemory& m : enemyStructureMemory) {
+            if (frame - m.frame > 3600) continue;
+            mx += m.x; mz += m.z; mc++;
+        }
+        if (mc > 0) { ex = (ex + mx / float(mc)) * 0.5f; ez = (ez + mz / float(mc)) * 0.5f; }
+
+        // Allied mobile gathering point, if any: use it as a candidate so the
+        // army naturally joins the team's forward gathering point.
+        float alx = 0.0f, alz = 0.0f; int alc = int(allyArmyPoints.size());
+        for (const auto& p : allyArmyPoints) { alx += p.first; alz += p.second; }
+        if (alc > 0) { alx /= float(alc); alz /= float(alc); }
+
+        struct FrontCand { float x, z, score; int type; };
+        std::vector<FrontCand> cands;
+        auto addCand = [&](float x, float z, int type, float bonus) {
+            if (x < 420.0f || z < 420.0f || x > mapW - 420.0f || z > mapH - 420.0f)
+                return;
+            int gx = int(x / THREAT_CELL), gz = int(z / THREAT_CELL);
+            float held = 0.0f;
+            if (gx >= 0 && gz >= 0 && gx < threatW && gz < threatH &&
+                int(ownHeldField.size()) == threatW * threatH) {
+                size_t idx = size_t(gz) * size_t(threatW) + size_t(gx);
+                held = std::min(2.0f, ownHeldField[idx] + allyHeldField[idx]);
+            }
+            float th = threatAt(x, z);
+            float dCenter = dist2D(x, z, mapW * 0.5f, mapH * 0.5f);
+            float dHome = dist2D(x, z, home[0], home[2]);
+            if (dHome < 900.0f) return; // keep staging outside the base
+            if (!isUnitOpenGround(x, z, 80.0f, 55.0f)) return;
+            float score = bonus + std::min(320.0f, held * 150.0f) -
+                          std::min(500.0f, th * 0.18f) -
+                          std::min(260.0f, dCenter * 0.035f) +
+                          std::min(180.0f, dHome * 0.018f);
+            cands.push_back({x, z, score, type});
+        };
+        addCand(mapW * 0.5f, mapH * 0.5f, 0, 520.0f);
+        addCand((cx + ex) * 0.5f, (cz + ez) * 0.5f, 1, 480.0f);
+        addCand(home[0] + (ex - home[0]) * 0.42f,
+                home[2] + (ez - home[2]) * 0.42f, 1, 430.0f);
+        if (alc > 0)
+            addCand(alx + (ex - alx) * 0.15f, alz + (ez - alz) * 0.15f, 2, 500.0f);
+        // Forward axis points: prefer a narrow walkable passage (choke).
+        for (float f : {0.34f, 0.45f, 0.56f}) {
+            float px = home[0] + (ex - home[0]) * f;
+            float pz = home[2] + (ez - home[2]) * f;
+            if (px < 420.0f || pz < 420.0f || px > mapW - 420.0f || pz > mapH - 420.0f)
+                continue;
+            if (!isUnitOpenGround(px, pz, 70.0f, 50.0f)) continue;
+            int blocked = 0;
+            for (int k = 0; k < 12; ++k) {
+                float a = 2.0f * PI * float(k) / 12.0f;
+                if (!isUnitOpenGround(px + std::cos(a) * 260.0f,
+                                      pz + std::sin(a) * 260.0f, 50.0f, 60.0f))
+                    blocked++;
+            }
+            float choke = (blocked >= 3 && blocked <= 8)
+                              ? 80.0f + float(blocked - 3) * 25.0f : 0.0f;
+            addCand(px, pz, 2, 360.0f + choke);
+        }
+        // Prefer a front ally's defensive position if they stand between us and
+        // the enemy: fortify/fight alongside their point.
+        for (const AllyDefenseCluster& c : allyDefenseClusters) {
+            float dAllyEnemy = dist2D(c.x, c.z, ex, ez);
+            float dHomeEnemy = dist2D(home[0], home[2], ex, ez);
+            if (dAllyEnemy < dHomeEnemy)
+                addCand(c.x + (ex - c.x) * 0.12f, c.z + (ez - c.z) * 0.12f,
+                        3, 410.0f + std::min(160.0f, float(c.towers) * 25.0f));
+        }
+        if (cands.empty()) {
+            // Keep the safe base rally as fallback until an open front point exists.
+            if (!frontAnchorValid) return;
+        } else {
+            FrontCand best = cands[0];
+            for (const FrontCand& c : cands)
+                if (c.score > best.score) best = c;
+            if (!frontAnchorValid ||
+                dist2D(best.x, best.z, frontAnchor[0], frontAnchor[1]) > 520.0f ||
+                frame - frontAnchorFrame >= 900) {
+                frontAnchor[0] = best.x; frontAnchor[1] = best.z;
+                frontAnchorType = best.type;
+                frontAnchorValid = true;
+            }
+            frontAnchor[2] = cb->Map_getElevationAt
+                                 ? cb->Map_getElevationAt(aiId, frontAnchor[0], frontAnchor[1])
+                                 : home[1];
+        }
+        if (frame - lastFrontLogFrame >= 900) {
+            lastFrontLogFrame = frame;
+            char fbuf[240];
+            const char* tn = frontAnchorType == 0 ? "center" :
+                             (frontAnchorType == 1 ? "midpoint" :
+                              (frontAnchorType == 2 ? "choke" : "allyfront"));
+            std::snprintf(fbuf, sizeof(fbuf),
+                          "front: anchor=(%.0f,%.0f) type=%s teamCenter=(%.0f,%.0f) enemyCenter=(%.0f,%.0f) allyDefClusters=%d allyArmy=%d",
+                          frontAnchor[0], frontAnchor[1], tn, cx, cz, ex, ez,
+                          int(allyDefenseClusters.size()), int(allyArmyPoints.size()));
+            log(fbuf);
+        }
     }
 
     void refreshVisionMaps() {
@@ -3933,51 +4166,20 @@ public:
     bool issueBuild(int unitId, int defId, float x, float z, bool factoryOrder,
                     bool ignoreBudget = false) {
         if (!cb->Engine_handleCommand || unitId < 0 || defId < 0) return false;
-        // After the opening, keep a working resource cushion for factories
-        // and ongoing construction. Do not let idle builders start many
-        // expensive projects at once and drain the bank dry.
+        // Keep a low-energy guard for very expensive energy consumers only.
+        // Metal construction is no longer rationed by an in-flight ledger:
+        // builders spend continuously and factory queues keep moving.
         if (!factoryOrder && !ignoreBudget && openingComplete &&
-            cb->Economy_getCurrent && cb->Economy_getStorage && cb->Economy_getIncome) {
+            cb->Economy_getCurrent && cb->Economy_getStorage &&
+            cb->Economy_getIncome && cb->Economy_getUsage) {
             auto dit = defs.find(defId);
-            if (dit != defs.end()) {
-                const DefInfo& dd = dit->second;
-                if (dd.costMetal > 110.0f && metalId >= 0) {
-                    float mCur = cb->Economy_getCurrent(aiId, metalId);
-                    float mInc = cb->Economy_getIncome(aiId, metalId);
-                    float committed = 0.0f;
-                    for (const UnitInfo& u : ownUnits) {
-                        if (!u.beingBuilt || u.isMobileBuilder) continue;
-                        auto ud = defs.find(u.def);
-                        if (ud == defs.end() || ud->second.costMetal <= 110.0f) continue;
-                        float prog = 0.0f;
-                        if (cb->Unit_getBuildProgress)
-                            prog = std::clamp(cb->Unit_getBuildProgress(aiId, u.id), 0.0f, 1.0f);
-                        committed += ud->second.costMetal * (1.0f - prog);
-                    }
-                    for (const Pending& p : pending) {
-                        if (p.kind == 30) continue; // assist task, structure already counted
-                        auto pd = defs.find(p.defId);
-                        if (pd != defs.end() && pd->second.costMetal > 110.0f)
-                            committed += pd->second.costMetal;
-                    }
-                    // Spend at most ~55% of the current bank and ~8 seconds of
-                    // income on new construction; the remainder keeps factory
-                    // queues and already-started projects moving.
-                    float budget = std::max(60.0f, mCur * 0.55f + std::max(0.0f, mInc) * 10.0f);
-                    // Always allow the first started project even when its
-                    // full cost exceeds a short income horizon; otherwise hold
-                    // additional projects until active commitments drain.
-                    if (committed > 1.0f && committed + dd.costMetal > budget) return false;
-                }
-                if (dd.costEnergy > 200.0f && energyId >= 0 &&
-                    cb->Economy_getUsage) {
-                    float eCur = cb->Economy_getCurrent(aiId, energyId);
-                    float eStore = cb->Economy_getStorage(aiId, energyId);
-                    float eInc = cb->Economy_getIncome(aiId, energyId);
-                    float eUse = cb->Economy_getUsage(aiId, energyId);
-                    float eFloor = std::max(100.0f, eStore * 0.08f);
-                    if (eCur < eFloor && eInc <= eUse + 5.0f) return false;
-                }
+            if (dit != defs.end() && dit->second.costEnergy > 200.0f && energyId >= 0) {
+                float eCur = cb->Economy_getCurrent(aiId, energyId);
+                float eStore = cb->Economy_getStorage(aiId, energyId);
+                float eInc = cb->Economy_getIncome(aiId, energyId);
+                float eUse = cb->Economy_getUsage(aiId, energyId);
+                float eFloor = std::max(80.0f, eStore * 0.05f);
+                if (eCur < eFloor && eInc <= eUse + 5.0f) return false;
             }
         }
         // Never send the commander to distant/hill sites; constructors handle
@@ -4495,7 +4697,12 @@ public:
                     ed->second.weaponRange <= 1.0f)
                     continue;
                 float d = dist2D(u.x, u.z, e.x, e.z);
-                if (d < 900.0f && d < best) { best = d; close = &e; }
+                float dangerReach = 320.0f;
+                if (ed != defs.end()) {
+                    dangerReach = std::max(280.0f, ed->second.weaponRange * 0.9f + 90.0f);
+                    dangerReach = std::min(dangerReach, 650.0f);
+                }
+                if (d < dangerReach && d < best) { best = d; close = &e; }
             }
             if (!close) continue;
             float tx = home[0], tz = home[2];
@@ -4563,7 +4770,12 @@ public:
                     pit->builderId = -1;
                     ++pit;
                 } else {
-                    pit = pending.erase(pit);
+                    // Keep the site pending for another constructor to adopt;
+                    // do not delete construction work just because one builder
+                    // had to dodge a local threat.
+                    pit->builderId = -1;
+                    pit->frame = frame;
+                    ++pit;
                 }
             }
             builderFleeUntil[u.id] = frame + 120;
@@ -4845,7 +5057,7 @@ public:
         // first T2 lab is ordered around 6:30 and finishes near 8:30. Seeing
         // enemy heavy tech still pulls the lab forward to the 3:00 emergency
         // gate so we do not fall behind an early tech switch.
-        int t2GateFrame = enemyTechSeen ? 3 * 60 * 30 : 6 * 60 * 30 + 900;
+        int t2GateFrame = enemyTechSeen ? 3 * 60 * 30 : 5 * 60 * 30;
         int availableSpots = int(metalSpotsByHome.size());
         bool t2OpeningReady =
             (nanoDef < 0 || (nNano + pendNano) >= 4) &&
@@ -4940,6 +5152,7 @@ public:
                              (mIncome >= 380.0f ? 1 : 0) +
                              (enemyThreatPower >= 500.0f ? 2 : 0) +
                              (inDanger ? 2 : 0);
+            desiredDefense += std::min(2, int(allyDefenseClusters.size()));
             desiredDefense = std::min(desiredDefense, 16);
         }
         // Derived defense share: value of the assets the wall protects and
@@ -5956,6 +6169,59 @@ public:
             // steps stay on the light tower until the early line is set.
             int doneDef = nDefense + pendDef;
             int towerDef = defenseDef;
+            // Allied fortification: when an observed ally has a defensive
+            // cluster toward the enemy, lend one or two guns to its weak point
+            // while keeping the total under our defence share budget.
+            if (!forceLight && openingComplete && nFactory >= 1 &&
+                !allyDefenseClusters.empty() &&
+                doneDef < desiredDefense + std::min(2, int(allyDefenseClusters.size()))) {
+                float bestAllyD = 1e30f;
+                int bestAllyIdx = -1;
+                for (int ai = 0; ai < int(allyDefenseClusters.size()); ++ai) {
+                    const AllyDefenseCluster& ac = allyDefenseClusters[size_t(ai)];
+                    int near = 0;
+                    for (const UnitInfo& u : ownUnits) {
+                        if (!u.beingBuilt && isCombatDefense(u) &&
+                            dist2D(u.x, u.z, ac.x, ac.z) < 850.0f) near++;
+                    }
+                    if (near >= 2) continue;
+                    float dAllyEnemy = dist2D(ac.x, ac.z, enemyBase[0], enemyBase[2]);
+                    float dHomeEnemy = dist2D(home[0], home[2], enemyBase[0], enemyBase[2]);
+                    float score = dist2D(ac.x, ac.z, home[0], home[2]) +
+                                  (dAllyEnemy < dHomeEnemy ? -900.0f : 0.0f);
+                    if (score < bestAllyD) { bestAllyD = score; bestAllyIdx = ai; }
+                }
+                if (bestAllyIdx >= 0) {
+                    const AllyDefenseCluster& ac = allyDefenseClusters[size_t(bestAllyIdx)];
+                    int useDef = defenseDef;
+                    if (heavyDefenseDef >= 0 && doneDef >= 2 &&
+                        canBuilderBuild(builder.def, heavyDefenseDef))
+                        useDef = heavyDefenseDef;
+                    float ax = ac.x, az = ac.z;
+                    float ddx = enemyBase[0] - ax, ddz = enemyBase[2] - az;
+                    float ddl = std::sqrt(ddx * ddx + ddz * ddz);
+                    if (ddl > 1.0f) { ax += ddx / ddl * 180.0f; az += ddz / ddl * 180.0f; }
+                    float fx = 0.0f, fz = 0.0f;
+                    bool placed = findBuildSpotAround(ax, az, useDef, 90.0f, fx, fz,
+                                                      110.0f, 520.0f, 60.0f, 90.0f);
+                    if (!placed)
+                        placed = findBuildSpotAround(ac.x, ac.z, useDef, 90.0f, fx, fz,
+                                                     110.0f, 560.0f, 60.0f, 90.0f);
+                    if (placed && issueBuild(builder.id, useDef, fx, fz, false)) {
+                        queueSite(useDef, fx, fz, frame, -1, 3, builder.id);
+                        if (frame - lastAllyFortifyLogFrame >= 300) {
+                            lastAllyFortifyLogFrame = frame;
+                            char afbuf[200];
+                            std::snprintf(afbuf, sizeof(afbuf),
+                                          "ally fortify: %s at (%.0f,%.0f) near ally cluster (%.0f,%.0f) towers=%d",
+                                          defName(useDef).c_str(), fx, fz, ac.x, ac.z,
+                                          ac.towers);
+                            log(afbuf);
+                        }
+                        return true;
+                    }
+                }
+            }
             if (!forceLight && eliteDefenseDef >= 0 && nAdvFactory >= 1 &&
                 effIncome >= 120.0f && doneDef >= 3 &&
                 (doneDef % 5 == 4) &&
@@ -6147,6 +6413,18 @@ public:
             float ecoX = home[0], ecoZ = home[2];
             if (economyClusterAnchor(ecoX, ecoZ)) addDefAnchor(ecoX, ecoZ, 80.0f);
             addDefAnchor(home[0], home[2], 60.0f);
+            // Fortify observed allied defence clusters and the frontmost ally
+            // position: gaps near allied guns are shared team weak points.
+            for (const AllyDefenseCluster& ac : allyDefenseClusters) {
+                float bonus = 170.0f + std::min(140.0f, float(ac.towers) * 26.0f);
+                if (ac.aa == 0 && enemyAir > 0) bonus += 70.0f;
+                addDefAnchor(ac.x, ac.z, bonus, true);
+                float adx = enemyBase[0] - ac.x, adz = enemyBase[2] - ac.z;
+                float alen = std::sqrt(adx * adx + adz * adz);
+                if (alen > 1.0f)
+                    addDefAnchor(ac.x + adx / alen * 190.0f,
+                                 ac.z + adz / alen * 190.0f, bonus * 0.8f, true);
+            }
             // Layered approach lane: when a visible force or recent attack
             // origin points at the base, seed forward anchors along that lane
             // plus two shoulder positions so turrets form a wall facing the
@@ -6356,6 +6634,12 @@ public:
                 if (u.isExtractor && dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f)
                     continue;
                 anchors.push_back({u.x, u.z, 1, protectedValueNear(u.x, u.z, 420.0f)});
+            }
+            for (const AllyDefenseCluster& ac : allyDefenseClusters) {
+                if (ac.aa > 0) continue;
+                float av = 260.0f + float(ac.towers) * 85.0f;
+                anchors.push_back({ac.x, ac.z, wantForValue(ac.x, ac.z, av),
+                                   av});
             }
             if (anchors.empty())
                 anchors.push_back({home[0], home[2], 2,
@@ -6971,21 +7255,7 @@ public:
             {'M', 1}, {'P', 1}, {'M', 2}, {'P', 2},
             {'M', 3}, {'M', 4}, {'P', 3}, {'D', 1}, {'C', 1},
             {'M', 5}, {'M', 6}, {'P', 4}, {'N', 1},
-            {'M', 7}, {'M', 8}, {'P', 5}, {'R', 1}, {'N', 2},
-            {'M', 9}, {'M', 10}, {'A', 1}, {'M', 11},
-            {'D', 2}, {'C', 2}, {'M', 12}, {'N', 3},
-            {'M', 13}, {'M', 14}, {'A', 2}, {'N', 4},
-            {'M', 15}, {'D', 3}, {'Q', 1}, {'C', 3},
-            {'M', 16}, {'M', 17}, {'M', 18}, {'N', 5},
-            {'A', 3}, {'M', 19}, {'D', 4}, {'Q', 2},
-            {'M', 20}, {'C', 4}, {'N', 6}, {'A', 4},
-            {'N', 7}, {'N', 8}, {'C', 5}, {'N', 9},
-            {'N', 10}, {'N', 11}, {'N', 12}, {'A', 5},
-            {'P', 6}, {'A', 6}, {'C', 6}, {'M', 21},
-            {'M', 22}, {'A', 7}, {'C', 7}, {'M', 23},
-            {'M', 24}, {'A', 8}, {'C', 8}, {'M', 25},
-            {'M', 26}, {'A', 9}, {'C', 9}, {'P', 7},
-            {'A', 10}, {'M', 27}, {'A', 11}
+            {'M', 7}, {'M', 8}, {'P', 5}, {'R', 1}, {'N', 2}
         };
         auto openStepAvailable = [&](char k) -> bool {
             switch (k) {
@@ -7106,10 +7376,9 @@ public:
                 }
             }
         }
-        // Safety valve: if a restricted map never allows one scheduled site,
-        // release the builder market after nine minutes instead of locking
-        // the whole game into the opening plan.
-        bool openingDone = openingPlanComplete || frame >= 9 * 60 * 30;
+        // Release the direct priority scheduler quickly if a restricted map
+        // blocks a scheduled opening step.
+        bool openingDone = openingPlanComplete || frame >= 3 * 60 * 30;
         openingComplete = openingDone || (nNano + pendNano) >= 1;
         if (openingDone && !openingPlanLoggedDone) {
             openingPlanLoggedDone = true;
@@ -7249,7 +7518,7 @@ public:
         std::vector<int> builderBatch;
         int jobPicked[17] = {0};
         int jobPickedTotal = 0;
-        const size_t kMaxBuildersPerTick = 32;
+        const size_t kMaxBuildersPerTick = 64;
         if (idle.size() <= kMaxBuildersPerTick) {
             builderBatch = idle;
         } else {
@@ -7485,8 +7754,8 @@ public:
 
             int totalSpots = int(metalSpotsByHome.size());
             int desiredMex = std::min(totalSpots,
-                                      6 + int(std::min(70.0f, std::max(0.0f, mIncome) * 1.2f)) +
-                                          nCtors * 2 + int(frame / 1800));
+                                      4 + int(std::min(60.0f, std::max(0.0f, mIncome) * 0.45f)) +
+                                          nCtors / 2 + int(frame / 900));
             int earlyMexTarget = desiredMex;
 
             // Production buildings are strategic capacity rather than routine
@@ -7544,6 +7813,43 @@ public:
             // field features far from home clears them before taking a new
             // market job.
             if (!assigned && tryFieldReclaimNearby(b)) assigned = true;
+
+            // Direct core-growth priorities run before the scored market:
+            // power stalls, extractor expansion, conversion and build power
+            // must never wait behind a heuristic score comparison.
+            if (!assigned && openingDone) {
+                if (allowBasicPower && energyLow && tryEnergy(b)) {
+                    assigned = true; pendEnergy++;
+                }
+                if (!assigned && allowBasicPower && powerDeficit && tryEnergy(b)) {
+                    assigned = true; pendEnergy++;
+                }
+                if (!assigned && nFactory >= 1 && (nMex + pendMex) < desiredMex &&
+                    tryMex(b)) {
+                    assigned = true; pendMex++;
+                }
+                int stableConvNow = (t2ConvSwitch ? nAdvConverter : nConverter) + pendConverter;
+                if (!assigned && allowConverter && stableConvNow < desiredConverters &&
+                    tryConverter(b)) {
+                    assigned = true; pendConverter++;
+                }
+                int nanoNow = nNano + pendNano;
+                int nanoDirectTarget = std::min(
+                    desiredNano, 2 + nFactory * 2 + nAdvFactory * 2 +
+                                     int(std::max(0.0f, mIncome) / 80.0f));
+                if (!assigned && nanoDef >= 0 && nFactory >= 1 &&
+                    (factoryNanoDeficit() > 0 || nanoNow < nanoDirectTarget)) {
+                    bool willAdvNano = advNanoDef >= 0 && nAdvFactory >= 1 &&
+                                       mIncome >= 35.0f &&
+                                       (nAdvNano + pendAdvNano) < desiredAdvNano &&
+                                       canBuilderBuild(b.def, advNanoDef);
+                    if (tryNano(b)) {
+                        assigned = true;
+                        if (willAdvNano) pendAdvNano++;
+                        else pendNano++;
+                    }
+                }
+            }
 
             // Compact builder market: each idle builder evaluates feasible
             // jobs with gain/cost-style scores including walk distance and a
@@ -8750,7 +9056,7 @@ public:
         for (const Pending& p : pending) if (p.kind == 0) --openSpots;
         openSpots = std::max(0, openSpots);
         int incomeTarget = int(std::round(
-            (2.0f + std::max(0.0f, mIncome) / 5.5f + float(frame) / 1500.0f) *
+            (3.0f + std::max(0.0f, mIncome) / 3.0f + float(frame) / 1200.0f) *
             spendProfile.builderNeed));
         int ownedMex = std::max(0, int(metalSpotsByHome.size()) - openSpots);
         int upgradableMexNow = 0;
@@ -8781,12 +9087,11 @@ public:
                              std::max(0.0f, mCur - mStore * 0.35f) / 80.0f;
             spillHands = int(std::clamp(spillRaw, 0.0f, 25.0f));
         }
-        int feedCap = std::max(4, int((std::max(0.0f, mIncome) * 1.6f +
-                                       std::max(0.0f, mCur) * 0.05f + 20.0f) / 7.0f) +
+        int feedCap = std::max(6, int((std::max(0.0f, mIncome) * 4.0f +
+                                       std::max(0.0f, mCur) * 0.10f + 40.0f) / 10.0f) +
                                   spillHands);
         int totalBuilderTarget = std::clamp(
-            std::min(std::min(incomeTarget, std::max(16, workloadTarget)) + spillHands,
-                     feedCap), 2, 110);
+            std::min(std::max(incomeTarget, 4) + spillHands, feedCap), 2, 140);
         if (frame - lastFactoryFloorLogFrame >= 600) {
             lastFactoryFloorLogFrame = frame;
             char ffbuf[230];
@@ -8893,12 +9198,10 @@ public:
             // cleared so defenders can be queued immediately.
             int factoryQueuedCtors = 0;
             int factoryQueuedCombat = 0;
-            int firstFactoryCmd = 0;
             if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
                 int ncmd = std::min(8, cb->Unit_getCurrentCommands(aiId, u.id));
                 for (int ci = 0; ci < ncmd; ++ci) {
                     int cid = cb->Unit_CurrentCommand_getId(aiId, u.id, ci);
-                    if (ci == 0) firstFactoryCmd = cid;
                     if (cid < 0 && isRealConstructorDef(-cid)) factoryQueuedCtors++;
                     if (cid < 0 && !isRealConstructorDef(-cid)) {
                         auto od = defs.find(-cid);
@@ -8911,43 +9214,20 @@ public:
             int combatInField = liveCombat + queuedCombatCount;
             bool localDefenseUrgent = enemyGroundNearPower > 0.0f && !staticCoversRaid;
             bool landLab = (u.def == factoryDef || u.def == advFactoryDef);
-            bool headCtor = (firstFactoryCmd < 0 &&
-                             isRealConstructorDef(-firstFactoryCmd));
             // Only a severe, close multi-unit push cancels a queued T1 lab
             // constructor; clearing the queue every few seconds during a
             // small raid destroyed production progress and repeatedly
             // restarted constructors. Never cancel defenders queued behind it
             // and give the emergency stop a longer cooldown.
-            bool severeClosePush = localDefenseUrgent &&
-                                   u.def == factoryDef &&
-                                   enemyGroundCloseCount >= 2 &&
-                                   enemyGroundClosePower >= 300.0f;
-            if (severeClosePush && headCtor && factoryQueuedCombat == 0) {
-                auto sit = factoryStopAt.find(u.id);
-                if (sit == factoryStopAt.end() || frame - sit->second >= 600) {
-                    if (issueStop(u.id)) {
-                        factoryStopAt[u.id] = frame;
-                        if (frame - lastFactoryStopLogFrame >= 300) {
-                            lastFactoryStopLogFrame = frame;
-                            char fsbuf[180];
-                            std::snprintf(fsbuf, sizeof(fsbuf),
-                                          "factory queue: cleared constructor head on %s#%d under severe close push",
-                                          defName(u.def).c_str(), u.id);
-                            log(fsbuf);
-                        }
-                    }
-                    continue;
-                }
-            }
             // Queue depth shrinks under base pressure so stale orders do not
             // bury the next defenders behind a long production queue.
-            int maxQueue = (u.def == airFactoryDef || u.def == advAirFactoryDef) ? 6 : 4;
+            int maxQueue = (u.def == airFactoryDef || u.def == advAirFactoryDef) ? 10 : 8;
             // Keep a rolling order window fed ahead of the factory so a line
             // never idles between elections while there is useful demand.
             if (mIncome >= 60.0f) maxQueue++;
             if (mIncome >= 120.0f) maxQueue++;
             if (mIncome >= 240.0f) maxQueue++;
-            maxQueue = std::min(maxQueue, 10);
+            maxQueue = std::min(maxQueue, 14);
             if (basePushThreat && landLab) maxQueue = std::min(maxQueue, 2);
             if (localDefenseUrgent && landLab) maxQueue = std::min(maxQueue, 1);
             if (u.commands >= maxQueue) continue;
@@ -8968,9 +9248,9 @@ public:
                 // always allow the very first builder if the base has none.
                 bool garrisonOk = combatInField >= garrisonFloor ||
                                   (nConstructors == 0 && !localDefenseUrgent);
-                bool queueSlotOk = factoryQueuedCtors < 2;
-                int maxBuildersByArmy = 10 + combatInField * 2 +
-                    int(std::min(45.0f, std::max(0.0f, mIncome) * 0.15f));
+                bool queueSlotOk = factoryQueuedCtors < 3;
+                int maxBuildersByArmy = 12 + combatInField * 2 +
+                    int(std::min(60.0f, std::max(0.0f, mIncome) * 0.25f));
                 bool armyRatioOk = nonComBuilders < maxBuildersByArmy;
                 bool targetOk = (projectedBuilders < totalBuilderTarget && have < target) ||
                                 (specialWaterCtor && !localDefenseUrgent);
@@ -8988,7 +9268,7 @@ public:
                 // constructor instead of combat.
                 bool wantCtor = (seqSlot == -1) ||
                                 (seqSlot == -2 && queueSlotOk &&
-                                 !(armyUrgent && factoryQueuedCtors == 0));
+                                 (!armyUrgent || factoryQueuedCtors == 0));
                 if (wantCtor && ctorAllowed) {
                     toBuild = facCtor;
                     ctorHave[facCtor] = have + 1;
@@ -9846,9 +10126,10 @@ public:
         if (isUnitOpenGround(px, pz, 60.0f, 45.0f)) { ax = px; az = pz; }
     }
 
-    void rallyPointForUnit(const UnitInfo& u, float& x, float& z) const {
-        float bx = rally[0], bz = rally[2];
-        squadAnchorForUnit(u.id, rally[0], rally[2], 195.0f, bx, bz);
+    void rallyPointForUnit(const UnitInfo& u, float& x, float& z,
+                           float baseX, float baseZ) const {
+        float bx = baseX, bz = baseZ;
+        squadAnchorForUnit(u.id, baseX, baseZ, 195.0f, bx, bz);
         x = bx; z = bz;
         long long uid = static_cast<long long>(u.id);
         float a = float((uid * 37) % 360) * PI / 180.0f;
@@ -10068,7 +10349,7 @@ public:
                         fightRetreatRatio -= 0.02f;
                         calibratedCombatScale *= 1.025f;
                     }
-                    fightRetreatRatio = std::clamp(fightRetreatRatio, 1.20f, 1.75f);
+                    fightRetreatRatio = std::clamp(fightRetreatRatio, 1.50f, 2.30f);
                     calibratedCombatScale = std::clamp(calibratedCombatScale, 0.80f, 1.25f);
                     lastFightLedgerLogFrame = frame;
                     char flbuf[240];
@@ -10276,10 +10557,13 @@ public:
             };
             float refX = outerExtractorThreat ? threat->x : home[0];
             float refZ = outerExtractorThreat ? threat->z : home[2];
+            int localEnemyUnits = 0;
             for (const EnemyInfo& e : enemies) {
                 if (dist2D(e.x, e.z, refX, refZ) < 1800.0f ||
-                    dist2D(e.x, e.z, home[0], home[2]) < 1600.0f)
+                    dist2D(e.x, e.z, home[0], home[2]) < 1600.0f) {
                     localEnemyPower += enemyP(e);
+                    if (!e.isConstructor && !e.isExtractor) localEnemyUnits++;
+                }
             }
             for (const UnitInfo& u : ownUnits) {
                 if (u.isCombat && !u.beingBuilt &&
@@ -10296,18 +10580,20 @@ public:
             float ratio = localEnemyPower / std::max(1.0f, localOwnPower);
             float baseD = dist2D(threat->x, threat->z, home[0], home[2]);
             float homeArrival = enemyArrivalTimeAt(home[0], home[2]);
-            // Full recall when the threat clearly outweighs local defenders,
-            // or when it is on the base core and locals are already losing.
-            if (localEnemyPower > 250.0f && ratio > 1.25f) defend = true;
-            if (baseD < 1100.0f && ratio > 0.70f) defend = true;
-            // A real attack group inside the base defense ring commits every
-            // combat unit together. A lone cheap scout/raider near the
-            // perimeter stays a local response and never freezes the main army
-            // while outer extractors are being killed across the map.
-            if (baseD < 1500.0f && localEnemyPower >= 75.0f) defend = true;
-            if (homeArrival < 8.0f && localEnemyPower >= 100.0f) defend = true;
+            // Full recall only for a real attack group at the core or one
+            // clearly outweighing local defenders. A lone raider/stray unit
+            // is handled by local responders and never freezes the push.
+            if (localEnemyPower > 400.0f && ratio > 1.25f) defend = true;
+            if (baseD < 1000.0f && localEnemyPower > 180.0f && ratio > 0.90f)
+                defend = true;
+            if (localEnemyUnits >= 3 && baseD < 1500.0f && localEnemyPower >= 250.0f)
+                defend = true;
+            if (homeArrival < 6.0f && localEnemyPower >= 250.0f) defend = true;
             localDefend = !defend;
             int modeNow = defend ? 2 : (localDefend ? 1 : 0);
+            if (modeNow == 2 && lastDefendMode != 2) coreEmergencyCount++;
+            if (modeNow == 1 && lastDefendMode != 1) localRaidCount++;
+            coreEmergencyActive = defend;
             if (modeNow != lastDefendMode ||
                 frame - lastDefendLogFrame >= 600) {
                 lastDefendMode = modeNow;
@@ -10327,7 +10613,7 @@ public:
         // Form a squad at the rally point first; attack once it is big enough.
         // This replaces the old behaviour where every unit ran at the enemy
         // alone as soon as it left the factory (a trickle).
-        int attackSize = 4 + nFactory * 2 + nMex / 4;
+        int attackSize = 4 + nFactory + nMex / 8;
         // Superior commits to pushes a bit earlier.
         attackSize = std::max(2, (attackSize * 85) / 100);
         if (aggression == 0) attackSize = (attackSize * 5) / 4;
@@ -10339,13 +10625,27 @@ public:
             if (frame >= regroupUntilFrame && nCombat >= attackSize) attacking = true;
         } else if (nCombat * 2 < attackSize) {
             attacking = false; // mauled: fall back and regroup as one squad
-            regroupUntilFrame = frame + 900;
+            regroupUntilFrame = frame + 450;
             retreatOrderFrame = frame;
             waveCommitted.clear();
         }
         if (!attacking && !defend && frame >= regroupUntilFrame)
             waveCommitted.clear();
+        if (attacking && !wasAttackingPrevious) attackLaunchCount++;
+        wasAttackingPrevious = attacking;
         updateSquadStates(defend, attacking);
+
+        // Forward staging point: the army forms and regroups at the map-based
+        // front anchor (center/choke/ally front), not at home, once it has a
+        // small group or an attack is underway.
+        float stageX = (frontAnchorValid && (attacking || nCombat >= 4))
+                           ? frontAnchor[0] : rally[0];
+        float stageZ = (frontAnchorValid && (attacking || nCombat >= 4))
+                           ? frontAnchor[1] : rally[2];
+        float stageY = (frontAnchorValid && (attacking || nCombat >= 4) &&
+                        frontAnchor[2] != 0.0f) ? frontAnchor[2] :
+                           (cb->Map_getElevationAt
+                                ? cb->Map_getElevationAt(aiId, stageX, stageZ) : rally[1]);
 
         // Home guard: keep a small reserve near the base while the main army
         // attacks, so an undefended base does not fall to a raid. When enemies
@@ -10634,7 +10934,7 @@ public:
                     log(fbuf);
                 }
                 attacking = false;
-                regroupUntilFrame = frame + 1200;
+                regroupUntilFrame = frame + 600;
                 retreatOrderFrame = frame;
                 waveCommitted.clear();
             }
@@ -10863,6 +11163,8 @@ public:
             }
         }
         raidCount = int(raidIds.size());
+        if (raiding && !wasRaiding) raidLaunchCount++;
+        wasRaiding = raiding;
 
         // Wave reinforcement staging: units produced while an attack is in
         // progress first gather at the rally point, then a whole batch (air
@@ -10882,7 +11184,7 @@ public:
                     auto ud = defs.find(u.def);
                     if (ud != defs.end() && ud->second.isAir) continue;
                 }
-                if (dist2D(u.x, u.z, rally[0], rally[2]) < 480.0f) {
+                if (dist2D(u.x, u.z, stageX, stageZ) < 480.0f) {
                     stagedCount++;
                     auto dit = defs.find(u.def);
                     if (dit != defs.end() && (dit->second.isAir || u.role == UnitRole::Bomber))
@@ -10890,16 +11192,16 @@ public:
                 }
             }
         }
-        int waveNeed = std::clamp(attackSize / 2, 3, 12);
+        int waveNeed = std::clamp(attackSize / 2, 2, 6);
         if (stagedAir > 0) {
-            int airNeed = std::clamp(nFactory * 2, 4, 12);
+            int airNeed = std::clamp(nFactory, 3, 6);
             waveNeed = std::max(waveNeed, airNeed);
         }
         if (stagedCount == 0) stagingSinceFrame = -1;
         else if (stagingSinceFrame < 0) stagingSinceFrame = frame;
         if (attacking && !defend && stagedCount > 0) {
             bool trigger = (stagedCount >= waveNeed) ||
-                           (stagingSinceFrame >= 0 && frame - stagingSinceFrame > 1200);
+                           (stagingSinceFrame >= 0 && frame - stagingSinceFrame > 450);
             if (trigger) {
                 // Close the join window: only units already at the rally join
                 // this committed wave; later arrivals wait for the next one.
@@ -10914,14 +11216,14 @@ public:
                         auto ud = defs.find(u.def);
                         if (ud != defs.end() && ud->second.isAir) continue;
                     }
-                    if (dist2D(u.x, u.z, rally[0], rally[2]) < 480.0f)
+                    if (dist2D(u.x, u.z, stageX, stageZ) < 480.0f)
                         waveCommitted.insert(u.id);
                 }
                 stagingSinceFrame = frame;
             }
         }
 
-        float tx = rally[0], ty = rally[1], tz = rally[2];
+        float tx = stageX, ty = stageY, tz = stageZ;
         float airTx = 0.0f, airTy = 0.0f, airTz = 0.0f;
         bool useAirTarget = false;
         bool airHold = false;
@@ -11326,8 +11628,8 @@ public:
             }
 
             if (retreatOrderFrame == frame && !defend && !unitNaval) {
-                float rgx = rally[0], rgz = rally[2];
-                rallyPointForUnit(u, rgx, rgz);
+                float rgx = stageX, rgz = stageZ;
+                rallyPointForUnit(u, rgx, rgz, stageX, stageZ);
                 float rgy = cb->Map_getElevationAt
                                 ? cb->Map_getElevationAt(aiId, rgx, rgz) : rally[1];
                 if (dist2D(u.x, u.z, rgx, rgz) > 120.0f)
@@ -11417,9 +11719,9 @@ public:
             if (!defend && !localDefend) {
                 auto sq = squadByUnit.find(u.id);
                 if (sq != squadByUnit.end() && squadFallingBack.count(sq->second)) {
-                    float rgx = rally[0], rgz = rally[2];
-                    rallyPointForUnit(u, rgx, rgz);
-                    if (u.commands == 0 && dist2D(u.x, u.z, rally[0], rally[2]) > 180.0f) {
+                    float rgx = stageX, rgz = stageZ;
+                    rallyPointForUnit(u, rgx, rgz, stageX, stageZ);
+                    if (u.commands == 0 && dist2D(u.x, u.z, stageX, stageZ) > 180.0f) {
                         float rgy = cb->Map_getElevationAt
                                         ? cb->Map_getElevationAt(aiId, rgx, rgz) : rally[1];
                         issueFight(u.id, rgx, rgy, rgz);
@@ -11464,7 +11766,7 @@ public:
                         if (si.stationaryTicks >= 12) {
                             float prefX = tx, prefZ = tz;
                             if (dist2D(u.x, u.z, prefX, prefZ) < 100.0f) {
-                                prefX = rally[0]; prefZ = rally[2];
+                                prefX = stageX; prefZ = stageZ;
                             }
                             float rx = 0.0f, rz = 0.0f;
                             if (findRecoveryWaypoint(u.x, u.z, prefX, prefZ, u.id, rx, rz)) {
@@ -11503,26 +11805,26 @@ public:
                 }
                 continue;
             }
-            if (attacking && !defend) {
-                bool nearRally = dist2D(u.x, u.z, rally[0], rally[2]) < 480.0f;
+            if (attacking && !defend && focusTargetId < 0) {
+                bool nearRally = dist2D(u.x, u.z, stageX, stageZ) < 480.0f;
                 bool stagingZone = nearRally || dist2D(u.x, u.z, home[0], home[2]) < 1400.0f;
                 if (stagingZone) {
                     if (!nearRally) {
-                        // Uncommitted new reinforcement walks to the rally and
-                        // waits for the next wave; committed units proceed.
+                        // Uncommitted new reinforcement walks to the forward
+                        // staging point; committed units proceed.
                         if (waveCommitted.count(u.id)) {
                             // continue to normal attack ordering below
                         } else {
-                            float rgx = rally[0], rgz = rally[2];
-                            rallyPointForUnit(u, rgx, rgz);
-                            if (u.commands == 0 && dist2D(u.x, u.z, rally[0], rally[2]) > 160.0f) {
-                                float rgy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rgx, rgz) : rally[1];
+                            float rgx = stageX, rgz = stageZ;
+                            formationPointForUnit(u, stageX, stageZ, 115.0f, rgx, rgz, 230.0f);
+                            if (u.commands == 0 && dist2D(u.x, u.z, stageX, stageZ) > 160.0f) {
+                                float rgy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rgx, rgz) : stageY;
                                 issueFight(u.id, rgx, rgy, rgz);
                             }
                             continue;
                         }
                     } else if (!waveCommitted.count(u.id)) {
-                        // At rally but outside the committed wave: hold.
+                        // At staging point but outside the committed wave: hold.
                         continue;
                     }
                 }
@@ -11536,14 +11838,12 @@ public:
                 uTx = airTx; uTy = airTy; uTz = airTz;
             }
             if (!atTarget) {
-                // Gathering at the rally point; do not re-order units already there.
-                if (dist2D(u.x, u.z, rally[0], rally[2]) < 260.0f) continue;
-                float rgx = rally[0], rgz = rally[2];
-                rallyPointForUnit(u, rgx, rgz);
+                // Gather at the forward staging point; do not re-order units there.
+                if (dist2D(u.x, u.z, stageX, stageZ) < 260.0f) continue;
+                float rgx = stageX, rgz = stageZ;
+                formationPointForUnit(u, stageX, stageZ, 115.0f, rgx, rgz, 230.0f);
                 uTx = rgx; uTz = rgz;
                 uTy = cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, rgx, rgz) : ty;
-            } else if (dist2D(u.x, u.z, uTx, uTz) < 140.0f) {
-                continue;
             }
             // Focus fire: air strikes use the independently chosen air target
             // (valuable economy/strategic target with acceptable AA risk),
@@ -11709,6 +12009,7 @@ public:
         }
         updateStructureMemory();
         updateEnemyStructureMemory();
+        updateFrontGeometry();
         updateStrategyProfile();
         cleanupPending();
         {
@@ -11815,6 +12116,35 @@ public:
         }
         perfSliceSamples++;
 
+        if (frame - lastStatusLogFrame >= 1800) {
+            lastStatusLogFrame = frame;
+            int bT1 = 0, bT2 = 0, bAir = 0, facBusy = 0, facQueued = 0;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt) continue;
+                if (isConstructionUnit(u)) {
+                    bool air = defs.find(u.def) != defs.end() && defs[u.def].isAir;
+                    if (air) bAir++;
+                    else if (advFactoryDef >= 0 && canBuilderBuild(u.def, advMexDef)) bT2++;
+                    else bT1++;
+                }
+                if (u.isFactory) {
+                    int ncmd = cb->Unit_getCurrentCommands ? cb->Unit_getCurrentCommands(aiId, u.id) : 0;
+                    if (ncmd > 0) facBusy++;
+                    if (ncmd > 1) facQueued += ncmd - 1;
+                }
+            }
+            float mCurS = (cb->Economy_getCurrent && metalId >= 0)
+                              ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
+            char stbuf[260];
+            std::snprintf(stbuf, sizeof(stbuf),
+                          "status: mex=%d/%d builders=%d/%d/%d income=%.0f bank=%.0f sites=%d busyFac=%d queued=%d army=%d attacks=%d raids=%d localRaids=%d core=%d front=(%.0f,%.0f)t%d",
+                          nMex, int(metalSpotsByHome.size()), bT1, bT2, bAir,
+                          mIncome, mCurS, int(pending.size()), facBusy, facQueued,
+                          nCombat, attackLaunchCount, raidLaunchCount, localRaidCount,
+                          coreEmergencyCount, frontAnchor[0], frontAnchor[1],
+                          frontAnchorType);
+            log(stbuf);
+        }
         if (frame >= TICK_FRAMES && frame - lastChatFrame > 2700) {
             lastChatFrame = frame;
             char buf[1280];

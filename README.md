@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.6.57**
+Version: **0.7.0**
 
 Short name: **KorgAI**
 
@@ -457,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.6.57/` — built AI files
-- `dist/korgai-v0.6.57.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.7.0/` — built AI files
+- `dist/korgai-v0.7.0.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.6.57.zip` somewhere.
+2. Extract `dist/korgai-v0.7.0.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -471,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.57\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.7.0\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -496,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.6.57` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.7.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.6.57\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.7.0\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.6.57` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.7.0` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.6.57\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.7.0\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.6.57**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.7.0**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.6.57-0.6.57>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.7.0-0.7.0>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1155,6 +1155,34 @@ first factory.
     raid group separate; LRPC battery target focus; resurrection search around
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
+
+- v0.7.0 radical economy/army/front rewrite:
+  - Economy is continuous throughput: shortened bootstrap opening plan (19 early steps,
+    released after 3 min at most), removed the global metal-commitment budget, added
+    direct core priorities for power, extractor expansion, converters and build power,
+    raised constructor targets/feed caps, factory queue depths (8-14), and constructor
+    queue slots, and doubled builder slicing throughput.
+  - Builders keep building through raids: local dodge uses actual enemy weapon reach,
+    preserves non-started pending sites for adoption instead of deleting them, and
+    factories no longer clear constructor queue heads under base attack.
+  - Added public-callback map geometry: own/ally held-ground fields, allied structure
+    and defence-cluster collection, and a sticky map front anchor preferring map centre,
+    midpoint, chokepoints and frontmost allied defence positions (`front:` logs).
+  - Main army stages and regroups at the forward front anchor (formation offsets keep
+    ranged units behind melee) instead of home; attacks commit earlier with smaller
+    waves, faster regrouping and no 40-second global freeze; lone raiders trigger only
+    local defenders while real base groups trigger full recall; fight fallback ratio
+    raised; focus fire removed the near-target skip.
+  - Allied fortification: builders add towers/AA near observed allied defence clusters
+    (capped by defence share, logged `ally fortify:`), and defence target scales with
+    allied clusters.
+  - Added `front:`, `status:` (income/mex/builders/sites/factories/army/attack/raid/core
+    counters) and `ally fortify:` diagnostics; analyzer markers updated.
+  - Added scenarios 121 lone-raid-local, 122 ally-fortify, 123 front-staging; updated
+    legacy tests for shortened opening, queue retention, 5:00 T2 gate and new front
+    staging; all 123 scenarios pass; warning-clean.
+
+
 - v0.6.57 security and bounds review:
   - Hardened callback result handling: capped unit-def, build-option and resource-spot
     counts; guarded missing unit-cost and team callbacks; validated resource ids before

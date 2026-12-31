@@ -13,12 +13,12 @@ local infos = {
 	},
 	{
 		key    = 'version',
-		value  = '0.6.57',
+		value  = '0.7.0',
 		desc   = 'AI version.',
 	},
 	{
 		key    = 'name',
-		value  = 'KorgAI v0.6.57',
+		value  = 'KorgAI v0.7.0',
 		desc   = 'human readable name.',
 	},
 	{
