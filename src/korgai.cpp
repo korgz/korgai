@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.10.0";
+static constexpr const char* KORGAI_VERSION = "0.10.1";
 
 class KorgAI {
 public:
@@ -78,6 +78,25 @@ public:
     std::unordered_map<int, int> lastNukeLaunchFrame;
     std::unordered_map<int, int> recentFeatureOrders;
     std::unordered_map<int, int> failedSiteReclaimFrame;
+    struct FeatureScanCacheEntry {
+        float x = 0.0f, z = 0.0f, radius = 0.0f;
+        int frame = -1;
+        std::vector<int> ids;
+    };
+    std::vector<FeatureScanCacheEntry> featureScanCache;
+    struct FeatureMetaCacheEntry {
+        int defId = -1;
+        int resurrectDef = -1;
+        bool reclaimable = false;
+        float metal = 0.0f;
+        float energy = 0.0f;
+        float reclaimLeft = 1.0f;
+        float x = 0.0f, z = 0.0f;
+        int frame = -1000000;
+    };
+    std::unordered_map<int, FeatureMetaCacheEntry> featureMetaCache;
+    static constexpr int FEATURE_SCAN_TTL = 60;
+    static constexpr int FEATURE_META_TTL = 150;
     int difficulty = 2; // fixed Superior difficulty (no difficulty option)
     int aggression = 1; // 0=defensive, 1=normal, 2=aggressive
     int factoryChoiceMode = -1; // -1=auto (bot lab first), 0=bots, 1=vehicles
@@ -287,13 +306,69 @@ public:
     int airWingState = 0; // 0 idle, 1 holding/forming, 2 striking, 3 returning/abort
     int lastAirPlantLogFrame = -100000;
     std::vector<int> scoutPointVisitedFrame;
-    int spotClaimCacheFrame = -1;
-    std::vector<uint8_t> spotClaimedTick;
+    mutable int spotClaimCacheFrame = -1;
+    mutable std::vector<uint8_t> spotClaimedTick;
     std::vector<int8_t> spotBuildMemo;
     std::vector<int8_t> spotLandMemo;
-    long long spotClaimRebuilds = 0;
-    long long spotClaimHits = 0;
+    mutable long long spotClaimRebuilds = 0;
+    mutable long long spotClaimHits = 0;
     long long spotMemoHits = 0;
+    // Per-tick work budget for expensive placement searches. Crowded late-game
+    // bases can otherwise trigger hundreds of failed ring scans in one second.
+    static constexpr int PLACEMENT_CELLS_PER_TICK = 6000;
+    int placementCellsThisTick = 0;
+    int placementBudgetBuilder = -1;
+    int placementCellsThisBuilder = 0;
+    int activeBuilderId = -1;
+    static constexpr int PLACEMENT_CELLS_PER_BUILDER = 2500;
+    struct PlacementFailKey {
+        int defId = -1;
+        int cx = 0, cz = 0;
+        int clearance = 0, startR = 0, maxR = 0, step = 0, arc = 0;
+        bool operator==(const PlacementFailKey& o) const {
+            return defId == o.defId && cx == o.cx && cz == o.cz &&
+                   clearance == o.clearance && startR == o.startR &&
+                   maxR == o.maxR && step == o.step && arc == o.arc;
+        }
+    };
+    struct PlacementFailHash {
+        size_t operator()(const PlacementFailKey& k) const {
+            uint64_t h = 1469598103934665603ull;
+            auto mix = [&](int v) {
+                h ^= uint32_t(v);
+                h *= 1099511628211ull;
+            };
+            mix(k.defId); mix(k.cx); mix(k.cz); mix(k.clearance);
+            mix(k.startR); mix(k.maxR); mix(k.step); mix(k.arc);
+            return size_t(h);
+        }
+    };
+    std::unordered_map<PlacementFailKey, int, PlacementFailHash> placementFailCache;
+    static constexpr int PLACEMENT_FAIL_TTL = 180;
+
+    static int quantPlacement(float v, float scale) {
+        return int(std::lround(v * scale));
+    }
+
+    bool placementFailedRecently(const PlacementFailKey& k) {
+        auto it = placementFailCache.find(k);
+        if (it == placementFailCache.end()) return false;
+        if (frame - it->second < PLACEMENT_FAIL_TTL) return true;
+        placementFailCache.erase(it);
+        return false;
+    }
+
+    void notePlacementFailure(const PlacementFailKey& k) {
+        if (placementFailCache.size() > 1024) {
+            for (auto it = placementFailCache.begin(); it != placementFailCache.end();) {
+                if (frame - it->second >= PLACEMENT_FAIL_TTL)
+                    it = placementFailCache.erase(it);
+                else ++it;
+            }
+            if (placementFailCache.size() > 1024) placementFailCache.clear();
+        }
+        placementFailCache[k] = frame;
+    }
     int lastPerfLogFrame = -100000;
     int lastScoutPickLogFrame = -100000;
     std::unordered_map<int, float> squadAssessRatio;
@@ -3382,25 +3457,72 @@ public:
 
     bool isSpotClaimed(int spotIdx, const std::vector<UnitInfo>& units) const {
         float sx = spotX(spotIdx), sz = spotZ(spotIdx);
+        const float r2 = 120.0f * 120.0f;
+        auto near = [&](float ux, float uz) {
+            float dx = ux - sx, dz = uz - sz;
+            return dx * dx + dz * dz < r2;
+        };
         for (const UnitInfo& u : units) {
-            if (u.isExtractor && dist2D(u.x, u.z, sx, sz) < 120.0f) return true;
+            if (u.isExtractor && near(u.x, u.z)) return true;
         }
         for (const auto& ap : allyExtractors) {
-            if (dist2D(ap.first, ap.second, sx, sz) < 120.0f) return true;
+            if (near(ap.first, ap.second)) return true;
         }
         // Allied under-construction extractor nanoframes and neutral extractor
         // frames are reported through otherTeamExtractors, not allyExtractors.
         for (const auto& ap : otherTeamExtractors) {
-            if (dist2D(ap.first, ap.second, sx, sz) < 120.0f) return true;
+            if (near(ap.first, ap.second)) return true;
         }
         for (const EnemyInfo& e : enemies) {
             if (!e.isExtractor) continue;
-            if (dist2D(e.x, e.z, sx, sz) < 120.0f) return true;
+            if (near(e.x, e.z)) return true;
         }
         for (const Pending& p : pending) {
             if (p.kind == 0 && p.spotIndex == spotIdx) return true;
         }
         return false;
+    }
+
+    // One claim-map rebuild per decision tick. Placement scans test dozens of
+    // candidate cells per tick and previously re-ran isSpotClaimed (all units
+    // x all spots) for every candidate, which dominated the AI frame cost.
+    void ensureSpotClaimCache() const {
+        int nSpotTotal = int(metalSpots.size() / 2);
+        if (spotClaimCacheFrame == frame &&
+            int(spotClaimedTick.size()) == nSpotTotal)
+            return;
+        spotClaimCacheFrame = frame;
+        spotClaimedTick.assign(size_t(std::max(0, nSpotTotal)), 0);
+        for (int idx : metalSpotsByHome) {
+            if (idx >= 0 && idx < nSpotTotal && isSpotClaimed(idx, ownUnits))
+                spotClaimedTick[size_t(idx)] = 1;
+        }
+        spotClaimRebuilds++;
+    }
+
+    bool spotClaimedCached(int idx) const {
+        if (idx < 0 || idx >= int(metalSpots.size() / 2)) return false;
+        ensureSpotClaimCache();
+        return idx < int(spotClaimedTick.size()) && spotClaimedTick[size_t(idx)] != 0;
+    }
+
+    void resetPlacementBudget() {
+        placementCellsThisTick = 0;
+        placementBudgetBuilder = -1;
+        placementCellsThisBuilder = 0;
+    }
+
+    bool consumePlacementCell(int builderId) {
+        if (placementCellsThisTick >= PLACEMENT_CELLS_PER_TICK) return false;
+        int key = builderId >= 0 ? builderId : activeBuilderId;
+        if (key != placementBudgetBuilder) {
+            placementBudgetBuilder = key;
+            placementCellsThisBuilder = 0;
+        }
+        if (placementCellsThisBuilder >= PLACEMENT_CELLS_PER_BUILDER) return false;
+        placementCellsThisTick++;
+        placementCellsThisBuilder++;
+        return true;
     }
 
     void buildLandReach() {
@@ -3504,20 +3626,23 @@ public:
         float maxD = isCommander ? 950.0f : 11000.0f;
         float curMetalInc = (cb->Economy_getIncome && metalId >= 0)
                                 ? cb->Economy_getIncome(aiId, metalId) : 0.0f;
+        // Enemy pressure is loop-invariant across candidate spots; collect it
+        // once instead of rescanning every enemy/memory list per spot.
+        int enemyCtorCount = 0;
+        for (const EnemyInfo& e : enemies) if (e.isConstructor) enemyCtorCount++;
+        float parallel = 1.0f + 0.18f * float(std::min(8, enemyCtorCount));
+        std::vector<const EnemyInfo*> enemyCtors;
+        enemyCtors.reserve(size_t(enemyCtorCount));
+        for (const EnemyInfo& e : enemies) if (e.isConstructor) enemyCtors.push_back(&e);
+        std::vector<std::pair<float, float>> recentEnemyCtorMemory;
+        for (const MobileMemory& m : enemyMobileMemory) {
+            if (!m.isConstructor || frame - m.frame > 1500) continue;
+            recentEnemyCtorMemory.push_back({m.x, m.z});
+        }
         // Per-tick spot claim cache: many builders call this in one tick, so
         // rebuild claimed status once instead of scanning units per spot.
         int nSpotTotal = int(metalSpots.size() / 2);
-        if (spotClaimCacheFrame != frame ||
-            int(spotClaimedTick.size()) != nSpotTotal) {
-            spotClaimCacheFrame = frame;
-            spotClaimedTick.assign(size_t(std::max(0, nSpotTotal)), 0);
-            for (int idx : metalSpotsByHome) {
-                if (idx >= 0 && idx < nSpotTotal &&
-                    isSpotClaimed(idx, ownUnits))
-                    spotClaimedTick[size_t(idx)] = 1;
-            }
-            spotClaimRebuilds++;
-        }
+        ensureSpotClaimCache();
         if (int(spotBuildMemo.size()) != nSpotTotal) {
             spotBuildMemo.assign(size_t(std::max(0, nSpotTotal)), -1);
             spotLandMemo.assign(size_t(std::max(0, nSpotTotal)), -1);
@@ -3594,20 +3719,15 @@ public:
             float ourTime = fromD / ourSpeed;
             float enemyClaimTime = 1e9f;
             if (mapW > 0.0f && mapH > 0.0f) {
-                int enemyCtorCount = 0;
-                for (const EnemyInfo& e : enemies) if (e.isConstructor) enemyCtorCount++;
-                float parallel = 1.0f + 0.18f * float(std::min(8, enemyCtorCount));
                 enemyClaimTime = dist2D(enemyBase[0], enemyBase[2], sx, sz) /
                                  (32.0f * parallel) + 12.0f;
-                for (const EnemyInfo& e : enemies) {
-                    if (!e.isConstructor) continue;
-                    float ed = dist2D(e.x, e.z, sx, sz);
+                for (const EnemyInfo* ep : enemyCtors) {
+                    float ed = dist2D(ep->x, ep->z, sx, sz);
                     if (ed < 800.0f) enemyClaimTime = std::min(enemyClaimTime, ed / 36.0f + 6.0f);
                 }
                 // Remembered enemy builders extend pressure at a decayed rate.
-                for (const MobileMemory& m : enemyMobileMemory) {
-                    if (!m.isConstructor || frame - m.frame > 1500) continue;
-                    float ed = dist2D(m.x, m.z, sx, sz);
+                for (const auto& mp : recentEnemyCtorMemory) {
+                    float ed = dist2D(mp.first, mp.second, sx, sz);
                     if (ed < 900.0f) enemyClaimTime = std::min(enemyClaimTime,
                                                               ed / 36.0f + 10.0f);
                 }
@@ -3619,8 +3739,8 @@ public:
                 pOpen = std::clamp(pOpen, 0.20f, 1.0f);
             }
             bool enemyCtorNear = false;
-            for (const EnemyInfo& e : enemies) {
-                if (e.isConstructor && dist2D(e.x, e.z, sx, sz) < 700.0f) {
+            for (const EnemyInfo* ep : enemyCtors) {
+                if (dist2D(ep->x, ep->z, sx, sz) < 700.0f) {
                     enemyCtorNear = true; break;
                 }
             }
@@ -3747,6 +3867,12 @@ public:
             if (h > -needDepth) return false;
         } else {
             if (h < 2.0f) return false;
+        }
+        float pos[3] = {x, h, z};
+        if (cb->Map_isPossibleToBuildAt &&
+            !cb->Map_isPossibleToBuildAt(aiId, defId, pos, 0))
+            return false;
+        if (!waterDef) {
             // Reject steep hillside/cliff footprints before issuing build orders
             // (the engine repeatedly rejects them, leaving builders stuck).
             float hx = 28.0f, hz = 28.0f;
@@ -3766,8 +3892,6 @@ public:
             }
             if (maxH - minH > 26.0f) return false;
         }
-        float pos[3] = {x, h, z};
-        if (cb->Map_isPossibleToBuildAt && !cb->Map_isPossibleToBuildAt(aiId, defId, pos, 0)) return false;
         return true;
     }
 
@@ -3892,7 +4016,7 @@ public:
 
     bool buildCellFree(int defId, float x, float z, float useClear, float footprint,
                        float candidateRadius, bool waterDef, bool largeDef, bool mfgDef,
-                       float failedSkip) const {
+                       float failedSkip) {
         float newHx = 16.0f, newHz = 16.0f;
         if (auto ndit = defs.find(defId); ndit != defs.end()) {
             newHx = float(ndit->second.xsize) * 4.0f;
@@ -3906,40 +4030,51 @@ public:
             return std::fabs(ux - x) < newHx + uhx &&
                    std::fabs(uz - z) < newHz + uhz;
         };
-        ownUnitGrid.query(x, z, std::max(550.0f, useClear + 120.0f), gridScratch);
+        // Single spatial query covers both footprint overlap and the wider
+        // manufacturing keep-out radius.
+        float gridR = std::max(620.0f, useClear + 120.0f);
+        ownUnitGrid.query(x, z, gridR, gridScratch);
         for (int idx : gridScratch) {
             if (idx < 0 || idx >= int(ownUnits.size())) continue;
             const UnitInfo& u = ownUnits[idx];
             if (boxesOverlap(u.x, u.z, u.def)) return false;
-            float need = useClear;
-            if (largeDef && isLargeBuildingDef(u.def))
-                need = std::max(need, footprint + footprintHalfDiagonal(u.def) + 140.0f);
-            if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
-            if (dist2D(u.x, u.z, x, z) < need) return false;
+            if (std::fabs(u.x - x) <= useClear && std::fabs(u.z - z) <= useClear &&
+                dist2D(u.x, u.z, x, z) < useClear)
+                return false;
+            if (!mfgDef && isManufacturingDef(u.def)) {
+                float need = manufacturingKeepout(u.def) + candidateRadius;
+                if (std::fabs(u.x - x) <= need && std::fabs(u.z - z) <= need &&
+                    dist2D(u.x, u.z, x, z) < need)
+                    return false;
+            }
         }
         for (const Pending& p : pending) {
             if (boxesOverlap(p.x, p.z, p.defId)) return false;
             float need = useClear;
             if (largeDef && isLargeBuildingDef(p.defId))
                 need = std::max(need, footprint + footprintHalfDiagonal(p.defId) + 140.0f);
-            if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) continue;
-            if (dist2D(p.x, p.z, x, z) < need) return false;
+            if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) {
+                // still check manufacturing keepout below
+            } else if (dist2D(p.x, p.z, x, z) < need) return false;
+            if (!mfgDef && isManufacturingDef(p.defId)) {
+                float mneed = manufacturingKeepout(p.defId) + candidateRadius;
+                if (std::fabs(p.x - x) <= mneed && std::fabs(p.z - z) <= mneed &&
+                    dist2D(p.x, p.z, x, z) < mneed)
+                    return false;
+            }
         }
-        if (!mfgDef) {
-            ownUnitGrid.query(x, z, 620.0f, gridScratch);
+        // Large/important buildings also keep clear of other large footprints
+        // in the same grid scan above.
+        if (largeDef) {
             for (int idx : gridScratch) {
                 if (idx < 0 || idx >= int(ownUnits.size())) continue;
                 const UnitInfo& u = ownUnits[idx];
-                if (!isManufacturingDef(u.def)) continue;
-                float need = manufacturingKeepout(u.def) + candidateRadius;
-                if (std::fabs(u.x - x) > need || std::fabs(u.z - z) > need) continue;
-                if (dist2D(u.x, u.z, x, z) < need) return false;
-            }
-            for (const Pending& p : pending) {
-                if (!isManufacturingDef(p.defId)) continue;
-                float need = manufacturingKeepout(p.defId) + candidateRadius;
-                if (std::fabs(p.x - x) > need || std::fabs(p.z - z) > need) continue;
-                if (dist2D(p.x, p.z, x, z) < need) return false;
+                if (!isLargeBuildingDef(u.def)) continue;
+                float need = std::max(useClear,
+                                      footprint + footprintHalfDiagonal(u.def) + 140.0f);
+                if (std::fabs(u.x - x) <= need && std::fabs(u.z - z) <= need &&
+                    dist2D(u.x, u.z, x, z) < need)
+                    return false;
             }
         }
         for (const auto& hp : humanStructures) {
@@ -3947,15 +4082,14 @@ public:
             if (std::fabs(hp.first - x) > need || std::fabs(hp.second - z) > need) continue;
             if (dist2D(hp.first, hp.second, x, z) < need) return false;
         }
-        if (nearbyUnitOccupies(x, z, useClear)) return false;
         for (int idx : metalSpotsByHome) {
-            if (isSpotClaimed(idx, ownUnits)) continue;
-            // A factory must also keep its exit apron clear of an unclaimed
-            // extractor spot (the extactor will be built there later).
+            float sx = spotX(idx), sz = spotZ(idx);
             float spotNeed = mfgDef
                                  ? manufacturingKeepout(defId) + candidateRadius
                                  : 130.0f;
-            if (dist2D(spotX(idx), spotZ(idx), x, z) < spotNeed) return false;
+            if (std::fabs(sx - x) > spotNeed || std::fabs(sz - z) > spotNeed) continue;
+            if (spotClaimedCached(idx)) continue;
+            if (dist2D(sx, sz, x, z) < spotNeed) return false;
         }
         for (const FailedSite& fs : failedSites) {
             if (fs.defId != defId) continue;
@@ -3965,6 +4099,9 @@ public:
         if (inReservedStreet(x, z, candidateRadius)) return false;
         if (!canBuildAt(defId, x, z)) return false;
         if (mfgDef && !waterDef && !factoryApronClear(defId, x, z)) return false;
+        // Engine occupancy query is the most expensive check, so only run it
+        // after every cheap terrain/layout test has passed.
+        if (nearbyUnitOccupies(x, z, useClear)) return false;
         return true;
     }
 
@@ -3986,6 +4123,16 @@ public:
         if (pitch <= 0.0f)
             pitch = Placement::latticePitch(dd.xsize, dd.zsize, clearance);
         pitch = std::max(16.0f, pitch);
+        PlacementFailKey failKey;
+        failKey.defId = defId;
+        failKey.cx = quantPlacement(anchorX, 1.0f / 16.0f);
+        failKey.cz = quantPlacement(anchorZ, 1.0f / 16.0f);
+        failKey.clearance = quantPlacement(clearance, 1.0f / 8.0f);
+        failKey.startR = 0;
+        failKey.maxR = quantPlacement(maxDist, 1.0f / 8.0f);
+        failKey.step = quantPlacement(pitch, 1.0f / 4.0f);
+        failKey.arc = 0;
+        if (placementFailedRecently(failKey)) return false;
         float hx = float(dd.xsize) * 4.0f;
         float hz = float(dd.zsize) * 4.0f;
         float footprint = std::sqrt(hx * hx + hz * hz);
@@ -4041,6 +4188,7 @@ public:
                     float z = baseZ + float(dz) * pitch;
                     if (dist2D(x, z, anchorX, anchorZ) > maxDist + clusterOffset + 0.5f) continue;
                     if (x < 220.0f || z < 220.0f || x > mapW - 220.0f || z > mapH - 220.0f) continue;
+                    if (!consumePlacementCell(-1)) return false;
                     {
                         float h = cb->Map_getElevationAt(aiId, x, z);
                         if (waterDef ? (h > 1.0f) : (h < 2.0f)) continue;
@@ -4062,11 +4210,13 @@ public:
                         else if (nearestKin >= latticeAisleWidth()) ++latticeIsleCount;
                         else ++latticeApartCount;
                     }
+                    placementFailCache.erase(failKey);
                     outX = x; outZ = z;
                     return true;
                 }
             }
         }
+        notePlacementFailure(failKey);
         return false;
     }
 
@@ -4074,6 +4224,16 @@ public:
                              float startR = 0.0f, float maxR = 2400.0f,
                              float radiusStep = 110.0f, float arcStep = 180.0f) {
         if (!cb->Map_getElevationAt) return false;
+        PlacementFailKey failKey;
+        failKey.defId = defId;
+        failKey.cx = quantPlacement(cx, 1.0f / 16.0f);
+        failKey.cz = quantPlacement(cz, 1.0f / 16.0f);
+        failKey.clearance = quantPlacement(clearance, 1.0f / 8.0f);
+        failKey.startR = quantPlacement(startR, 1.0f / 8.0f);
+        failKey.maxR = quantPlacement(maxR, 1.0f / 8.0f);
+        failKey.step = quantPlacement(radiusStep, 1.0f / 4.0f);
+        failKey.arc = quantPlacement(arcStep, 1.0f / 4.0f);
+        if (placementFailedRecently(failKey)) return false;
         float gap = (radiusStep < 60.0f) ? 0.0f : 20.0f;
         float r0 = std::max(startR, clearance + gap);
         // First pass keeps generous spacing. If friendly units crowd the base
@@ -4116,6 +4276,7 @@ public:
                     float x = cx + std::cos(ang) * r;
                     float z = cz + std::sin(ang) * r;
                     if (x < 220.0f || z < 220.0f || x > mapW - 220.0f || z > mapH - 220.0f) continue;
+                    if (!consumePlacementCell(-1)) return false;
                     {
                         float h = cb->Map_getElevationAt(aiId, x, z);
                         if (waterDef ? (h > 1.0f) : (h < 2.0f)) continue;
@@ -4134,12 +4295,14 @@ public:
                                        waterDef, largeDef, mfgDef, failedSkip))
                         continue;
 
+                    placementFailCache.erase(failKey);
                     outX = x;
                     outZ = z;
                     return true;
                 }
             }
         }
+        notePlacementFailure(failKey);
         return false;
     }
 
@@ -4570,23 +4733,89 @@ public:
         return true;
     }
 
+    void gatherFeaturesCached(float cx, float cz, float radius, std::vector<int>& out) {
+        if (!cb->getFeaturesIn) return;
+        for (FeatureScanCacheEntry& e : featureScanCache) {
+            if (frame - e.frame <= FEATURE_SCAN_TTL && frame >= e.frame &&
+                std::fabs(e.x - cx) <= 24.0f && std::fabs(e.z - cz) <= 24.0f &&
+                std::fabs(e.radius - radius) <= 1.0f) {
+                for (int fid : e.ids) {
+                    if (std::find(out.begin(), out.end(), fid) == out.end())
+                        out.push_back(fid);
+                }
+                return;
+            }
+        }
+        float center[3] = {cx,
+                           cb->Map_getElevationAt
+                               ? cb->Map_getElevationAt(aiId, cx, cz) : home[1],
+                           cz};
+        int featureIds[128];
+        int n = cb->getFeaturesIn(aiId, center, radius, false, featureIds, 128);
+        n = std::clamp(n, 0, 128);
+        if (featureScanCache.size() >= 24) {
+            featureScanCache.erase(
+                std::remove_if(featureScanCache.begin(), featureScanCache.end(),
+                               [&](const FeatureScanCacheEntry& e) {
+                                   return frame - e.frame > FEATURE_SCAN_TTL * 2;
+                               }),
+                featureScanCache.end());
+            if (featureScanCache.size() >= 24) featureScanCache.erase(featureScanCache.begin());
+        }
+        FeatureScanCacheEntry entry;
+        entry.x = cx; entry.z = cz; entry.radius = radius; entry.frame = frame;
+        entry.ids.assign(featureIds, featureIds + n);
+        for (int fid : entry.ids) {
+            if (std::find(out.begin(), out.end(), fid) == out.end())
+                out.push_back(fid);
+        }
+        featureScanCache.push_back(std::move(entry));
+    }
+
+    const FeatureMetaCacheEntry& featureMeta(int featureId) {
+        auto it = featureMetaCache.find(featureId);
+        if (it != featureMetaCache.end() &&
+            frame - it->second.frame <= FEATURE_META_TTL &&
+            frame >= it->second.frame)
+            return it->second;
+        if (it == featureMetaCache.end() && featureMetaCache.size() > 2048) {
+            for (auto mit = featureMetaCache.begin(); mit != featureMetaCache.end();) {
+                if (frame - mit->second.frame > 600) mit = featureMetaCache.erase(mit);
+                else ++mit;
+            }
+            if (featureMetaCache.size() > 2048) featureMetaCache.clear();
+        }
+        FeatureMetaCacheEntry m;
+        m.frame = frame;
+        if (cb->Feature_getDef) m.defId = cb->Feature_getDef(aiId, featureId);
+        if (m.defId >= 0 && cb->FeatureDef_isReclaimable)
+            m.reclaimable = cb->FeatureDef_isReclaimable(aiId, m.defId);
+        else if (m.defId >= 0)
+            m.reclaimable = true;
+        if (m.defId >= 0 && cb->FeatureDef_getContainedResource && metalId >= 0) {
+            m.metal = cb->FeatureDef_getContainedResource(aiId, m.defId, metalId);
+            m.energy = energyId >= 0
+                           ? cb->FeatureDef_getContainedResource(aiId, m.defId, energyId)
+                           : 0.0f;
+        }
+        if (cb->Feature_getReclaimLeft)
+            m.reclaimLeft = cb->Feature_getReclaimLeft(aiId, featureId);
+        if (cb->Feature_getPosition) {
+            float pos[3] = {0.0f, 0.0f, 0.0f};
+            cb->Feature_getPosition(aiId, featureId, pos);
+            m.x = pos[0]; m.z = pos[2];
+        }
+        if (cb->Feature_getResurrectDef)
+            m.resurrectDef = cb->Feature_getResurrectDef(aiId, featureId);
+        auto res = featureMetaCache.insert_or_assign(featureId, m);
+        return res.first->second;
+    }
+
     bool tryReclaim(const UnitInfo& builder, bool energyLow, std::vector<int>& usedFeatures) {
         if (!cb->getFeaturesIn || !cb->Feature_getDef || !cb->Feature_getPosition) return false;
         std::vector<int> featureList;
         auto gatherFeatures = [&](float cx, float cz, float radius) {
-            float center[3] = {cx,
-                               cb->Map_getElevationAt
-                                   ? cb->Map_getElevationAt(aiId, cx, cz) : home[1],
-                               cz};
-            int featureIds[128];
-            int n = cb->getFeaturesIn(aiId, center, radius, false, featureIds, 128);
-            n = std::clamp(n, 0, 128);
-            for (int i = 0; i < n; ++i) {
-                int fid = featureIds[i];
-                if (std::find(featureList.begin(), featureList.end(), fid) ==
-                    featureList.end())
-                    featureList.push_back(fid);
-            }
+            gatherFeaturesCached(cx, cz, radius, featureList);
         };
         gatherFeatures(home[0], home[2], 1600.0f);
         bool farField = dist2D(builder.x, builder.z, home[0], home[2]) > 1200.0f;
@@ -4628,31 +4857,27 @@ public:
             int fid = featureList[size_t(i)];
             if (std::find(usedFeatures.begin(), usedFeatures.end(), fid) != usedFeatures.end()) continue;
             if (featureOrderCooling(fid)) continue;
+            const FeatureMetaCacheEntry& fm = featureMeta(fid);
+            if (fm.defId < 0) continue;
             // Use the FeatureDef-level callback (present in all supported
             // Recoil releases) instead of the newer per-feature
             // Feature_isReclaimable that older engine ABIs do not have.
-            if (cb->Feature_getReclaimLeft && cb->Feature_getReclaimLeft(aiId, fid) <= 0.05f) continue;
-            int fdef = cb->Feature_getDef ? cb->Feature_getDef(aiId, fid) : -1;
-            if (fdef < 0) continue;
-            if (cb->FeatureDef_isReclaimable && !cb->FeatureDef_isReclaimable(aiId, fdef)) continue;
-            float m = 0.0f, e = 0.0f;
-            if (cb->FeatureDef_getContainedResource && metalId >= 0) {
-                m = cb->FeatureDef_getContainedResource(aiId, fdef, metalId);
-                e = (energyId >= 0) ? cb->FeatureDef_getContainedResource(aiId, fdef, energyId) : 0.0f;
-                if (m <= 0.01f && e <= 0.01f) continue;
-            }
-            float pos[3] = {0, 0, 0};
-            cb->Feature_getPosition(aiId, fid, pos);
+            if (cb->Feature_getReclaimLeft && fm.reclaimLeft <= 0.05f) continue;
+            if (cb->FeatureDef_isReclaimable && !fm.reclaimable) continue;
+            float m = fm.metal, e = fm.energy;
+            if (cb->FeatureDef_getContainedResource && metalId >= 0 &&
+                m <= 0.01f && e <= 0.01f)
+                continue;
             // Value-aware score: closer features preferred, with bonuses for
             // the resource we currently need most.
-            float score = dist2D(builder.x, builder.z, pos[0], pos[2]);
+            float score = dist2D(builder.x, builder.z, fm.x, fm.z);
             if (powerLow && e > 0.01f) score -= 700.0f + std::min(300.0f, e * 4.0f);
             else if (e > 0.01f) score -= 100.0f + std::min(120.0f, e * 1.5f);
             if (metalLow && m > 0.01f) score -= 450.0f + std::min(250.0f, m * 8.0f);
             else if (m > 0.01f) score -= 120.0f + std::min(100.0f, m * 3.0f);
             if (score < bestD) {
                 bestD = score; bestId = fid;
-                bestX = pos[0]; bestZ = pos[2];
+                bestX = fm.x; bestZ = fm.z;
             }
         }
         if (bestId < 0) return false;
@@ -4696,30 +4921,25 @@ public:
         int bestId = -1;
         float bestD = 1e30f, bx = 0.0f, bz = 0.0f;
         int bestResDef = -1;
-        for (int ci = 0; ci < nCenters; ++ci) {
-            int featureIds[128];
-            int n = cb->getFeaturesIn(aiId, centers[ci], 2400.0f, false, featureIds, 128);
-            n = std::clamp(n, 0, 128);
-            for (int i = 0; i < n; ++i) {
-                int fid = featureIds[i];
-                if (std::find(usedFeatures.begin(), usedFeatures.end(), fid) != usedFeatures.end()) continue;
-                if (featureOrderCooling(fid)) continue;
-                int rdef = cb->Feature_getResurrectDef(aiId, fid);
-                if (rdef < 0) continue;
-                float pos[3] = {0, 0, 0};
-                cb->Feature_getPosition(aiId, fid, pos);
-                float d = dist2D(builder.x, builder.z, pos[0], pos[2]);
-                if (auto rdit = defs.find(rdef); rdit != defs.end()) {
-                    float val = std::max(20.0f, rdit->second.costMetal) * 1.5f;
-                    d -= std::min(700.0f, val);
-                    if (rdit->second.role == UnitRole::Heavy ||
-                        rdit->second.role == UnitRole::Artillery)
-                        d -= 120.0f;
-                }
-                if (d < bestD) {
-                    bestD = d; bestId = fid; bx = pos[0]; bz = pos[2];
-                    bestResDef = rdef;
-                }
+        std::vector<int> featureList;
+        for (int ci = 0; ci < nCenters; ++ci)
+            gatherFeaturesCached(centers[ci][0], centers[ci][2], 2400.0f, featureList);
+        for (int fid : featureList) {
+            if (std::find(usedFeatures.begin(), usedFeatures.end(), fid) != usedFeatures.end()) continue;
+            if (featureOrderCooling(fid)) continue;
+            const FeatureMetaCacheEntry& fm = featureMeta(fid);
+            if (fm.resurrectDef < 0) continue;
+            float d = dist2D(builder.x, builder.z, fm.x, fm.z);
+            if (auto rdit = defs.find(fm.resurrectDef); rdit != defs.end()) {
+                float val = std::max(20.0f, rdit->second.costMetal) * 1.5f;
+                d -= std::min(700.0f, val);
+                if (rdit->second.role == UnitRole::Heavy ||
+                    rdit->second.role == UnitRole::Artillery)
+                    d -= 120.0f;
+            }
+            if (d < bestD) {
+                bestD = d; bestId = fid; bx = fm.x; bz = fm.z;
+                bestResDef = fm.resurrectDef;
             }
         }
         if (bestId < 0) return false;
@@ -4956,6 +5176,7 @@ public:
         // Wait only briefly for spawn setup; BAR commanders are also flagged
         // stunned in collectUnits() and are skipped until they can act.
         if (frame < 30) return;
+        resetPlacementBudget();
 
         updateStreetGeometry();
         if (!streetLogged) {
@@ -6192,6 +6413,7 @@ public:
 
         auto tryAdvFactory = [&](const UnitInfo& builder) -> bool {
             if (advFactoryDef < 0 || !canBuilderBuild(builder.def, advFactoryDef)) return false;
+            if (frame < strategicRetryFrame) return false;
             float x = 0, z = 0;
             bool found = false;
             // Prefer the T2 lab right beside our single T1 land lab so the base
@@ -6233,9 +6455,10 @@ public:
             float labMaxR = firstT2 ? 560.0f : 1800.0f;
             float labHomeLimit = firstT2 ? 1000.0f : 3000.0f;
             float homeMaxR = firstT2 ? 950.0f : 2600.0f;
+            int nanoAnchorsTried = 0;
             for (const auto& na : nanoAnchors) {
-                if (found) break;
-                for (float clearance : {260.0f, 230.0f, 210.0f, 190.0f}) {
+                if (found || nanoAnchorsTried++ >= 8) break;
+                for (float clearance : {260.0f, 220.0f, 190.0f}) {
                     if (findBuildSpotAround(na.first, na.second, advFactoryDef, clearance,
                                             x, z, clearance, nanoMaxR,
                                             firstT2 ? 70.0f : 110.0f,
@@ -6262,10 +6485,16 @@ public:
                     }
                 }
             }
-            if (!found) return false;
+            if (!found) {
+                strategicRetryFrame = frame + 90;
+                return false;
+            }
             // The first T2 lab is the tech priority and must not be starved
             // by the resource cushion while generators/converters are queued.
-            if (!issueBuild(builder.id, advFactoryDef, x, z, false, firstT2)) return false;
+            if (!issueBuild(builder.id, advFactoryDef, x, z, false, firstT2)) {
+                strategicRetryFrame = frame + 90;
+                return false;
+            }
             queueSite(advFactoryDef, x, z, frame, -1, 5, builder.id);
             return true;
         };
@@ -6790,7 +7019,7 @@ public:
             float maxSearchR = std::clamp(coverR * 0.70f, 260.0f, 520.0f);
             int anchorsTried = 0;
             for (const DefAnchor& a : defAnchors) {
-                if (anchorsTried++ >= 14) break;
+                if (anchorsTried++ >= 6) break;
                 if (coveredNear(a.x, a.z, coverR * 0.8f) >= 2) continue;
                 int useDef = towerDef;
                 if (a.lane && eliteDefenseDef >= 0 && nAdvFactory >= 1 &&
@@ -6854,7 +7083,7 @@ public:
                     if (q.kind == 7 && dist2D(q.x, q.z, ax, az) < r) c++;
                 return c;
             };
-            struct AAAnchor { float x; float z; int want; float value; };
+            struct AAAnchor { float x; float z; int want; float value; int covered; };
             std::vector<AAAnchor> anchors;
             float facX = home[0], facZ = home[2];
             float ecoX = home[0], ecoZ = home[2];
@@ -6869,11 +7098,11 @@ public:
             };
             if (haveFac) {
                 float fv = protectedValueNear(facX, facZ, 620.0f);
-                anchors.push_back({facX, facZ, wantForValue(facX, facZ, fv), fv});
+                anchors.push_back({facX, facZ, wantForValue(facX, facZ, fv), fv, 0});
             }
             if (haveEco) {
                 float ev = protectedValueNear(ecoX, ecoZ, 620.0f);
-                anchors.push_back({ecoX, ecoZ, wantForValue(ecoX, ecoZ, ev), ev});
+                anchors.push_back({ecoX, ecoZ, wantForValue(ecoX, ecoZ, ev), ev, 0});
             }
             for (const LostStructure& ls : lostStructures) {
                 if (frame - ls.frame > 3600) continue;
@@ -6888,7 +7117,7 @@ public:
                 if (!worthCovering) continue;
                 float rec = 1.0f - std::clamp(float(frame - ls.frame) / 3600.0f, 0.0f, 1.0f);
                 anchors.push_back({ls.x, ls.z, 2,
-                                   protectedValueNear(ls.x, ls.z, 520.0f) + 220.0f * rec});
+                                   protectedValueNear(ls.x, ls.z, 520.0f) + 220.0f * rec, 0});
                 if (anchors.size() >= 48) break;
             }
             for (const UnitInfo& u : ownUnits) {
@@ -6901,27 +7130,31 @@ public:
                 if (!important) continue;
                 if (u.isExtractor && dist2D(u.x, u.z, home[0], home[2]) <= 1200.0f)
                     continue;
-                anchors.push_back({u.x, u.z, 1, protectedValueNear(u.x, u.z, 420.0f)});
+                anchors.push_back({u.x, u.z, 1, protectedValueNear(u.x, u.z, 420.0f), 0});
             }
             for (const AllyDefenseCluster& ac : allyDefenseClusters) {
                 if (ac.aa > 0) continue;
                 float av = 260.0f + float(ac.towers) * 85.0f;
                 anchors.push_back({ac.x, ac.z, wantForValue(ac.x, ac.z, av),
-                                   av});
+                                   av, 0});
             }
             if (anchors.empty())
                 anchors.push_back({home[0], home[2], 2,
-                                   protectedValueNear(home[0], home[2], 620.0f)});
+                                   protectedValueNear(home[0], home[2], 620.0f), 0});
+            for (AAAnchor& a : anchors)
+                a.covered = aaNear(a.x, a.z, coverR * 0.8f);
             std::sort(anchors.begin(), anchors.end(), [&](const AAAnchor& a, const AAAnchor& b) {
-                int da = a.want - aaNear(a.x, a.z, coverR * 0.8f);
-                int db = b.want - aaNear(b.x, b.z, coverR * 0.8f);
+                int da = a.want - a.covered;
+                int db = b.want - b.covered;
                 if (da != db) return da > db;
                 return a.value > b.value;
             });
             // Cover the clusters that actually lack AA protection first:
             // factory/economy blocks, strategic buildings and outer extractors.
+            int aaAnchorsTried = 0;
             for (const AAAnchor& a : anchors) {
-                if (aaNear(a.x, a.z, coverR * 0.8f) >= a.want) continue;
+                if (aaAnchorsTried++ >= 6) break;
+                if (a.covered >= a.want) continue;
                 float x = 0, z = 0;
                 bool ok = findLatticeSpotAround(towerDef, a.x, a.z, 85.0f, x, z,
                                                 500.0f, 96.0f);
@@ -7090,9 +7323,12 @@ public:
                 else if (q.kind != 6 && q.kind != 3 && q.kind != 7) continue;
                 anchors.push_back({q.x, q.z, pr});
             }
-            std::sort(anchors.begin(), anchors.end(), [&](const Anchor& a, const Anchor& b) {
+            const size_t keepN = std::min<size_t>(anchors.size(), 12);
+            std::partial_sort(anchors.begin(), anchors.begin() + keepN, anchors.end(),
+                              [&](const Anchor& a, const Anchor& b) {
                 if (a.priority != b.priority) return a.priority < b.priority;
-                return dist2D(a.x, a.z, coreX, coreZ) < dist2D(b.x, b.z, coreX, coreZ);
+                return dist2D(a.x, a.z, coreX, coreZ) <
+                       dist2D(b.x, b.z, coreX, coreZ);
             });
 
             auto scoreSpot = [&](float x, float z) -> float {
@@ -7136,17 +7372,15 @@ public:
             bool found = false;
             int considered = 0;
             for (const Anchor& a : anchors) {
-                if (considered++ >= 28) break;
+                if (considered++ >= 12) break;
                 float firstR = std::max(48.0f, towerClear + 16.0f);
-                for (float startR : {firstR, 120.0f, 200.0f}) {
-                    float x = 0.0f, z = 0.0f;
-                    if (!findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z,
-                                             startR, 390.0f))
-                        continue;
-                    float sc = scoreSpot(x, z);
-                    if (!found || sc > bestScore) {
-                        found = true; bestScore = sc; bestX = x; bestZ = z;
-                    }
+                float x = 0.0f, z = 0.0f;
+                if (!findBuildSpotAround(a.x, a.z, towerDef, towerClear, x, z,
+                                         firstR, 390.0f))
+                    continue;
+                float sc = scoreSpot(x, z);
+                if (!found || sc > bestScore) {
+                    found = true; bestScore = sc; bestX = x; bestZ = z;
                 }
             }
             if (found) return addNano(bestX, bestZ);
@@ -7765,32 +7999,22 @@ public:
             if (!openingDone || dist2D(b.x, b.z, home[0], home[2]) <= 1200.0f ||
                 !cb->getFeaturesIn || !cb->Feature_getDef || !cb->Feature_getPosition)
                 return false;
-            float c[3] = {b.x,
-                          cb->Map_getElevationAt
-                              ? cb->Map_getElevationAt(aiId, b.x, b.z) : home[1],
-                          b.z};
-            int fids[32];
-            int nf = cb->getFeaturesIn(aiId, c, 700.0f, false, fids, 32);
-            nf = std::clamp(nf, 0, 32);
+            std::vector<int> nearbyFeatures;
+            gatherFeaturesCached(b.x, b.z, 700.0f, nearbyFeatures);
+            int nf = std::min(32, int(nearbyFeatures.size()));
             bool nearReclaim = false;
             for (int i = 0; i < nf; ++i) {
-                int fid = fids[i];
+                int fid = nearbyFeatures[size_t(i)];
                 if (featureOrderCooling(fid)) continue;
-                if (cb->Feature_getReclaimLeft &&
-                    cb->Feature_getReclaimLeft(aiId, fid) <= 0.05f)
+                const FeatureMetaCacheEntry& fm = featureMeta(fid);
+                if (fm.defId < 0) continue;
+                if (cb->Feature_getReclaimLeft && fm.reclaimLeft <= 0.05f)
                     continue;
-                int fdef = cb->Feature_getDef(aiId, fid);
-                if (fdef < 0) continue;
-                if (cb->FeatureDef_isReclaimable &&
-                    !cb->FeatureDef_isReclaimable(aiId, fdef))
+                if (cb->FeatureDef_isReclaimable && !fm.reclaimable)
                     continue;
-                if (cb->FeatureDef_getContainedResource && metalId >= 0) {
-                    float m = cb->FeatureDef_getContainedResource(aiId, fdef, metalId);
-                    float e = energyId >= 0
-                                  ? cb->FeatureDef_getContainedResource(aiId, fdef, energyId)
-                                  : 0.0f;
-                    if (m <= 0.01f && e <= 0.01f) continue;
-                }
+                if (cb->FeatureDef_getContainedResource && metalId >= 0 &&
+                    fm.metal <= 0.01f && fm.energy <= 0.01f)
+                    continue;
                 nearReclaim = true;
                 break;
             }
@@ -7802,7 +8026,7 @@ public:
         std::vector<int> builderBatch;
         int jobPicked[17] = {0};
         int jobPickedTotal = 0;
-        const size_t kMaxBuildersPerTick = 64;
+        const size_t kMaxBuildersPerTick = 16;
         if (idle.size() <= kMaxBuildersPerTick) {
             builderBatch = idle;
         } else {
@@ -7835,6 +8059,7 @@ public:
         }
         for (int idx : builderBatch) {
             const UnitInfo& b = ownUnits[idx];
+            activeBuilderId = b.id;
             bool assigned = false;
             int chosenJobId = -1;
 
@@ -8554,7 +8779,7 @@ public:
                     if (mexDef >= 0) mfr = std::max(0.15f, defs[mexDef].extractsMetal * 3.0f);
                     float mexWalk = dist2D(b.x, b.z, home[0], home[2]);
                     for (int idx : metalSpotsByHome) {
-                        if (isSpotClaimed(idx, ownUnits)) continue;
+                        if (spotClaimedCached(idx)) continue;
                         float d = dist2D(b.x, b.z, spotX(idx), spotZ(idx));
                         if (d < mexWalk) mexWalk = d;
                     }
@@ -8665,11 +8890,12 @@ public:
             // able to perform the task.
             if (!assigned) continue;
         }
+        activeBuilderId = -1;
         if (frame - lastExpansionLedgerLogFrame >= 900) {
             lastExpansionLedgerLogFrame = frame;
             int openSpots = 0, ownSpots = 0, hotSpots = 0, recentLost = 0;
             for (int idx : metalSpotsByHome) {
-                if (isSpotClaimed(idx, ownUnits)) { ownSpots++; continue; }
+                if (spotClaimedCached(idx)) { ownSpots++; continue; }
                 openSpots++;
             }
             for (float h : spotHeat) if (h > 0.5f) hotSpots++;
@@ -8683,14 +8909,14 @@ public:
         }
         if (frame - lastPerfLogFrame >= 1800) {
             lastPerfLogFrame = frame;
-            char pfbuf[230];
+            char pfbuf[280];
             std::snprintf(pfbuf, sizeof(pfbuf),
-                          "perf: units=%zu enemies=%zu spots=%zu builders=%d pending=%d groups=%d sentOrders=%d spotClaimRebuilds=%lld spotMemoHits=%lld",
+                          "perf: units=%zu enemies=%zu spots=%zu builders=%d pending=%d groups=%d sentOrders=%d placeCells=%d spotClaimRebuilds=%lld spotMemoHits=%lld",
                           ownUnits.size(), enemies.size(), metalSpotsByHome.size(),
                           int(idle.size()), int(pending.size()),
                           int(enemyMobileMemory.size()),
-                          int(sentFactoryOrders.size()), spotClaimRebuilds,
-                          spotMemoHits);
+                          int(sentFactoryOrders.size()), placementCellsThisTick,
+                          spotClaimRebuilds, spotMemoHits);
             log(pfbuf);
         }
         if (jobPickedTotal > 0 && frame - lastMarketSummaryLogFrame >= 600) {

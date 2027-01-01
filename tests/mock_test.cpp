@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.10.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.10.1/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -4210,7 +4210,8 @@ int main() {
     bool metricsLine76 = g.logText.find("KorgAI: metrics team=1") != std::string::npos;
     bool perfSlice76 = g.logText.find("perf slice avgMs collectMs=") != std::string::npos &&
                        g.logText.find("totalMs=") != std::string::npos &&
-                       g.logText.find("mode=") != std::string::npos;
+                       g.logText.find("mode=") != std::string::npos &&
+                       g.logText.find("placeCells=") != std::string::npos;
     float structureOrders76 = lastLogFloat("structureOrders=");
     float peakUnits76 = lastLogFloat("peakUnits=");
     float ticks76 = lastLogFloat("ticks=");
