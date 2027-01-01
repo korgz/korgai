@@ -153,5 +153,54 @@ inline float counterMixBonus(UnitRole ours, const float* enemyRole) {
     return std::clamp(1.0f + bonus, 0.68f, 1.72f);
 }
 
+
+// Pairwise per-metal fight value under a square-law attrition model.
+// Returns roughly 1 for equal-cost equal-strength units, above 1 for a
+// favorable matchup and below 1 for a poor one. Uses only discovered stats.
+inline float pairFightValue(const DefInfo& a, const DefInfo& b) {
+    if (!a.canAttack) return 0.15f;
+    bool bAir = b.isAir;
+    float dpsA = bAir ? a.aaDps : (a.antiAirOnly ? 0.0f : a.dps);
+    if (dpsA <= 0.01f) return 0.15f;
+    float dpsB = a.isAir ? b.aaDps : (b.antiAirOnly ? 0.0f : b.dps);
+    if (dpsB <= 0.01f) return 2.10f;
+    float hpA = std::max(20.0f, a.health);
+    float hpB = std::max(20.0f, b.health);
+    float cA = std::max(10.0f, a.costMetal);
+    float cB = std::max(10.0f, b.costMetal);
+    float spA = std::max(8.0f, a.speed);
+    float spB = std::max(8.0f, b.speed);
+    float rA = a.weaponRange > 1.0f ? a.weaponRange : 220.0f;
+    float rB = b.weaponRange > 1.0f ? b.weaponRange : 220.0f;
+    auto splash = [&](const DefInfo& x, const DefInfo& y) -> float {
+        if (y.isAir || x.aoe <= 0.01f) return 1.0f;
+        float foot = std::max(8.0f, float(std::max(y.xsize, y.zsize)) * 8.0f);
+        float s = std::max(20.0f, 2.0f * foot);
+        float cov = 3.14159265f * x.aoe * x.aoe / (s * s);
+        return 1.0f + (cov > 1.0f ? std::min(1.5f, (cov - 1.0f) / 3.0f) : 0.0f);
+    };
+    float eA = dpsA * splash(a, b);
+    float eB = dpsB * splash(b, a);
+    auto closingLoss = [&](float eFoe, float gap, float spd, float c,
+                           float h, float cFoe) -> float {
+        if (gap <= 0.0f) return 0.0f;
+        if (spd <= 0.01f) return 0.85f;
+        float f = eFoe * (gap / spd) * c / std::max(1.0f, h * cFoe);
+        return std::clamp(f, 0.0f, 0.85f);
+    };
+    float fa = closingLoss(eB, rB - rA, spA, cA, hpA, cB);
+    float fb = closingLoss(eA, rA - rB, spB, cB, hpB, cA);
+    float na = (1.0f - fa) / cA;
+    float nb = (1.0f - fb) / cB;
+    float sB = (eB / hpA) * nb * nb;
+    if (sB <= 1e-9f) return 2.0f;
+    float sA = (eA / hpB) * na * na;
+    float rs = sA / sB;
+    float v = 2.0f * rs / (1.0f + rs);
+    if (rs > 1.0f && spB > spA)
+        v = 1.0f + (v - 1.0f) * spA / spB;
+    return std::clamp(v, 0.0f, 2.2f);
+}
+
 } // namespace Production
 } // namespace korgai

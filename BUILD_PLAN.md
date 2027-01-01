@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.8.0
+Version: 0.9.0
 Project: `korgai/`
-Package: `dist/korgai-v0.8.0.zip`
+Package: `dist/korgai-v0.9.0.zip`
 
 ## Current build (already in the zip)
 
@@ -108,6 +108,7 @@ Package: `dist/korgai-v0.8.0.zip`
 - [x] v0.6.56: review bug fixes (squad assessment, focus fallback, enemy economy/air intel dedupe, factory order retirement, air-plant log, coastal defense) and cleanup of external names/paths
 - [x] v0.6.57: security/bounds review: callback count caps and null guards, strict-weak-order sort comparators, spatial/vision/map bounds hardening, spot-loss bounds check, coastal AA fallback, stale-map pruning
 - [x] v0.7.0: radical throughput economy, local raid isolation, map front staging/chokes, allied fortification and status telemetry
+- [x] v0.9.0: air economy/strategic targeting over visible/remembered structures and blind spots with AA route pricing and hold-when-worthless; per-metal square-law counter-mix in factory selection from seen enemy unit defs; recon scouting trips to unobserved enemy-half metal spots; resurrection bots scavenge front wreck fields; 130 mock scenarios pass; warning-clean.
 - [x] v0.8.0: economy harassment + army control: static/remembered economy raid targeting with blind enemy-half metal spot fallback and sticky goals (no mobile support chasing, raids during outmassed holds), decaying enemy field-army peak massing hold with deadline/caution, rearward tower retreat rally, nano-to-active-factory support, weapon-reach outer extractor tower coverage scaled by recent losses, constructor production cap 64, massing/retreat/raid-blind telemetry; 126 mock scenarios pass; warning-clean.
 - [x] v0.7.1: loss-log recovery: quota-limited direct core priorities with market reserve, nano-floor priority, T2 constructor advanced power/fusion/upgrade rotation, actual T2 power switch and basic emergency bridge, deficit-only energy guard exempting power producers, local raids do not block constructors or collapse queues, gradual T2+nano-gated factory scaling, rebalanced nano/mex targets, single air plant without enemy air, capped builder escorts
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
@@ -195,7 +196,7 @@ Package: `dist/korgai-v0.8.0.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.8.0.zip
+   dist/korgai-v0.9.0.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -621,6 +622,7 @@ Package: `dist/korgai-v0.8.0.zip`
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
 
+- v0.9.0: air/eco-targeting/counter-mix/intel bundle from the log and reference study: strike aircraft score visible and remembered static economy, nukes, anti-nukes, shields and long-range guns against target/route AA, skip cheap mobile raiders and support/resurrect bots, fall back to blind enemy-half metal spots, and hold at home when no target justifies the sortie; factory production multiplies role-portfolio scores by a pairwise per-metal square-law matchup value against enemy definitions seen recently; periodic recon trips to unobserved enemy-half metal spots when economy intel is stale; resurrection bots scavenge front wreck fields when nothing is resurrectable; new scout-recon telemetry; 130 mock scenarios pass; warning-clean.
 - v0.8.0: economy harassment and army control from the loss log + reference study: economy-first raid goals over visible/remembered static structures with danger/value scoring, sticky targets and blind enemy-half metal-spot fallback; mobile support/resurrect bots no longer raid targets; raids continue while the main army holds under a decaying enemy field-army peak (bounded deadline, post-loss caution); losing squads regroup behind the nearest rearward own tower; nanite towers prefer actively producing factory queues; outer extractor tower coverage uses real weapon reach and scales with recent extractor losses; constructor target capped to 64 to preserve army production; new massing/retreat/blind-raid telemetry; 126 mock scenarios pass; warning-clean.
 - v0.7.1: real 1v1 loss-log build-power/tech recovery: quota-limited direct core priorities with 1/3 market reserve, nano floors before extractor sprawl, T2 constructor rotation across adv power/fusion/adv nano/upgrade quota (no unconditional mex-upgrade preemption, T2 builders skip basic core jobs), actual T2 power switch plus basic emergency bridge, true-deficit-only energy command guard that never blocks power producers, local raids no longer block constructors or collapse queues, gradual T2+nano-gated factory scaling, rebalanced nano/mex targets, single air plant unless enemy air/high income, capped builder escorts; 123 mock scenarios pass; warning-clean.
 - v0.7.0: radical economy/front/army rewrite: shortened bootstrap, no metal build budget, direct core build priorities, constructor/factory throughput scaling, builders preserve sites under local dodge, no factory queue clearing, front geometry from own/ally held ground + map centre/choke/ally-front anchors, forward staging/regroup at front, local-only raid response with real-attack full recall, earlier smaller attack waves, focus-fire fix, allied fortification clusters, status/front/ally-fortify logs; 123 mock scenarios pass; warning-clean.

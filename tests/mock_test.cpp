@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.8.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.9.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6508,6 +6508,157 @@ int main() {
                 nanoGuard126, int(nanoGuard126 == 12601), g.factoryQueue.size(),
                 g.badCommands);
     ok = ok && ok126;
+
+    // Scenario 127: air strikes pick static enemy economy over a visible cheap
+    // mobile raider instead of burning sorties on 43-metal chaff.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed127 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed127(12700 + i, 28, 420.0f + i * 25.0f, 320.0f, 1);
+        seed127(12790, 6, 1300.0f, 900.0f, 2);   // cheap mobile raider
+        seed127(12791, 2, 3200.0f, 2400.0f, 2);  // static economy
+        seed127(12792, 4, 3280.0f, 2460.0f, 2);
+    }
+    if (pinit(127, &cb) != 0) { std::printf("init127 failed\n"); return 1; }
+    SInitEvent initEvent127{127, &cb, false};
+    pevent(127, EVENT_INIT, &initEvent127);
+    runFrames(127, 180);
+    pevent(127, EVENT_RELEASE, &rel);
+    prelease(127);
+    int ecoHits127 = 0, thrashHits127 = 0;
+    auto h127a = g.attackTargetCounts.find(12791);
+    if (h127a != g.attackTargetCounts.end()) ecoHits127 += h127a->second;
+    auto h127b = g.attackTargetCounts.find(12792);
+    if (h127b != g.attackTargetCounts.end()) ecoHits127 += h127b->second;
+    auto h127c = g.attackTargetCounts.find(12790);
+    if (h127c != g.attackTargetCounts.end()) thrashHits127 = h127c->second;
+    bool airLog127 = g.logText.find("air target:") != std::string::npos &&
+                     (g.logText.find("air target: armmex") != std::string::npos ||
+                      g.logText.find("air target: armsolar") != std::string::npos);
+    bool ok127 = g.badCommands == 0 && ecoHits127 >= 1 && thrashHits127 == 0 &&
+                 airLog127;
+    std::printf("air-economy-target scenario: ecoHits=%d raiderHits=%d logged=%d bad=%d\n",
+                ecoHits127, thrashHits127, int(airLog127), g.badCommands);
+    ok = ok && ok127;
+
+    // Scenario 128: when enemy economy is unknown, one fast raider makes a
+    // recon trip to an unobserved enemy-half metal spot.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.factoryBuildFrames = 3000;
+    g.spots = {500.0f, 50.0f, 500.0f, 900.0f, 50.0f, 500.0f,
+               1300.0f, 50.0f, 500.0f, 500.0f, 50.0f, 900.0f,
+               900.0f, 50.0f, 900.0f, 1300.0f, 50.0f, 900.0f,
+               500.0f, 50.0f, 1300.0f, 900.0f, 50.0f, 1300.0f,
+               1300.0f, 50.0f, 1300.0f, 1700.0f, 50.0f, 900.0f,
+               4800.0f, 50.0f, 3500.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed128 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed128(12800, 6, 420.0f, 320.0f, 1);
+        seed128(12801, 6, 450.0f, 320.0f, 1);
+        seed128(12890, 6, 2800.0f, 2000.0f, 2); // visible, no enemy economy
+    }
+    if (pinit(128, &cb) != 0) { std::printf("init128 failed\n"); return 1; }
+    SInitEvent initEvent128{128, &cb, false};
+    pevent(128, EVENT_INIT, &initEvent128);
+    runFrames(128, 1260);
+    pevent(128, EVENT_RELEASE, &rel);
+    prelease(128);
+    bool reconLog128 = g.logText.find("scout target: recon spot at (4800,3500)") != std::string::npos;
+    int reconMove128 = 0;
+    for (int i = 0; i < 2; ++i) {
+        auto ft = g.fightTargets.find(12800 + i);
+        if (ft != g.fightTargets.end() &&
+            std::hypot(ft->second.first - 4800.0f, ft->second.second - 3500.0f) < 500.0f)
+            reconMove128++;
+    }
+    bool ok128 = g.badCommands == 0 && reconLog128 && reconMove128 >= 1;
+    std::printf("recon-scout scenario: logged=%d moved=%d bad=%d\n",
+                int(reconLog128), reconMove128, g.badCommands);
+    ok = ok && ok128;
+
+    // Scenario 129: a resurrection support bot with nothing to raise scavenges
+    // a far wreck field around the fighting army.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.features.clear();
+    g.features[1291] = {1291, 1, 3000.0f, 2200.0f, true, 90.0f, 1.0f, -1};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed129 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed129(12901, 43, 650.0f, 500.0f);
+        seed129(12910, 6, 2980.0f, 2200.0f);
+        seed129(12911, 6, 3020.0f, 2220.0f);
+    }
+    if (pinit(129, &cb) != 0) { std::printf("init129 failed\n"); return 1; }
+    SInitEvent initEvent129{129, &cb, false};
+    pevent(129, EVENT_INIT, &initEvent129);
+    runFrames(129, 120);
+    pevent(129, EVENT_RELEASE, &rel);
+    prelease(129);
+    bool fieldLog129 = g.logText.find("field reclaim:") != std::string::npos;
+    bool ok129 = g.badCommands == 0 && g.reclaimOrders >= 1 && fieldLog129;
+    std::printf("rez-field-scavenge scenario: reclaim=%d logged=%d bad=%d\n",
+                g.reclaimOrders, int(fieldLog129), g.badCommands);
+    ok = ok && ok129;
+
+    // Scenario 130: with only a cheap mobile raider visible and no known
+    // economy, strike aircraft hold at home instead of chasing chaff.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed130 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 4; ++i)
+            seed130(13000 + i, 28, 420.0f + i * 25.0f, 320.0f, 1);
+        seed130(13090, 6, 1300.0f, 900.0f, 2);
+    }
+    if (pinit(130, &cb) != 0) { std::printf("init130 failed\n"); return 1; }
+    SInitEvent initEvent130{130, &cb, false};
+    pevent(130, EVENT_INIT, &initEvent130);
+    runFrames(130, 180);
+    pevent(130, EVENT_RELEASE, &rel);
+    prelease(130);
+    int chaffHits130 = 0;
+    auto h130 = g.attackTargetCounts.find(13090);
+    if (h130 != g.attackTargetCounts.end()) chaffHits130 = h130->second;
+    bool held130 = g.logText.find("air strike held:") != std::string::npos;
+    bool ok130 = g.badCommands == 0 && chaffHits130 == 0 && held130;
+    std::printf("air-hold-cheap scenario: chaffHits=%d held=%d bad=%d\n",
+                chaffHits130, int(held130), g.badCommands);
+    ok = ok && ok130;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");

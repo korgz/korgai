@@ -43,6 +43,7 @@ EVENT_MARKERS = {
     "structure_lost": "KorgAI: structure lost:",
     "fight_estimate": "KorgAI: fight estimate:",
     "scout_memory": "KorgAI: scout target: remembered",
+    "scout_recon": "KorgAI: scout target: recon",
     "raid_memory": "KorgAI: raid target: remembered",
     "crew_join": "KorgAI: crew join:",
     "escort_assigned": "KorgAI: escort assigned:",
