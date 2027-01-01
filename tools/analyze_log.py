@@ -64,6 +64,8 @@ EVENT_MARKERS = {
     "raid_blind": "KorgAI: raid target: blind",
     "massing": "KorgAI: massing:",
     "retreat": "KorgAI: retreat:",
+    "mex_assist": "KorgAI: mex assist:",
+    "batch_pause": "KorgAI: batch pause:",
     "air_target": "KorgAI: air target:",
     "coastal_defense": "KorgAI: coastal defense:",
     "lrpc_target": "KorgAI: lrpc target:",

@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.9.0";
+static constexpr const char* KORGAI_VERSION = "0.10.0";
 
 class KorgAI {
 public:
@@ -118,6 +118,13 @@ public:
     int energyDef = -1;
     int solarDef = -1;
     int windDef = -1;
+    int energyStorageDef = -1;
+    int metalStorageDef = -1;
+    bool t1LabRetired = false;
+    std::unordered_set<int> mexAssistHelperIds;
+    int lastMexAssistLogFrame = -100000;
+    int heavyPauseStartFrame = -100000;
+    int lastBatchPauseLogFrame = -100000;
     int advEnergyDef = -1;
     int fusionDef = -1;
     int advancedFusionDef = -1;
@@ -1162,6 +1169,7 @@ public:
         // Energy: pick wind turbines when the map average wind speed is above
         // 7 (they are much cheaper and stronger there); otherwise solar panels.
         solarDef = windDef = -1;
+        energyStorageDef = metalStorageDef = -1;
         for (auto& kv : defs) {
             const DefInfo& d = kv.second;
             if (!sameFaction(d)) continue;
@@ -1194,6 +1202,24 @@ public:
         } else {
             energyDef = (solarDef >= 0) ? solarDef : windDef;
             preferWind = false;
+        }
+
+        // Energy and metal storage buildings (BAR armestor/corestor etc.):
+        // one energy storage catches wind spikes early; metal storage protects
+        // a reclaiming bank from overflowing before a T2 transition.
+        for (auto& kv : defs) {
+            const DefInfo& d = kv.second;
+            if (!sameFaction(d)) continue;
+            if (d.speed > 1.0f || d.isBuilder || d.costMetal <= 0.0f) continue;
+            if (isWaterOnlyDef(d.id)) continue;
+            std::string ln = lower(d.name);
+            if (contains(ln, "mstor")) {
+                if (metalStorageDef < 0 || d.costMetal < defs[metalStorageDef].costMetal)
+                    metalStorageDef = d.id;
+            } else if (contains(ln, "estor")) {
+                if (energyStorageDef < 0 || d.costMetal < defs[energyStorageDef].costMetal)
+                    energyStorageDef = d.id;
+            }
         }
 
         // Advanced energy: BAR's advanced solar (armadvsol/coradvsol/etc.).
@@ -4464,50 +4490,73 @@ public:
             else if (isBasicEnergy(u.def)) basicEnergy++;
             if (advFactoryDef >= 0 && u.def == advFactoryDef) advFactory++;
         }
-        // Do not reclaim standing solar/fusion-era T1 power or old converters
-        // early: wait until five fusion reactors are actually built. Earlier
-        // reclaim against mid-game targets caused solar to be reclaimed and
-        // immediately rebuilt in a loop while the base was still fighting.
-        if (fusion < 5) return false;
-        bool t2Power = advFactory >= 1 || fusion >= 1 || advEnergy >= 2 || advFusion >= 1;
         float eIncNow = (cb->Economy_getIncome && energyId >= 0)
                             ? cb->Economy_getIncome(aiId, energyId) : 0.0f;
         float eUseNow = (cb->Economy_getUsage && energyId >= 0)
                             ? cb->Economy_getUsage(aiId, energyId) : 0.0f;
+        float mCurNow = (cb->Economy_getCurrent && metalId >= 0)
+                            ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
         bool powerHeadroom = eIncNow > eUseNow * 1.15f + 10.0f;
-        // Once five fusion reactors stand and provide headroom, clear out
-        // excess T1 generators and basic converters to free land for units and
-        // traversal. Advanced fusion lets us reclaim almost all basic energy.
+        bool groundNearHome = false;
+        for (const EnemyInfo& e : enemies) {
+            if (e.isAir) continue;
+            if (dist2D(e.x, e.z, home[0], home[2]) < 2200.0f) {
+                groundNearHome = true; break;
+            }
+        }
+        bool t2BankPhase = false;
+        if (!groundNearHome && advFactoryDef >= 0 && advMexDef >= 0) {
+            if (advFactory >= 1) t2BankPhase = true;
+            for (const Pending& q : pending) {
+                if (q.defId == advFactoryDef || q.kind == 5) {
+                    t2BankPhase = true; break;
+                }
+            }
+        }
+        bool latePower = fusion >= 5;
         int basicEnergyKeep = 1000000;
-        if (advFusion >= 1 && (powerHeadroom || advFusion >= 2)) basicEnergyKeep = 2;
-        else if (t2Power && (fusion >= 1 || advEnergy >= 2) && powerHeadroom)
+        if (advFusion >= 1 && (powerHeadroom || advFusion >= 2)) {
+            basicEnergyKeep = 2;
+        } else if (latePower && (fusion >= 1 || advEnergy >= 2) && powerHeadroom) {
             basicEnergyKeep = 8;
-        else if (t2Power && basicEnergy > 40 && (fusion >= 1 || advEnergy >= 2))
+        } else if (latePower && basicEnergy > 40 && (fusion >= 1 || advEnergy >= 2)) {
             basicEnergyKeep = 24;
+        } else if (t2BankPhase && powerHeadroom && mCurNow < 2200.0f) {
+            // T1 structures are the metal bank for the T2 lab and first T2
+            // constructor: reclaim spare solar/wind beyond a safe baseline.
+            basicEnergyKeep = preferWind ? 6 : 3;
+        }
         const UnitInfo* best = nullptr;
         float bestD = 1e30f;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || u.id == builder.id || u.isMobileBuilder) continue;
             bool obsolete = false;
-            if (u.def == converterDef && advConv >= 1 && basicConv > 2) obsolete = true;
-            if (u.def == converterDef && advConv >= 2 && basicConv > 0) obsolete = true;
+            if (u.def == converterDef && advConv >= 1 &&
+                ((latePower && basicConv > 2) ||
+                 (t2BankPhase && basicConv > 1)))
+                obsolete = true;
+            if (u.def == factoryDef && t2BankPhase) obsolete = true;
             if (isBasicEnergy(u.def) && basicEnergy > basicEnergyKeep) obsolete = true;
+            if (u.def == fusionDef && advFusion >= 1 && fusion > 1 && powerHeadroom)
+                obsolete = true;
             if (!obsolete) continue;
             auto rit = obsoleteReclaimAt.find(u.id);
             if (rit != obsoleteReclaimAt.end() && frame - rit->second < 1200) continue;
             float d = dist2D(builder.x, builder.z, u.x, u.z);
-            if (d > 2200.0f) continue;
+            if (d > 2600.0f) continue;
             if (d < bestD) { bestD = d; best = &u; }
         }
         if (!best) return false;
         if (!issueReclaimUnit(builder.id, best->id)) return false;
+        if (best->def == factoryDef) t1LabRetired = true;
         if (frame - lastObsoleteReclaimLogFrame >= 300) {
             lastObsoleteReclaimLogFrame = frame;
             char orbuf[200];
             std::snprintf(orbuf, sizeof(orbuf),
-                          "obsolete reclaim: %s#%d -> %s#%d fusion=%d",
+                          "obsolete reclaim: %s#%d -> %s#%d fusion=%d bank=%d",
                           defName(builder.def).c_str(), builder.id,
-                          defName(best->def).c_str(), best->id, fusion);
+                          defName(best->def).c_str(), best->id, fusion,
+                          int(t2BankPhase));
             log(orbuf);
         }
         obsoleteReclaimAt[best->id] = frame;
@@ -5128,54 +5177,44 @@ public:
         bool t2Ready = false;
         for (const UnitInfo& x : ownUnits)
             if (x.def == advFactoryDef && !x.beingBuilt) { t2Ready = true; break; }
-        int totalSpotsScale = int(metalSpotsByHome.size());
-        bool bigMap = totalSpotsScale >= 24 ||
-                      (mapW * mapH >= 60000000.0f);
+        // Startup scaling: one land lab supported by construction turrets
+        // rather than a second T1 production line. Extra T2 capacity unlocks
+        // later only through the advanced factory gate below.
         int desiredFactories = 1;
-        if (bigMap && nFactory >= 1 && (nMex + pendMex) >= 4 &&
-            effIncome >= 18.0f && metalFill >= 0.45f) {
-            desiredFactories = 2;
-        }
-        // Additional production lines unlock after T2 exists and build-power
-        // towers are already covering the working lines, so factory spam does
-        // not starve extractors, power, defense or tech.
-        if (t2Ready) {
-            int nanoReady = nNano + pendNano;
-            if (bigMap) desiredFactories = std::max(desiredFactories, 2);
-            if (nanoReady >= 2) {
-                desiredFactories = std::max(desiredFactories, 2);
-                if (effIncome >= 90.0f && nanoReady >= 4) desiredFactories++;
-                if (effIncome >= 160.0f && nanoReady >= 8) desiredFactories++;
-                if (effIncome >= 260.0f && nanoReady >= 12) desiredFactories++;
-                if (effIncome >= 380.0f && nanoReady >= 16) desiredFactories++;
-                if (metalFill >= 0.65f && effIncome >= 60.0f) desiredFactories++;
-            }
-        }
-        desiredFactories = std::clamp(desiredFactories, 1, bigMap ? 6 : 3);
         // T2 timing: in normal games the opening economy (several nanos,
         // converters, advanced power and extractors) comes first, then the
         // first T2 lab is ordered around 6:30 and finishes near 8:30. Seeing
         // enemy heavy tech still pulls the lab forward to the 3:00 emergency
         // gate so we do not fall behind an early tech switch.
-        int t2GateFrame = enemyTechSeen ? 3 * 60 * 30 : 5 * 60 * 30;
+        int t2GateFrame = enemyTechSeen ? 3 * 60 * 30 : 6 * 60 * 30;
         int availableSpots = int(metalSpotsByHome.size());
+        float gateMetalNow = (cb->Economy_getCurrent && metalId >= 0)
+                                 ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
+        float gateReclaimable = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            auto gd = defs.find(u.def);
+            if (gd == defs.end()) continue;
+            if (u.def == factoryDef) gateReclaimable += gd->second.costMetal * 0.6f;
+            else if (u.def == solarDef || u.def == windDef || u.def == energyDef)
+                gateReclaimable += gd->second.costMetal * 0.45f;
+        }
+        bool t2BankReady = gateMetalNow + gateReclaimable >= 1000.0f;
         bool t2OpeningReady =
-            (nanoDef < 0 || (nNano + pendNano) >= 4) &&
-            (converterDef < 0 || (nConverter + pendConverter) >= 3) &&
-            (advEnergyDef < 0 || (nAdvEnergy + pendAdvEnergy) >= 2) &&
+            (nanoDef < 0 || (nNano + pendNano) >= 2) &&
+            (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
             ((defenseDef < 0 && aaDef < 0) ||
-             (nDefense + pendDef + nAA + pendAA) >= 4) &&
+             (nDefense + pendDef + nAA + pendAA) >= 2) &&
+            t2BankReady && eIncome >= 300.0f &&
             (mexDef < 0 || (nMex + pendMex) >= std::min(3, std::max(1, availableSpots)));
         bool t2Emergency = enemyTechSeen && frame >= t2GateFrame && effIncome >= 20.0f &&
                            nFactory >= 1 &&
-                           (converterDef < 0 || (nConverter + pendConverter) >= 1) &&
-                           ((defenseDef < 0 && aaDef < 0) ||
-                            (nDefense + pendDef + nAA + pendAA) >= 2);
+                           (defenseDef < 0 || (nDefense + pendDef) >= 1);
         bool t2Safe = !frontUnderPressure ||
                       enemyThreatPower < 220.0f ||
                       ownHomePower > enemyThreatPower * 1.25f;
         bool t2Unlocked = (t2Emergency && (!frontUnderPressure || enemyTechSeen)) ||
-            (frame >= t2GateFrame && effIncome >= 22.0f && nFactory >= 1 &&
+            (frame >= t2GateFrame && effIncome >= 20.0f && nFactory >= 1 &&
              t2OpeningReady && t2Safe);
         if (frame >= t2GateFrame - 900 &&
             frame - lastT2ValueLogFrame >= 600) {
@@ -5229,6 +5268,50 @@ public:
         bool t2PowerSwitch = t2Ready && haveT2PowerDef && t2PowerNow > 0;
         bool t2ConvSwitch = t2PowerSwitch && advConverterDef >= 0;
         if (t2PowerSwitch) desiredEnergy = std::min(desiredEnergy, 8);
+        // Startup/early energy guidance: high-wind maps build about ten
+        // turbines (plus storage for spikes); low-wind maps anchor on 3-4
+        // solar/tidal/geothermal generators first.
+        bool t2BankPhaseNow = advFactoryDef >= 0 && advMexDef >= 0 &&
+                              (nAdvFactory >= 1 || pendAdvFactory > 0);
+        if (!t2PowerSwitch && nFactory >= 1) {
+            int earlyEnergyFloor = 0;
+            if (frame < 8 * 60 * 30) {
+                if (preferWind && desiredEnergy < 10) desiredEnergy = 10;
+                if (!preferWind && nEnergy + pendEnergy < 4)
+                    desiredEnergy = std::max(desiredEnergy,
+                                             (nEnergy + pendEnergy >= 3) ? 4 : 3);
+            }
+            (void)earlyEnergyFloor;
+        }
+        if (t2BankPhaseNow && !t2PowerSwitch)
+            desiredEnergy = std::min(desiredEnergy, preferWind ? 6 : 3);
+        desiredEnergy = std::min(desiredEnergy, preferWind ? 32 : 24);
+        int nEnergyStorageNow = 0, nMetalStorageNow = 0;
+        if (energyStorageDef >= 0 || metalStorageDef >= 0) {
+            for (const UnitInfo& u : ownUnits) {
+                if (u.def == energyStorageDef && energyStorageDef >= 0) nEnergyStorageNow++;
+                if (u.def == metalStorageDef && metalStorageDef >= 0) nMetalStorageNow++;
+            }
+            for (const Pending& q : pending) {
+                if (q.defId == energyStorageDef && energyStorageDef >= 0) nEnergyStorageNow++;
+                if (q.defId == metalStorageDef && metalStorageDef >= 0) nMetalStorageNow++;
+            }
+        }
+        int desiredEnergyStorage = 0;
+        if (energyStorageDef >= 0 && nFactory >= 1 && !t2PowerSwitch) {
+            if (preferWind) {
+                if (nEnergy + pendEnergy >= 4) desiredEnergyStorage = 1;
+                if (mIncome >= 80.0f && nEnergy >= 10) desiredEnergyStorage = 2;
+            } else if (nEnergy + pendEnergy >= 3) {
+                desiredEnergyStorage = 1;
+            }
+        }
+        int desiredMetalStorage = 0;
+        if (metalStorageDef >= 0 && nFactory >= 1 &&
+            (metalFill > 0.72f || (advFactoryDef >= 0 &&
+                (nAdvFactory + pendAdvFactory) >= 1 && metalFill > 0.35f)))
+            desiredMetalStorage = 1;
+
         int farUnguarded = 0;
         for (const UnitInfo& u : ownUnits) {
             if (!u.isExtractor) continue;
@@ -5388,22 +5471,48 @@ public:
             if (upgradeBacklog > 0 && nAdvMex > 0)
                 fusionStart *= 1.0f + displacedRate * 0.8f;
             if (effIncome >= fusionStart) {
-                desiredFusion = 1 + (effIncome >= fusionStart * 1.6f ? 1 : 0) +
-                                (effIncome >= fusionStart * 2.3f ? 1 : 0) +
-                                (effIncome >= fusionStart * 3.1f ? 1 : 0) +
-                                (effIncome >= fusionStart * 4.2f ? 1 : 0) +
-                                (effIncome >= fusionStart * 5.5f ? 1 : 0) +
-                                std::min(7, int(std::max(0.0f, effIncome - fusionStart * 3.0f) / 80.0f));
-                desiredFusion = std::min(desiredFusion, 8);
+                desiredFusion = 1 + (effIncome >= fusionStart * 1.15f ? 1 : 0) +
+                                (effIncome >= fusionStart * 1.45f ? 1 : 0) +
+                                (effIncome >= fusionStart * 1.85f ? 1 : 0) +
+                                (effIncome >= fusionStart * 2.35f ? 1 : 0) +
+                                (effIncome >= fusionStart * 3.00f ? 1 : 0);
+                desiredFusion = std::min(desiredFusion, 6);
             }
         }
         bool advFusionCapable = advancedFusionDef >= 0 &&
             (nAdvFusionNow > 0 || pendAdvFusion > 0 ||
              anyBuilderCanBuild(advancedFusionDef));
+        // Heavy build power: 20+ construction turrets or roughly 4000 BP
+        // before starting the advanced fusion reactor loop.
+        float totalBuildPowerNow = 0.0f;
+        int turretCountNow = nNano;
+        if (advNanoDef >= 0) {
+            for (const UnitInfo& u : ownUnits)
+                if (u.def == advNanoDef) turretCountNow++;
+            for (const Pending& q : pending)
+                if (q.defId == advNanoDef) turretCountNow++;
+        }
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            auto bd = defs.find(u.def);
+            if (bd == defs.end()) continue;
+            bool builderUnit = isConstructionUnit(u) || u.def == nanoDef ||
+                               u.def == advNanoDef || u.isMobileBuilder;
+            if (!builderUnit) continue;
+            float bs = bd->second.buildSpeed;
+            if (u.def == nanoDef || u.def == advNanoDef)
+                bs = std::max(bs, 200.0f);
+            totalBuildPowerNow += std::max(0.0f, bs);
+        }
+        bool afusBuildPowerReady = turretCountNow >= 20 ||
+                                   totalBuildPowerNow >= 4000.0f;
         int desiredAdvFusion = 0;
         float advFusionStart = 200.0f;
+        bool fusionSteppingReady = nFusion + pendFusion >= 2 &&
+                                   (nAdvConverter >= 2 || nFusion >= 3) &&
+                                   afusBuildPowerReady;
         if (advancedFusionDef >= 0 && advFusionCapable && nAdvFactory >= 1 &&
-            fusionDef >= 0 && nFusion >= 1) {
+            fusionDef >= 0 && fusionSteppingReady) {
             float afCost = defs[advancedFusionDef].costMetal;
             if (afCost > 1.0f) advFusionStart = std::max(200.0f, afCost / 45.0f);
             if (upgradeBacklog > 0 && nAdvMex > 0)
@@ -5563,6 +5672,12 @@ public:
             if (nGant + nLRPC >= 1 && mIncome >= 120.0f) desiredNano += 1;
             if (pendNuke > 0) desiredNano += 1;
             if (nNuke > 0) desiredNano += 2;
+            // Build-power rule: roughly one Construction Turret per 100 E/s
+            // and per 5 metal/s.
+            int bpByEnergy = int(std::max(0.0f, eIncome) / 100.0f);
+            int bpByMetal = int(std::max(0.0f, mIncome) / 5.0f);
+            desiredNano = std::max(desiredNano,
+                                   std::min(40, std::max(bpByEnergy, bpByMetal)));
             desiredNano = std::min(desiredNano, 40);
         }
         int nAdvNano = 0, pendAdvNano = 0;
@@ -5584,6 +5699,9 @@ public:
                                     ? std::min(convLimit, std::max(desiredConvertersCap,
                                                              convHave < 1 ? 1 : 0))
                                     : 0;
+        // Avoid early wind/solar converter traps: only one or two T1
+        // converters to absorb overflow before T2 advanced converters.
+        if (!t2ConvSwitch) desiredConverters = std::min(desiredConverters, 2);
         int desiredJammer = (jammerDef >= 0 && nFactory >= 1 && mIncome >= 18.0f)
                                 ? 1 + (mIncome >= 35.0f ? 1 : 0) + (mIncome >= 80.0f ? 1 : 0) +
                                       (mIncome >= 160.0f ? 1 : 0) + (mIncome >= 320.0f ? 1 : 0)
@@ -5762,6 +5880,29 @@ public:
             if (!found) return false;
             if (!issueBuild(builder.id, buildDef, x, z, false)) return false;
             queueSite(buildDef, x, z, frame, -1, 1, builder.id);
+            return true;
+        };
+
+        auto tryStorage = [&](const UnitInfo& builder, int defId, int kind) -> bool {
+            if (defId < 0 || !canBuilderBuild(builder.def, defId)) return false;
+            float x = 0.0f, z = 0.0f;
+            float side = 48.0f;
+            if (auto dit = defs.find(defId); dit != defs.end())
+                side = float(std::max(dit->second.xsize, dit->second.zsize)) * 8.0f;
+            float tight = std::max(24.0f, side);
+            float pitch = std::ceil(tight / 16.0f) * 16.0f;
+            float ecoX = home[0], ecoZ = home[2];
+            bool haveEco = economyClusterAnchor(ecoX, ecoZ);
+            bool found = haveEco &&
+                         findLatticeSpotAround(defId, ecoX, ecoZ, tight, x, z,
+                                               760.0f, pitch);
+            if (!found && haveEco)
+                found = findBuildSpotAround(ecoX, ecoZ, defId, tight, x, z,
+                                            tight, 760.0f, 60.0f, 90.0f);
+            if (!found) found = findBuildSpot(defId, tight, x, z);
+            if (!found) return false;
+            if (!issueBuild(builder.id, defId, x, z, false)) return false;
+            queueSite(defId, x, z, frame, -1, kind, builder.id);
             return true;
         };
 
@@ -6031,6 +6172,7 @@ public:
 
         auto tryFactory = [&](const UnitInfo& builder) -> bool {
             if (factoryDef < 0 || !canBuilderBuild(builder.def, factoryDef)) return false;
+            if (t1LabRetired) return false;
             float x = 0, z = 0;
             bool found = false;
             float facX = home[0], facZ = home[2];
@@ -7377,11 +7519,12 @@ public:
         // maps once every available metal spot is claimed.
         struct OpenStep { char kind; int target; };
         static const OpenStep kOpenPlan[] = {
-            {'F', 1},
-            {'M', 1}, {'P', 1}, {'M', 2}, {'P', 2},
-            {'M', 3}, {'M', 4}, {'P', 3}, {'D', 1}, {'C', 1},
-            {'M', 5}, {'M', 6}, {'P', 4}, {'N', 1},
-            {'M', 7}, {'M', 8}, {'P', 5}, {'R', 1}, {'N', 2}
+            // Startup: 2 mex, solar/wind, 3rd mex + energy, then lab, two
+            // construction turrets and energy storage, then base growth.
+            {'M', 1}, {'M', 2}, {'P', 1}, {'M', 3}, {'P', 2}, {'F', 1},
+            {'N', 1}, {'N', 2}, {'S', 1}, {'P', 3},
+            {'M', 4}, {'D', 1}, {'C', 1}, {'M', 5}, {'P', 4},
+            {'M', 6}, {'R', 1}, {'M', 7}, {'M', 8}
         };
         auto openStepAvailable = [&](char k) -> bool {
             switch (k) {
@@ -7395,6 +7538,7 @@ public:
                 case 'Q': return aaDef >= 0;
                 case 'R': return radarDef >= 0;
                 case 'N': return nanoDef >= 0;
+                case 'S': return energyStorageDef >= 0 && !t2PowerSwitch;
                 default: return false;
             }
         };
@@ -7409,6 +7553,14 @@ public:
                 case 'Q': return nAA + pendAA;
                 case 'R': return nRadar + pendRadar;
                 case 'N': return nNano + pendNano;
+                case 'S': {
+                    int c = 0;
+                    for (const UnitInfo& u : ownUnits)
+                        if (u.def == energyStorageDef) c++;
+                    for (const Pending& q : pending)
+                        if (q.defId == energyStorageDef) c++;
+                    return c;
+                }
                 default: return 0;
             }
         };
@@ -7474,16 +7626,22 @@ public:
                 // Under attack builders may be pulled to defence/repair; do
                 // not mistake that temporary pause for an unreachable step.
                 openingStallFrame = frame;
-            } else if (frame - openingStallFrame >= 900) {
+            } else if (frame - openingStallFrame >= 300) {
                 int stalledIdx = openingFirstUnmet;
                 openingPlanSkipped.insert(stalledIdx);
                 // If an extractor target is unreachable (fewer usable spots),
-                // all later extractor targets are unreachable too.
-                if (kOpenPlan[stalledIdx].kind == 'M') {
+                // all later extractor targets are unreachable too. Likewise a
+                // blocked power generator skips the remaining generator steps
+                // so the lab and factory production still come online.
+                if (kOpenPlan[stalledIdx].kind == 'M' ||
+                    kOpenPlan[stalledIdx].kind == 'P') {
+                    char stalledKind = kOpenPlan[stalledIdx].kind;
                     for (int pi = 0; pi < int(sizeof(kOpenPlan) / sizeof(kOpenPlan[0])); ++pi) {
-                        if (kOpenPlan[pi].kind == 'M' &&
-                            kOpenPlan[pi].target > kOpenPlan[stalledIdx].target)
-                            openingPlanSkipped.insert(pi);
+                        if (kOpenPlan[pi].kind != stalledKind) continue;
+                        if (stalledKind == 'M' &&
+                            kOpenPlan[pi].target <= kOpenPlan[stalledIdx].target)
+                            continue;
+                        openingPlanSkipped.insert(pi);
                     }
                 }
                 openingStallIndex = -1;
@@ -7656,6 +7814,25 @@ public:
         }
         int maxRoutineDirect = std::max(1, (int(builderBatch.size()) * 2) / 3);
         int routineDirectUsed = 0;
+        if (!mexAssistHelperIds.empty()) {
+            std::unordered_set<int> activeUpgradeBuilders;
+            for (const Pending& p : pending)
+                if (p.kind == 12 && p.builderId >= 0)
+                    activeUpgradeBuilders.insert(p.builderId);
+            for (auto hit = mexAssistHelperIds.begin();
+                 hit != mexAssistHelperIds.end();) {
+                int hid = *hit;
+                int guard = currentGuardTarget(hid);
+                bool alive = false;
+                for (const UnitInfo& ou : ownUnits)
+                    if (ou.id == hid) { alive = true; break; }
+                if (!alive) { hit = mexAssistHelperIds.erase(hit); continue; }
+                if (guard < 0 || !activeUpgradeBuilders.count(guard)) {
+                    issueStop(hid);
+                    hit = mexAssistHelperIds.erase(hit);
+                } else ++hit;
+            }
+        }
         for (int idx : builderBatch) {
             const UnitInfo& b = ownUnits[idx];
             bool assigned = false;
@@ -7693,7 +7870,8 @@ public:
             }
             // Replacements already standing make old basic converters/power
             // safe to clear even if the opening sequence is still running.
-            if (!assigned && (openingDone || t2PowerSwitch || nAdvConverter >= 1) &&
+            if (!assigned && (openingDone || t2PowerSwitch || nAdvConverter >= 1 ||
+                              pendAdvFactory > 0 || nAdvFactory >= 1) &&
                 tryReclaimObsolete(b)) {
                 assigned = true;
                 decisions.hit(DecisionCounters::RECLAIM);
@@ -7702,6 +7880,48 @@ public:
             // A far builder next to reclaimable field wreckage clears it
             // before optional upgrades/buildings/market work.
             if (!assigned && tryFieldReclaimNearby(b)) assigned = true;
+            // Commander / T1 constructors assist the T2 constructor while it
+            // is upgrading an extractor so each Moho finishes rapidly.
+            if (!assigned && advMexDef >= 0 && !canBuilderBuild(b.def, advMexDef)) {
+                const Pending* bestUp = nullptr;
+                const UnitInfo* bestUpCtor = nullptr;
+                float bestUpScore = 1e30f;
+                for (const Pending& up : pending) {
+                    if (up.kind != 12 || up.builderId < 0) continue;
+                    const UnitInfo* ctor = nullptr;
+                    for (const UnitInfo& ou : ownUnits)
+                        if (ou.id == up.builderId && !ou.beingBuilt) { ctor = &ou; break; }
+                    if (!ctor) continue;
+                    int helpers = 0;
+                    for (const UnitInfo& ov : ownUnits) {
+                        if (ov.id == ctor->id) continue;
+                        if (!mexAssistHelperIds.count(ov.id)) continue;
+                        if (currentGuardTarget(ov.id) == ctor->id) helpers++;
+                    }
+                    if (helpers >= 2) continue;
+                    if (!isCommanderUnit(b.id) &&
+                        dist2D(b.x, b.z, ctor->x, ctor->z) > 3200.0f)
+                        continue;
+                    float sc = dist2D(b.x, b.z, ctor->x, ctor->z);
+                    if (sc < bestUpScore) {
+                        bestUpScore = sc; bestUp = &up; bestUpCtor = ctor;
+                    }
+                }
+                if (bestUp && bestUpCtor && issueGuard(b.id, bestUpCtor->id)) {
+                    mexAssistHelperIds.insert(b.id);
+                    assigned = true;
+                    if (frame - lastMexAssistLogFrame >= 300) {
+                        lastMexAssistLogFrame = frame;
+                        char mabuf[190];
+                        std::snprintf(mabuf, sizeof(mabuf),
+                                      "mex assist: %s#%d guards %s#%d upgrading (%.0f,%.0f)",
+                                      defName(b.def).c_str(), b.id,
+                                      defName(bestUpCtor->def).c_str(), bestUpCtor->id,
+                                      bestUp->x, bestUp->z);
+                        log(mabuf);
+                    }
+                }
+            }
             // During the opening, T2 constructors upgrade standing extractors
             // before being pulled into routine T1 construction.
             if (!assigned && !openingDone && nAdvFactory >= 1 && advMexDef >= 0 &&
@@ -7769,6 +7989,9 @@ public:
                             ok = tryNano(b, nanoDef);
                             if (ok) pendNano++;
                             break;
+                        case 'S':
+                            ok = tryStorage(b, energyStorageDef, 25);
+                            break;
                         default: break;
                     }
                     return ok;
@@ -7831,6 +8054,7 @@ public:
                             case 'Q': sn = defName(aaDef); break;
                             case 'R': sn = defName(radarDef); break;
                             case 'N': sn = defName(nanoDef); break;
+                            case 'S': sn = defName(energyStorageDef); break;
                             default: sn = "?"; break;
                         }
                         char lob[180];
@@ -7993,6 +8217,16 @@ public:
                         pendingUp < maxPendingUpgrades) {
                         assigned = tryMexUpgrade(b);
                     }
+                }
+                if (!assigned && energyStorageDef >= 0 &&
+                    nEnergyStorageNow < desiredEnergyStorage &&
+                    tryStorage(b, energyStorageDef, 25)) {
+                    assigned = true; nEnergyStorageNow++;
+                }
+                if (!assigned && metalStorageDef >= 0 &&
+                    nMetalStorageNow < desiredMetalStorage &&
+                    tryStorage(b, metalStorageDef, 26)) {
+                    assigned = true; nMetalStorageNow++;
                 }
                 // Basic constructors keep a floor of build-power and expansion
                 // work direct, but leave roughly one third of idle hands to the
@@ -9040,7 +9274,6 @@ public:
                               ? cb->Economy_getStorage(aiId, energyId) : 0.0f;
         bool powerStalled = (eIncNow + 2.0f < eUseNow) ||
                             (eStoreNow > 0.0f && eCurNow < eStoreNow * 0.10f);
-
         // Enemy composition counts for production response.
         int enemyHeavy = 0, enemyArtillery = 0;
         float enemyCombatNearValue = 0.0f;
@@ -9072,6 +9305,29 @@ public:
         bool staticCoversRaid = enemyGroundNearPower > 0.0f &&
             homeStaticDefenseValue >= std::max(140.0f, enemyGroundNearPower * 2.5f);
         bool basePushThreat = enemyGroundNearPower >= 200.0f && !staticCoversRaid;
+        float mCurPause = (cb->Economy_getCurrent && metalId >= 0)
+                              ? cb->Economy_getCurrent(aiId, metalId) : 0.0f;
+        float mStorePause = (cb->Economy_getStorage && metalId >= 0)
+                                ? cb->Economy_getStorage(aiId, metalId) : 0.0f;
+        bool heavyProjectPending = false;
+        for (const Pending& q : pending) {
+            if (q.kind == 13 || q.kind == 22 || q.kind == 8 ||
+                q.kind == 19 || q.kind == 18) {
+                heavyProjectPending = true; break;
+            }
+        }
+        if (!heavyProjectPending) heavyPauseStartFrame = -100000;
+        float pauseFloor = std::max(160.0f, mStorePause * 0.08f);
+        bool heavyProjectStalling = heavyProjectPending && !basePushThreat &&
+                                    mCurPause < pauseFloor;
+        if (heavyProjectStalling && heavyPauseStartFrame < 0)
+            heavyPauseStartFrame = frame;
+        if (heavyProjectStalling && frame - heavyPauseStartFrame > 3600) {
+            // Resume army production after the two minute batch window even
+            // if the project is still slowly completing.
+            heavyProjectStalling = false;
+        }
+
         float enemyGroundClosePower = 0.0f;
         int enemyGroundCloseCount = 0;
         for (const EnemyInfo& e : enemies) {
@@ -9457,6 +9713,19 @@ public:
             int combatInField = liveCombat + queuedCombatCount;
             bool localDefenseUrgent = enemyGroundNearPower > 0.0f && !staticCoversRaid;
             bool landLab = (u.def == factoryDef || u.def == advFactoryDef);
+            if (heavyProjectStalling && !localDefenseUrgent &&
+                !basePushThreat && landLab) {
+                if (u.commands > 0) issueStop(u.id);
+                if (frame - lastBatchPauseLogFrame >= 600) {
+                    lastBatchPauseLogFrame = frame;
+                    char bpbuf[190];
+                    std::snprintf(bpbuf, sizeof(bpbuf),
+                                  "batch pause: stopping %s factory for heavy project (bank=%.0f)",
+                                  defName(u.def).c_str(), mCurPause);
+                    log(bpbuf);
+                }
+                continue;
+            }
             // Only a severe, close multi-unit push cancels a queued T1 lab
             // constructor; clearing the queue every few seconds during a
             // small raid destroyed production progress and repeatedly
@@ -9519,8 +9788,9 @@ public:
                     projectedBuilders++;
                 }
             }
+            bool scriptedRez = (seqSlot == -3);
             if (toBuild < 0 && !localDefenseUrgent && !rezPlanned &&
-                nAdvFactoryOwned >= 1 &&
+                (scriptedRez || nAdvFactoryOwned >= 1) &&
                 resurrectDef >= 0 && rezHave < rezTarget &&
                 u.commands < maxQueue && !isProducingDef(u.id, resurrectDef) &&
                 defs.find(u.def) != defs.end()) {

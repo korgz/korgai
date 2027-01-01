@@ -20,17 +20,21 @@ struct RoleWeights {
 // into a large extractor/power economy instead of stalling at a handful of
 // workers.
 inline int earlyLandOrderSlot(int index) {
+    // Startup rhythm: constructor first, then 1-2 fast raiders, a
+    // resurrection support bot (-3 sentinel), the second constructor, then a
+    // balanced constructor/combat rotation. -1 means constructor; non-negative
+    // values are UnitRole enums.
     static constexpr int seq[] = {
-        int(UnitRole::Raider), -1, int(UnitRole::Raider), int(UnitRole::Riot),
-        int(UnitRole::Raider), int(UnitRole::Raider), -1, int(UnitRole::Assault),
-        int(UnitRole::Raider), -1, int(UnitRole::Skirmish), int(UnitRole::Raider),
-        int(UnitRole::Riot), -1, int(UnitRole::Raider), int(UnitRole::Assault),
-        -1, int(UnitRole::Raider), int(UnitRole::Skirmish), int(UnitRole::Riot),
+        -1, int(UnitRole::Raider), int(UnitRole::Raider), -3,
         -1, int(UnitRole::Raider), int(UnitRole::Assault), -1,
-        int(UnitRole::Raider), int(UnitRole::Riot), int(UnitRole::Skirmish), -1,
-        int(UnitRole::Raider), int(UnitRole::Assault), -1, int(UnitRole::Raider),
+        int(UnitRole::Riot), int(UnitRole::Raider), -1, int(UnitRole::Skirmish),
+        int(UnitRole::Assault), -1, int(UnitRole::Raider), int(UnitRole::Riot),
+        -1, int(UnitRole::Raider), int(UnitRole::Skirmish), -1,
+        int(UnitRole::Assault), int(UnitRole::Raider), -1, int(UnitRole::Skirmish),
         int(UnitRole::Riot), -1, int(UnitRole::Assault), int(UnitRole::Raider),
-        int(UnitRole::Skirmish), -1, int(UnitRole::Raider)
+        -1, int(UnitRole::Riot), int(UnitRole::Skirmish), -1,
+        int(UnitRole::Raider), int(UnitRole::Assault), -1, int(UnitRole::Raider),
+        int(UnitRole::Riot), -1, int(UnitRole::Raider)
     };
     static constexpr int tail[] = {
         -1, -1, int(UnitRole::Raider), -1, int(UnitRole::Assault), -1,

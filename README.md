@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.9.0**
+Version: **0.10.0**
 
 Short name: **KorgAI**
 
@@ -457,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.9.0/` — built AI files
-- `dist/korgai-v0.9.0.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.10.0/` — built AI files
+- `dist/korgai-v0.10.0.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.9.0.zip` somewhere.
+2. Extract `dist/korgai-v0.10.0.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -471,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.9.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.10.0\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -496,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.9.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.10.0` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.9.0\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.10.0\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.9.0` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.10.0` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.9.0\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.10.0\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.9.0**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.10.0**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.9.0-0.9.0>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.10.0-0.10.0>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1155,6 +1155,26 @@ first factory.
     raid group separate; LRPC battery target focus; resurrection search around
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
+
+- v0.10.0 BAR three-legged economy scaling and startup guide:
+  startup opening now queues 2 mex -> generator -> 3rd mex + generator ->
+  lab -> 2 construction turrets + energy storage -> base growth; T1 factory
+  rhythm opens constructor -> two raiders -> resurrection bot -> second
+  constructor (T1 resurrection bots available); one T1 land lab only, scaled
+  with construction turrets instead of a second T1 factory; high-wind maps
+  target ~10 wind turbines and low-wind maps anchor 3-4 solars, with energy
+  and metal storage discovery/build; early T1 converters capped at two to
+  avoid the wind-converter trap; T2 gate requires 6 minutes, stored or
+  reclaimable metal >= ~1000, >=20 metal/s and >=300 energy/s; T1 lab,
+  spare T1 solars and early converters become the T2 metal bank (never
+  rebuilding the retired T1 lab); Commander/T1 constructors assist the T2
+  constructor during Moho upgrades; standard fusion stepping stones scale
+  to six; Advanced Fusion waits for heavy build power (20+ turrets / ~4000
+  BP), two standard fusions and advanced-converter pairing; spare standard
+  fusions are reclaimed after AFUS online; construction-turret targets follow
+  the build-power rule (one per 100 E/s and 5 metal/s); stalled heavy projects
+  pause land factory queues for up to two minutes before resuming; new
+  mex-assist and batch-pause telemetry; 134 mock scenarios pass.
 
 - v0.9.0 air, counter-mix and intel improvements:
   strike aircraft now choose static enemy economy and strategic targets from
@@ -1960,7 +1980,7 @@ first factory.
 
 ## Mock test
 
-`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs one hundred thirty fake games with unit defs
+`tests/mock_test.cpp` loads the Linux `.so` with `dlopen` and runs one hundred thirty-four fake games with unit defs
 modelled on Armada T1/T2/T3 units (including Cortex cheaper decoys, radar, AA turret/unit, nano
 tower, base-builder pad, assist drone, limited combat-engineer vs full T2 constructor, advanced
 solar, T3 gantry/T3 unit, strategic buildings, resurrector, water/shipyard and an enemy aircraft).

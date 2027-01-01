@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.9.0/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.10.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -1316,7 +1316,7 @@ int main() {
 
     int nAAStatic = 0, nHeavyAA = 0, nAdvRadar = 0, nAAUnit = 0, nNano = 0, nAdvFac = 0, nMix = 0;
     int nGantry = 0, nT3 = 0, nAdvEnergy = 0, nAirFactory = 0, nAirUnit = 0, nAdvMex = 0, nFusion = 0;
-    int nConverter = 0, nJammer = 0, nDefense = 0;
+    int nConverter = 0, nBasicConverter = 0, nAdvConverter = 0, nJammer = 0, nDefense = 0;
     int nAntinuke = 0, nNuke = 0, nLRPC = 0, nResurrect = 0, nT1Ctor = 0, nT2Ctor = 0, nExploiter = 0, nArmfark = 0, nAdvNano = 0;
     for (auto& kv : g.units) {
         switch (kv.second.def) {
@@ -1334,7 +1334,8 @@ int main() {
             case 26: case 27: case 28: nAirUnit++; break;
             case 29: nAdvMex++; break;
             case 30: nFusion++; break;
-            case 31: case 32: nConverter++; break;
+            case 31: nBasicConverter++; nConverter++; break;
+            case 32: nAdvConverter++; nConverter++; break;
             case 33: nJammer++; break;
             case 7: nDefense++; break;
             case 36: nAntinuke++; break;
@@ -1430,7 +1431,8 @@ int main() {
     bool ok2 = g.badCommands == 0 && g.guardOrders > 0 && g.repairOrders > 0 &&
                nAAStatic >= 1 && nHeavyAA >= 1 && nAAUnit >= 1 && nNano >= 1 && nAdvFac >= 1 && nMix >= 1 &&
                nGantry >= 1 && nT3 >= 1 && nAdvEnergy >= 1 && nAirFactory >= 1 && nAirUnit >= 1 &&
-               nAdvMex >= 1 && nFusion >= 2 && nConverter >= 8 && nDefense >= 2 &&
+               nAdvMex >= 1 && nFusion >= 2 && nBasicConverter <= 2 &&
+               nAdvConverter >= 1 && nDefense >= 2 &&
                nAntinuke >= 1 && nNuke >= 1 && nLRPC >= 1 && nResurrect >= 1 &&
                g.resurrectOrders >= 1 && g.stockpileOrders >= 1 && g.launchOrders >= 1 &&
                nT1Ctor >= 10 && nT2Ctor >= 10 && nExploiter == 0 && nArmfark == 0 &&
@@ -1899,7 +1901,8 @@ int main() {
     runFrames(20, 14400);
     pevent(20, EVENT_RELEASE, &rel);
     prelease(20);
-    int nMex20 = 0, nT1Lab20 = 0, nT2Lab20 = 0, nWind20 = 0, nSolar20 = 0, nConv20 = 0;
+    int nMex20 = 0, nT1Lab20 = 0, nT2Lab20 = 0, nWind20 = 0, nSolar20 = 0;
+    int nBasicConv20 = 0, nAdvConv20 = 0, nNano20 = 0;
     int nAdvEnergy20 = 0, nFusion20 = 0, nUnits20 = 0;
     for (auto& kv : g.units) {
         if (kv.second.def == 2 || kv.second.def == 29) nMex20++;
@@ -1909,20 +1912,22 @@ int main() {
         if (kv.second.def == 4) nSolar20++;
         if (kv.second.def == 23) nAdvEnergy20++;
         if (kv.second.def == 30) nFusion20++;
-        if (kv.second.def == 31 || kv.second.def == 32) nConv20++;
+        if (kv.second.def == 31) nBasicConv20++;
+        if (kv.second.def == 32) nAdvConv20++;
+        if (kv.second.def == 16 || kv.second.def == 61) nNano20++;
         auto dit = g.defs.find(kv.second.def);
         if (dit != g.defs.end() && dit->second.attack && dit->second.speed > 0.0f &&
             !dit->second.builder) nUnits20++;
     }
     // T2 power switch: basic wind/solar farms stop growing after T2 instead of
     // filling limited land; advanced solar/fusion take over growth.
-    bool ok20 = g.badCommands == 0 && nMex20 >= 20 && nT1Lab20 >= 2 &&
-                nT2Lab20 >= 2 && nWind20 >= 4 && nWind20 <= 20 && nSolar20 <= 3 &&
-                nAdvEnergy20 >= 1 && nFusion20 >= 1 && nConv20 >= 10 &&
-                nUnits20 >= 40;
-    std::printf("scaling scenario: mex=%d t1labs=%d t2labs=%d wind=%d solar=%d advE=%d fus=%d conv=%d units=%d bad=%d\n",
+    bool ok20 = g.badCommands == 0 && nMex20 >= 20 && nT1Lab20 == 1 &&
+                nT2Lab20 >= 1 && nWind20 >= 4 && nWind20 <= 20 && nSolar20 <= 3 &&
+                nAdvEnergy20 >= 1 && nFusion20 >= 1 && nBasicConv20 <= 2 &&
+                nAdvConv20 >= 1 && nNano20 >= 4 && nUnits20 >= 40;
+    std::printf("scaling scenario: mex=%d t1labs=%d t2labs=%d wind=%d solar=%d advE=%d fus=%d basicConv=%d advConv=%d nano=%d units=%d bad=%d\n",
                 nMex20, nT1Lab20, nT2Lab20, nWind20, nSolar20, nAdvEnergy20, nFusion20,
-                nConv20, nUnits20, g.badCommands);
+                nBasicConv20, nAdvConv20, nNano20, nUnits20, g.badCommands);
     ok = ok && ok20;
 
     // Scenario 21: hardcoded meaningful start. By 3 minutes the AI must have
@@ -2080,7 +2085,7 @@ int main() {
     if (pinit(25, &cb) != 0) { std::printf("init25 failed\n"); return 1; }
     SInitEvent initEvent25{25, &cb, false};
     pevent(25, EVENT_INIT, &initEvent25);
-    runFrames(25, 3000);
+    runFrames(25, 4200);
     pevent(25, EVENT_RELEASE, &rel);
     prelease(25);
     int nLab25 = 0, nEnergy25 = 0;
@@ -2218,7 +2223,7 @@ int main() {
     if (pinit(28, &cb) != 0) { std::printf("init28 failed\n"); return 1; }
     SInitEvent initEvent28{28, &cb, false};
     pevent(28, EVENT_INIT, &initEvent28);
-    runFrames(28, 1200);
+    runFrames(28, 6000);
     pevent(28, EVENT_RELEASE, &rel);
     prelease(28);
     int nLab28 = 0;
@@ -2352,7 +2357,7 @@ int main() {
     prelease(32);
     int nT2Lab32 = 0;
     for (auto& kv : g.units) if (kv.second.def == 13) nT2Lab32++;
-    bool ordered32 = g.logText.find("t2 plan: lab ordered at 300.0s") != std::string::npos;
+    bool ordered32 = g.logText.find("t2 plan: lab ordered at 360.0s") != std::string::npos;
     bool ok32 = g.badCommands == 0 && nT2Lab32 >= 1 && ordered32 &&
                 g.logText.find("t2 plan: lab complete") != std::string::npos;
     std::printf("t2-timing scenario: t2labs=%d ordered390=%d complete=%d bad=%d\n",
@@ -2545,7 +2550,7 @@ int main() {
         if (kv.second.def == 70) nAirFac36++;
         if (kv.second.def == 31 || kv.second.def == 32) nConv36++;
     }
-    bool ordered36 = g.logText.find("t2 plan: lab ordered at 300.0s") != std::string::npos;
+    bool ordered36 = g.logText.find("t2 plan: lab ordered at 360.0s") != std::string::npos;
     bool ok36 = g.badCommands == 0 && nT2Lab36 >= 1 && ordered36 &&
                 g.logText.find("t2 plan: lab complete") != std::string::npos;
     std::printf("cortex-t2-timing scenario: t2labs=%d airFac=%d conv=%d ordered390=%d complete=%d bad=%d\n",
@@ -3008,7 +3013,7 @@ int main() {
         for (int i = 0; i < 8; ++i)
             seed48(23, 1100.0f + (i % 4) * 80.0f, 620.0f + (i / 4) * 80.0f);
         for (int i = 0; i < 4; ++i) seed48(32, 1300.0f + i * 100.0f, 700.0f);
-        for (int i = 0; i < 10; ++i)
+        for (int i = 0; i < 20; ++i)
             seed48(16, 560.0f + (i % 5) * 55.0f, 600.0f + (i / 5) * 55.0f);
         for (int i = 0; i < 2; ++i) seed48(7, 560.0f + i * 80.0f, 820.0f);
         for (int i = 0; i < 4; ++i) seed48(5, 300.0f + i * 35.0f, 900.0f);
@@ -3363,10 +3368,10 @@ int main() {
     pevent(56, EVENT_RELEASE, &rel);
     prelease(56);
     const int expectedBuild56[] = {
-        3, 2, 4, 2, 4
+        2, 2, 4, 2, 4
     };
     const int expectedFactory56[] = {
-        6, 5, 6, 6, 6, 6, 5, 18, 6, 5
+        5, 6, 6, 43, 5, 6, 18, 5, 6, 6
     };
     bool buildSeqOk56 = g.buildingOrderSequence.size() >= 10;
     for (size_t i = 0; buildSeqOk56 &&
@@ -5910,7 +5915,7 @@ int main() {
     runFrames(112, 7200);
     pevent(112, EVENT_RELEASE, &rel);
     prelease(112);
-    int nMex112 = 0, nFac112 = 0, nDef112 = 0, farMex112 = 0, ctor112 = 0;
+    int nMex112 = 0, nFac112 = 0, nDef112 = 0, farMex112 = 0, ctor112 = 0, nano112 = 0;
     for (auto& kv : g.units) {
         int d = kv.second.def;
         if (d == 2 || d == 29) {
@@ -5921,13 +5926,15 @@ int main() {
         }
         if (d == 3) nFac112++;
         if (d == 5 || d == 39) ctor112++;
+        if (d == 16) nano112++;
         if (d == 7 || d == 19 || d == 59 || d == 62 || d == 71 || d == 72)
             nDef112++;
     }
     bool ok112 = g.badCommands == 0 && nMex112 >= 20 && farMex112 >= 1 &&
-                 nFac112 >= 2 && ctor112 >= 6 && nDef112 >= 3 && nDef112 <= 8;
-    std::printf("big-map-opening scenario: mex=%d far=%d factories=%d ctor=%d def=%d bad=%d\n",
-                nMex112, farMex112, nFac112, ctor112, nDef112, g.badCommands);
+                 nFac112 == 1 && ctor112 >= 6 && nano112 >= 2 &&
+                 nDef112 >= 3 && nDef112 <= 8;
+    std::printf("big-map-opening scenario: mex=%d far=%d factories=%d nano=%d ctor=%d def=%d bad=%d\n",
+                nMex112, farMex112, nFac112, nano112, ctor112, nDef112, g.badCommands);
     ok = ok && ok112;
 
     // Scenario 113: the first air plant is built after T2 even when no four
@@ -6659,6 +6666,150 @@ int main() {
     std::printf("air-hold-cheap scenario: chaffHits=%d held=%d bad=%d\n",
                 chaffHits130, int(held130), g.badCommands);
     ok = ok && ok130;
+
+    // Scenario 131: early wind/energy-storage startup. High wind builds wind
+    // turbines and one Energy Storage near the grid; no second T1 land lab.
+    g = World{};
+    setupDefs();
+    g.defs[75] = {"armestor", 250, 0, 0, false, false, 0, 0, 0, 0, 0, 0, {}};
+    g.defs[75].health = 420.0f;
+    g.defs[1].builds.push_back(75);
+    g.defs[5].builds.push_back(75);
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.minWind = 8.0f; g.maxWind = 14.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    if (pinit(131, &cb) != 0) { std::printf("init131 failed\n"); return 1; }
+    SInitEvent initEvent131{131, &cb, false};
+    pevent(131, EVENT_INIT, &initEvent131);
+    runFrames(131, 1800);
+    pevent(131, EVENT_RELEASE, &rel);
+    prelease(131);
+    int nWind131 = 0, nStore131 = 0, nMex131 = 0, nLab131 = 0, nSolar131 = 0;
+    for (const auto& kv : g.units) {
+        if (kv.second.def == 58) nWind131++;
+        if (kv.second.def == 75) nStore131++;
+        if (kv.second.def == 2) nMex131++;
+        if (kv.second.def == 3) nLab131++;
+        if (kv.second.def == 4) nSolar131++;
+    }
+    bool ok131 = g.badCommands == 0 && nWind131 >= 6 && nStore131 >= 1 &&
+                 nMex131 >= 3 && nLab131 == 1 && nSolar131 == 0;
+    std::printf("energy-storage-startup scenario: wind=%d storage=%d mex=%d lab=%d solar=%d bad=%d\n",
+                nWind131, nStore131, nMex131, nLab131, nSolar131, g.badCommands);
+    ok = ok && ok131;
+
+    // Scenario 132: T2 metal-bank transition. With a completed T2 lab and low
+    // stored metal, spare T1 solar collectors and the T1 lab are reclaimed to
+    // fund the first T2 constructor.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 500.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed132 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed132(13201, 3, 420.0f, 320.0f);
+        seed132(13202, 13, 650.0f, 360.0f);
+        seed132(13203, 39, 520.0f, 420.0f);
+        for (int i = 0; i < 4; ++i)
+            seed132(13210 + i, 4, 800.0f + i * 70.0f, 320.0f);
+        for (int i = 0; i < 4; ++i)
+            seed132(13220 + i, 2, 500.0f + i * 90.0f, 520.0f);
+    }
+    if (pinit(132, &cb) != 0) { std::printf("init132 failed\n"); return 1; }
+    SInitEvent initEvent132{132, &cb, false};
+    pevent(132, EVENT_INIT, &initEvent132);
+    runFrames(132, 120);
+    pevent(132, EVENT_RELEASE, &rel);
+    prelease(132);
+    bool bankLog132 = g.logText.find("bank=1") != std::string::npos;
+    bool labReclaim132 = g.logText.find("-> armlab") != std::string::npos;
+    bool ok132 = g.badCommands == 0 && g.reclaimOrders >= 1 &&
+                 bankLog132 && labReclaim132;
+    std::printf("t2-bank-transition scenario: reclaim=%d bankLog=%d lab=%d bad=%d\n",
+                g.reclaimOrders, int(bankLog132), int(labReclaim132), g.badCommands);
+    ok = ok && ok132;
+
+    // Scenario 133: T1 constructors assist the T2 constructor during a mex
+    // upgrade so the Moho completes rapidly.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 500.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.spots = {320.0f, 50.0f, 320.0f, 520.0f, 50.0f, 420.0f,
+               740.0f, 50.0f, 540.0f};
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed133 = [&](int id, int def, float x, float z) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[id] = u;
+        };
+        seed133(13301, 3, 480.0f, 320.0f);
+        seed133(13302, 13, 720.0f, 340.0f);
+        seed133(13303, 39, 400.0f, 420.0f);
+        seed133(13304, 5, 460.0f, 480.0f);
+        seed133(13305, 2, 320.0f, 320.0f);
+    }
+    if (pinit(133, &cb) != 0) { std::printf("init133 failed\n"); return 1; }
+    SInitEvent initEvent133{133, &cb, false};
+    pevent(133, EVENT_INIT, &initEvent133);
+    runFrames(133, 120);
+    pevent(133, EVENT_RELEASE, &rel);
+    prelease(133);
+    int helperGuard133 = -1;
+    auto hit133 = g.units.find(13304);
+    if (hit133 != g.units.end()) helperGuard133 = hit133->second.guardTarget;
+    bool assistLog133 = g.logText.find("mex assist:") != std::string::npos;
+    bool ok133 = g.badCommands == 0 && helperGuard133 == 13303 && assistLog133;
+    std::printf("t2-mex-assist scenario: guard=%d assistLog=%d bad=%d\n",
+                helperGuard133, int(assistLog133), g.badCommands);
+    ok = ok && ok133;
+
+    // Scenario 134: advanced fusion waits for heavy build power (20 turrets /
+    // ~4000 BP); with only two construction turrets it must not start.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 260.0f; g.energyIncome = 5000.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        int nid134 = 1000;
+        auto seed134 = [&](int def, float x, float z) {
+            Unit u; u.id = nid134++; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            g.units[u.id] = u;
+        };
+        seed134(3, 420.0f, 320.0f);
+        seed134(13, 650.0f, 360.0f);
+        for (int i = 0; i < 2; ++i) seed134(30, 900.0f + i * 140.0f, 520.0f);
+        for (int i = 0; i < 4; ++i) seed134(32, 1300.0f + i * 100.0f, 700.0f);
+        for (int i = 0; i < 2; ++i) seed134(16, 560.0f + i * 55.0f, 600.0f);
+        for (int i = 0; i < 4; ++i) seed134(2, 500.0f + i * 120.0f, 480.0f);
+        for (int i = 0; i < 8; ++i) seed134(39, 320.0f + i * 35.0f, 1040.0f);
+    }
+    if (pinit(134, &cb) != 0) { std::printf("init134 failed\n"); return 1; }
+    SInitEvent initEvent134{134, &cb, false};
+    pevent(134, EVENT_INIT, &initEvent134);
+    runFrames(134, 1200);
+    pevent(134, EVENT_RELEASE, &rel);
+    prelease(134);
+    int advFus134 = 0;
+    for (const auto& kv : g.units) if (kv.second.def == 68) advFus134++;
+    bool ok134 = g.badCommands == 0 && g.buildOrdersByDef[68] == 0 &&
+                 advFus134 == 0;
+    std::printf("afus-buildpower-gate scenario: advFus=%d orders=%d bad=%d\n",
+                advFus134, g.buildOrdersByDef[68], g.badCommands);
+    ok = ok && ok134;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
