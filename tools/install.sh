@@ -5,7 +5,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SHORT=KorgAI
-VERSION=0.7.1
+VERSION=0.8.0
 PAYLOAD="$HERE/KorgAI/$VERSION"
 if [ ! -f "$PAYLOAD/AIInfo.lua" ]; then
     PAYLOAD="$HERE/dist/KorgAI/$VERSION"
@@ -47,4 +47,4 @@ if [ -f "$IGL" ] && ! grep -Eq 'simpleAiList[[:space:]]*=[[:space:]]*false' "$IG
 fi
 
 echo "Installed KorgAI $VERSION into $TARGET"
-echo "Start BAR and add AI: KorgAI v0.7.1"
+echo "Start BAR and add AI: KorgAI v0.8.0"

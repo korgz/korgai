@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.7.1";
+static constexpr const char* KORGAI_VERSION = "0.8.0";
 
 class KorgAI {
 public:
@@ -380,6 +380,17 @@ public:
     int lastAirRetreatLogFrame = -100000;
     int lastRaidChoiceLogFrame = -100000;
     int lastAirTargetLogFrame = -100000;
+    int raidGoalFrame = -100000;
+    float raidGoalX = 0.0f, raidGoalY = 0.0f, raidGoalZ = 0.0f;
+    int raidGoalId = -1;
+    int raidGoalDef = -1;
+    bool raidGoalValid = false;
+    int lastMassingLogFrame = -100000;
+    float enemyPeakCombatPower = 0.0f;
+    int enemyPeakCombatFrame = -100000;
+    int outmassedHoldStartFrame = -1;
+    int lossCautionUntilFrame = 0;
+    int lastRetreatLogFrame = -100000;
     int lastCoastalLogFrame = -100000;
     int lastLrpcTargetLogFrame = -100000;
     int lastRepairPriorityLogFrame = -100000;
@@ -2641,10 +2652,32 @@ public:
     }
 
     void updateEnemyStructureMemory() {
-        for (auto it = enemyStructureMemory.begin();
-             it != enemyStructureMemory.end();) {
-            if (frame - it->frame > 5400) it = enemyStructureMemory.erase(it);
-            else ++it;
+        if (losMapCache.valid) {
+            std::unordered_set<int> visIds;
+            for (const EnemyInfo& e : enemies) visIds.insert(e.id);
+            for (auto it = enemyStructureMemory.begin();
+                 it != enemyStructureMemory.end();) {
+                if (frame - it->frame > 5400) { it = enemyStructureMemory.erase(it); continue; }
+                // Our line of sight currently covers the remembered position
+                // and nothing of theirs stands there: the structure is gone.
+                if (!visIds.count(it->id) && it->frame < frame &&
+                    sampleVisionMap(losMapCache, it->x, it->z)) {
+                    bool otherNear = false;
+                    for (const EnemyInfo& e : enemies) {
+                        if (dist2D(e.x, e.z, it->x, it->z) < 130.0f) {
+                            otherNear = true; break;
+                        }
+                    }
+                    if (!otherNear) { it = enemyStructureMemory.erase(it); continue; }
+                }
+                ++it;
+            }
+        } else {
+            for (auto it = enemyStructureMemory.begin();
+                 it != enemyStructureMemory.end();) {
+                if (frame - it->frame > 5400) it = enemyStructureMemory.erase(it);
+                else ++it;
+            }
         }
         for (const EnemyInfo& e : enemies) {
             auto dit = defs.find(e.def);
@@ -6168,7 +6201,19 @@ public:
             if (mIncome >= 110.0f && heldMex >= 24) limit++;
             if (mIncome >= 200.0f) limit++;
             if (mIncome >= 340.0f) limit++;
-            return std::clamp(limit, 2, 8);
+            // Raided extractors buy coverage in proportion to the actual
+            // losses: the enemy keeps coming back through the same gaps.
+            int recentMexLoss = 0;
+            for (const LostStructure& ls : lostStructures) {
+                if (frame - ls.frame > 3600) continue;
+                auto ld = defs.find(ls.defId);
+                if (ld != defs.end() && ld->second.extractsMetal > 0.01f)
+                    recentMexLoss++;
+            }
+            if (recentMexLoss > 0)
+                limit += std::min(6, (recentMexLoss + 1) / 2);
+            if (enemyThreatPower > 0.0f || inDanger) limit++;
+            return std::clamp(limit, 2, 16);
         };
         auto tryDefense = [&](const UnitInfo& builder, bool forceLight = false) -> bool {
             if (defenseDef < 0 || !canBuilderBuild(builder.def, defenseDef)) return false;
@@ -6310,6 +6355,12 @@ public:
                 if (outerTowerDef < 0 || !canBuilderBuild(builder.def, outerTowerDef))
                     outerTowerDef = towerDef;
                 if (outerTowerDef >= 0 && canBuilderBuild(builder.def, outerTowerDef)) {
+                    float outerRange = 320.0f;
+                    if (auto odit = defs.find(outerTowerDef);
+                        odit != defs.end() && odit->second.weaponRange > 80.0f)
+                        outerRange = std::clamp(odit->second.weaponRange * 0.80f,
+                                                200.0f, 620.0f);
+                    float coverRadius = std::max(180.0f, outerRange);
                     const UnitInfo* outerTarget = nullptr;
                     float bestOuterScore = 1e30f;
                     for (const UnitInfo& u : ownUnits) {
@@ -6318,14 +6369,14 @@ public:
                         bool covered = false;
                         for (const UnitInfo& d : ownUnits) {
                             if (d.beingBuilt || !isCombatDefense(d)) continue;
-                            if (dist2D(d.x, d.z, u.x, u.z) <= 500.0f) {
+                            if (dist2D(d.x, d.z, u.x, u.z) <= coverRadius) {
                                 covered = true; break;
                             }
                         }
                         if (!covered) {
                             for (const Pending& q : pending) {
                                 if ((q.kind == 3 || q.kind == 7) &&
-                                    dist2D(q.x, q.z, u.x, u.z) <= 500.0f) {
+                                    dist2D(q.x, q.z, u.x, u.z) <= coverRadius) {
                                     covered = true; break;
                                 }
                             }
@@ -6335,6 +6386,14 @@ public:
                         if (threatAt(u.x, u.z) > 400.0f) d -= 220.0f;
                         float arr = enemyArrivalTimeAt(u.x, u.z);
                         if (arr < 45.0f) d -= (45.0f - arr) * 18.0f;
+                        for (const LostStructure& ls : lostStructures) {
+                            if (frame - ls.frame > 1800) continue;
+                            if (ls.defId != u.def) continue;
+                            if (dist2D(ls.x, ls.z, u.x, u.z) < 180.0f) {
+                                d -= 500.0f;
+                                break;
+                            }
+                        }
                         if (d < bestOuterScore) {
                             bestOuterScore = d; outerTarget = &u;
                         }
@@ -6343,7 +6402,7 @@ public:
                         float ox = 0.0f, oz = 0.0f;
                         bool placed = findBuildSpotAround(
                             outerTarget->x, outerTarget->z, outerTowerDef,
-                            90.0f, ox, oz, 120.0f, 520.0f, 55.0f, 90.0f);
+                            90.0f, ox, oz, 110.0f, coverRadius, 55.0f, 90.0f);
                         if (placed && issueBuild(builder.id, outerTowerDef, ox, oz, false)) {
                             queueSite(outerTowerDef, ox, oz, frame, -1, 3, builder.id);
                             if (frame - lastOuterTowerLogFrame >= 300) {
@@ -8499,6 +8558,41 @@ public:
             // towers speeds up a nearby silo or T2 structure under construction.
             bool nanoRepair = false;
             if (isNano) {
+                // A working factory queue pulls the nanite towers in its reach
+                // off base construction: producing units continuously is worth
+                // more than finishing a marginal building. Distribute towers
+                // across active factories so one line does not hoard them all.
+                const UnitInfo* bestFac = nullptr;
+                float bestFacScore = 1e30f;
+                for (const UnitInfo& f : ownUnits) {
+                    if (!f.isFactory || f.beingBuilt || f.isMobileBuilder) continue;
+                    float fd = dist2D(u.x, u.z, f.x, f.z);
+                    if (supportRange > 0.0f && fd > supportRange * 0.95f) continue;
+                    if (f.commands <= 0) continue;
+                    int assigned = 0;
+                    for (const UnitInfo& v : ownUnits) {
+                        if (v.beingBuilt || v.id == u.id) continue;
+                        if (v.def != nanoDef && v.def != advNanoDef) continue;
+                        if (currentGuardTarget(v.id) == f.id) assigned++;
+                    }
+                    int need = 2;
+                    if (f.def == advFactoryDef || f.def == gantDef)
+                        need = (f.def == gantDef) ? 9 : 4;
+                    else if (f.def == airFactoryDef || f.def == advAirFactoryDef)
+                        need = 4;
+                    if (assigned >= need) continue;
+                    float score = fd + float(assigned) * 140.0f;
+                    if (score < bestFacScore) {
+                        bestFacScore = score;
+                        bestFac = &f;
+                    }
+                }
+                if (bestFac) {
+                    best = bestFac;
+                    bestD = bestFacScore;
+                }
+            }
+            if (isNano && !best) {
                 for (const UnitInfo& o : ownUnits) {
                     if (o.id == u.id || !o.beingBuilt) continue;
                     auto od = defs.find(o.def);
@@ -9146,7 +9240,7 @@ public:
                                        std::max(0.0f, mCur) * 0.10f + 40.0f) / 10.0f) +
                                   spillHands);
         int totalBuilderTarget = std::clamp(
-            std::min(std::max(incomeTarget, 4) + spillHands, feedCap), 2, 140);
+            std::min(std::max(incomeTarget, 4) + spillHands, feedCap), 2, 64);
         if (frame - lastFactoryFloorLogFrame >= 600) {
             lastFactoryFloorLogFrame = frame;
             char ffbuf[230];
@@ -10680,15 +10774,92 @@ public:
         attackSize = std::max(2, (attackSize * 85) / 100);
         if (aggression == 0) attackSize = (attackSize * 5) / 4;
         else if (aggression == 2) attackSize = std::max(2, (attackSize * 3) / 4);
+
+        // Remember the enemy's recent peak field army rather than only what
+        // happens to be visible now. A group hidden in fog is still a group;
+        // the peak decays over two minutes so a destroyed army stops holding
+        // the main push back forever. Static guns count at half weight because
+        // they cannot walk out and meet us.
+        auto combatPowerOf = [&](const DefInfo& d, float hpFrac, bool staticBonus) -> float {
+            float healthF = 0.55f + 0.45f * std::clamp(hpFrac, 0.25f, 1.0f);
+            float p = Military::combatPower(d, false, staticBonus) * healthF;
+            if (d.speed <= 1.0f) p *= 0.50f;
+            return p;
+        };
+        float ownFieldPower = 0.0f;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt || !u.isCombat) continue;
+            auto dit = defs.find(u.def);
+            if (dit == defs.end()) continue;
+            float hpFrac = (u.maxHealth > 0.0f)
+                               ? u.health / u.maxHealth : 1.0f;
+            ownFieldPower += combatPowerOf(dit->second, hpFrac, false) *
+                             calibratedCombatScale;
+        }
+        float visibleEnemyPower = 0.0f;
+        for (const EnemyInfo& e : enemies) {
+            if (e.radarOnly || e.isEconomy || e.isConstructor || e.isExtractor)
+                continue;
+            auto dit = defs.find(e.def);
+            if (dit == defs.end()) continue;
+            const DefInfo& d = dit->second;
+            if (!d.canAttack && !e.isAir) continue;
+            float hpFrac = (e.maxHealth > 0.0f)
+                               ? e.health / e.maxHealth : 1.0f;
+            visibleEnemyPower += combatPowerOf(d, hpFrac, d.speed <= 1.0f);
+        }
+        if (enemyPeakCombatFrame < 0) enemyPeakCombatFrame = frame;
+        int peakDt = std::max(0, frame - enemyPeakCombatFrame);
+        if (peakDt > 0) {
+            enemyPeakCombatPower *= std::pow(0.5f, float(peakDt) / (30.0f * 120.0f));
+            if (enemyPeakCombatPower < 20.0f) enemyPeakCombatPower = 0.0f;
+        }
+        enemyPeakCombatFrame = frame;
+        if (visibleEnemyPower > enemyPeakCombatPower)
+            enemyPeakCombatPower = visibleEnemyPower;
+
+        bool mainOutmassed = false;
         if (defend) {
             attacking = false;
             waveCommitted.clear();
+            outmassedHoldStartFrame = -1;
         } else if (!attacking) {
-            if (frame >= regroupUntilFrame && nCombat >= attackSize) attacking = true;
+            float enemyRef = enemyPeakCombatPower;
+            float ratioNow = (enemyRef > 150.0f)
+                                 ? ownFieldPower / enemyRef : 1.0f;
+            float needRatio = (frame < lossCautionUntilFrame) ? 0.86f : 0.72f;
+            if (enemyRef > 150.0f && ratioNow < needRatio) {
+                if (outmassedHoldStartFrame < 0)
+                    outmassedHoldStartFrame = frame;
+                // Holding is bounded: after two minutes, lash out anyway so
+                // the enemy cannot keep scaling unanswered forever.
+                if (frame - outmassedHoldStartFrame < 3600)
+                    mainOutmassed = true;
+            } else if (outmassedHoldStartFrame >= 0 && ratioNow >= needRatio) {
+                outmassedHoldStartFrame = -1;
+            }
+            if (frame >= regroupUntilFrame && nCombat >= attackSize &&
+                !mainOutmassed) {
+                attacking = true;
+                outmassedHoldStartFrame = -1;
+            }
+            if (frame - lastMassingLogFrame >= 300 &&
+                (mainOutmassed ||
+                 (frame >= regroupUntilFrame && nCombat < attackSize))) {
+                lastMassingLogFrame = frame;
+                char mabuf[210];
+                std::snprintf(mabuf, sizeof(mabuf),
+                              "massing: ownPower=%.0f enemyPeak=%.0f ratio=%.2f units=%d need=%d hold=%d caution=%d",
+                              ownFieldPower, enemyPeakCombatPower, ratioNow,
+                              nCombat, attackSize, int(mainOutmassed),
+                              int(frame < lossCautionUntilFrame));
+                log(mabuf);
+            }
         } else if (nCombat * 2 < attackSize) {
             attacking = false; // mauled: fall back and regroup as one squad
-            regroupUntilFrame = frame + 450;
+            regroupUntilFrame = frame + 600;
             retreatOrderFrame = frame;
+            lossCautionUntilFrame = frame + 1800;
             waveCommitted.clear();
         }
         if (!attacking && !defend && frame >= regroupUntilFrame)
@@ -10699,15 +10870,57 @@ public:
 
         // Forward staging point: the army forms and regroups at the map-based
         // front anchor (center/choke/ally front), not at home, once it has a
-        // small group or an attack is underway.
+        // small group or an attack is underway. A squad that just lost a fight
+        // falls back behind the nearest rearward own tower/rally instead of
+        // staging toward the enemy it just fled.
+        bool retreating = !attacking && !defend && frame < regroupUntilFrame;
         float stageX = (frontAnchorValid && (attacking || nCombat >= 4))
                            ? frontAnchor[0] : rally[0];
         float stageZ = (frontAnchorValid && (attacking || nCombat >= 4))
                            ? frontAnchor[1] : rally[2];
-        float stageY = (frontAnchorValid && (attacking || nCombat >= 4) &&
-                        frontAnchor[2] != 0.0f) ? frontAnchor[2] :
-                           (cb->Map_getElevationAt
-                                ? cb->Map_getElevationAt(aiId, stageX, stageZ) : rally[1]);
+        if (retreating) {
+            float acx = 0.0f, acz = 0.0f;
+            int acn = 0;
+            for (const UnitInfo& u : ownUnits) {
+                if (!u.isCombat || u.beingBuilt) continue;
+                acx += u.x; acz += u.z; acn++;
+            }
+            if (acn > 0) { acx /= float(acn); acz /= float(acn); }
+            float armyHomeD = dist2D(acx, acz, home[0], home[2]);
+            const UnitInfo* fallbackTower = nullptr;
+            float bestFallback = 1e30f;
+            for (const UnitInfo& u : ownUnits) {
+                if (u.beingBuilt || !isCombatDefense(u)) continue;
+                float towerHomeD = dist2D(u.x, u.z, home[0], home[2]);
+                float towerEnemyD = dist2D(u.x, u.z, enemyBase[0], enemyBase[2]);
+                float armyEnemyD = dist2D(acx, acz, enemyBase[0], enemyBase[2]);
+                // Prefer a gun that is between us and home, or at least not
+                // further forward than the army."
+                bool rearward = towerHomeD < armyHomeD - 60.0f ||
+                                towerEnemyD > armyEnemyD - 60.0f;
+                if (!rearward) continue;
+                float d = dist2D(u.x, u.z, acx, acz) + towerHomeD * 0.30f;
+                if (d < bestFallback) { bestFallback = d; fallbackTower = &u; }
+            }
+            if (fallbackTower) {
+                stageX = fallbackTower->x; stageZ = fallbackTower->z;
+            } else {
+                stageX = home[0]; stageZ = home[2];
+            }
+            if (frame - lastRetreatLogFrame >= 300) {
+                lastRetreatLogFrame = frame;
+                char rbuf[200];
+                std::snprintf(rbuf, sizeof(rbuf),
+                              "retreat: regroup at (%.0f,%.0f) tower=%d units=%d enemyPeak=%.0f own=%.0f",
+                              stageX, stageZ, int(fallbackTower != nullptr),
+                              nCombat, enemyPeakCombatPower, ownFieldPower);
+                log(rbuf);
+            }
+        }
+        float stageY = (cb->Map_getElevationAt
+                            ? cb->Map_getElevationAt(aiId, stageX, stageZ)
+                            : ((frontAnchorValid && (attacking || nCombat >= 4))
+                                   ? frontAnchor[2] : rally[1]));
 
         // Home guard: keep a small reserve near the base while the main army
         // attacks, so an undefended base does not fall to a raid. When enemies
@@ -11065,53 +11278,72 @@ public:
             }
         }
 
-        // Raid group: when the main army is already fighting, detach a small
-        // fast raider element to hit visible enemy economy (constructors,
-        // extractors, power) or search the next waypoint if none is visible.
+        // Raid group: raider packs hit the enemy economy even while the main
+        // army is gathering or outmassed. Targets are static economy
+        // structures (visible or remembered) with the best value per danger;
+        // mobile support/resurrect bots are not chase targets. When nothing
+        // of theirs is known yet, the nearest metal spot on their half is the
+        // blind raid objective instead of a random map waypoint.
         std::vector<int> raidIds;
         float rtx = sx, rty = sy, rtz = sz;
         bool raiding = false;
-        bool raidWindow = attacking ||
-            (nCombat >= std::max(attackSize + 6, 12) && frame >= 3600);
-        if (!defend && !scouting && raidWindow &&
-            nCombat >= std::max(attackSize + 2, 8)) {
-            int maxRaids = std::clamp(nCombat / 12, 1, 8);
-            if (enemyEcoHeavy) maxRaids = std::min(10, maxRaids + 2);
-            if (nCombat - maxRaids < attackSize) maxRaids = std::max(0, nCombat - attackSize);
-            if (maxRaids > 0) {
-                std::vector<const UnitInfo*> candidates;
-                for (const UnitInfo& u : ownUnits) {
-                    if (!u.isCombat || u.beingBuilt) continue;
-                    if (homeGuardIds.count(u.id) || (localDefIds.count(u.id) || allyDefIds.count(u.id)) ||
-                        builderEscorts.count(u.id))
-                        continue;
-                    if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.45f) continue;
-                    candidates.push_back(&u);
-                }
-                auto speedOf = [&](const UnitInfo* u) {
-                    auto it = defs.find(u->def);
-                    return it == defs.end() ? 0.0f : it->second.speed;
-                };
-                auto costOf = [&](const UnitInfo* u) {
-                    auto it = defs.find(u->def);
-                    return it == defs.end() ? 0.0f : it->second.costMetal;
-                };
-                std::sort(candidates.begin(), candidates.end(), [&](const UnitInfo* a, const UnitInfo* b) {
-                    bool ra = (a->role == UnitRole::Raider || a->role == UnitRole::Scout);
-                    bool rb = (b->role == UnitRole::Raider || b->role == UnitRole::Scout);
-                    if (ra != rb) return ra;
-                    float sa = speedOf(a), sb = speedOf(b);
-                    if (!std::isfinite(sa)) sa = 0.0f;
-                    if (!std::isfinite(sb)) sb = 0.0f;
-                    if (sa != sb) return sa > sb;
-                    float ca = costOf(a), cb_ = costOf(b);
-                    if (ca != cb_) return ca < cb_;
-                    return a->id < b->id;
-                });
-                for (int i = 0; i < int(candidates.size()) && i < maxRaids; ++i) {
-                    raidIds.push_back(candidates[i]->id);
-                }
+        bool raidWindow = false;
+        int maxRaids = 0;
+        if (!defend && !scouting) {
+            if (attacking) {
+                raidWindow = nCombat >= std::max(attackSize + 2, 8);
+                maxRaids = std::clamp(nCombat / 12, 1, 8);
+                if (enemyEcoHeavy) maxRaids = std::min(10, maxRaids + 2);
+                if (nCombat - maxRaids < attackSize)
+                    maxRaids = std::max(0, nCombat - attackSize);
+            } else if (frame >= 1800 && nCombat >= 4 && mainOutmassed) {
+                // Outmassed main army holds for mass; a small fast pack
+                // pressures their economy meanwhile instead of idling.
+                int reserve = std::max(2, attackSize / 2);
+                maxRaids = std::clamp(nCombat / 6, 1, 4);
+                if (nCombat - maxRaids < reserve)
+                    maxRaids = std::max(0, nCombat - reserve);
+                raidWindow = maxRaids > 0;
+            } else if (frame >= 3600 && nCombat >= attackSize + 2 &&
+                       nCombat >= 6) {
+                maxRaids = std::clamp(nCombat / 10, 1, 3);
+                if (nCombat - maxRaids < attackSize)
+                    maxRaids = std::max(0, nCombat - attackSize);
+                raidWindow = maxRaids > 0;
             }
+        }
+        if (raidWindow && maxRaids > 0) {
+            std::vector<const UnitInfo*> candidates;
+            for (const UnitInfo& u : ownUnits) {
+                if (!u.isCombat || u.beingBuilt) continue;
+                if (homeGuardIds.count(u.id) || localDefIds.count(u.id) ||
+                    allyDefIds.count(u.id) || builderEscorts.count(u.id))
+                    continue;
+                if (u.maxHealth > 0.0f && u.health < u.maxHealth * 0.45f) continue;
+                candidates.push_back(&u);
+            }
+            auto speedOf = [&](const UnitInfo* u) {
+                auto it = defs.find(u->def);
+                return it == defs.end() ? 0.0f : it->second.speed;
+            };
+            auto costOf = [&](const UnitInfo* u) {
+                auto it = defs.find(u->def);
+                return it == defs.end() ? 0.0f : it->second.costMetal;
+            };
+            std::sort(candidates.begin(), candidates.end(), [&](const UnitInfo* a, const UnitInfo* b) {
+                bool ra = (a->role == UnitRole::Raider || a->role == UnitRole::Scout);
+                bool rb = (b->role == UnitRole::Raider || b->role == UnitRole::Scout);
+                if (ra != rb) return ra;
+                float sa = speedOf(a), sb = speedOf(b);
+                if (!std::isfinite(sa)) sa = 0.0f;
+                if (!std::isfinite(sb)) sb = 0.0f;
+                if (sa != sb) return sa > sb;
+                float ca = costOf(a), cb_ = costOf(b);
+                if (ca != cb_) return ca < cb_;
+                return a->id < b->id;
+            });
+            for (int i = 0; i < int(candidates.size()) && i < maxRaids; ++i)
+                raidIds.push_back(candidates[i]->id);
             if (!raidIds.empty()) {
                 float rcx = 0.0f, rcz = 0.0f;
                 int rc = 0;
@@ -11120,109 +11352,213 @@ public:
                     rcx += u.x; rcz += u.z; rc++;
                 }
                 if (rc > 0) { rcx /= float(rc); rcz /= float(rc); }
-                const EnemyInfo* eco = nullptr;
-                float bestScore = 1e30f;
-                float bestDanger = 0.0f;
-                for (const EnemyInfo& e : enemies) {
-                    if (!e.isEconomy) continue;
-                    float score = dist2D(e.x, e.z, rcx, rcz);
-                    if (e.isConstructor) score -= 500.0f;
-                    if (e.isExtractor) score -= 400.0f;
-                    score -= std::min(200.0f, e.power * 0.1f);
-                    // Price nearby enemy defensive cover so raiders prefer a
-                    // safer economy target over one sitting inside a turret
-                    // cluster or AA nest.
-                    float danger = 0.0f;
-                    for (const EnemyInfo& o : enemies) {
-                        if (&o == &e || o.radarOnly || o.isEconomy ||
-                            o.isConstructor || o.isExtractor)
-                            continue;
-                        if (dist2D(e.x, e.z, o.x, o.z) > 900.0f) continue;
-                        auto od = defs.find(o.def);
-                        if (od == defs.end() || !od->second.canAttack) continue;
-                        float w = 300.0f + std::min(400.0f, o.power * 0.5f);
-                        if (od->second.speed <= 1.0f) w += 250.0f;
-                        danger += w;
+
+                auto goalStillKnown = [&]() -> bool {
+                    if (raidGoalId < 0) return true;
+                    for (const EnemyInfo& e : enemies)
+                        if (e.id == raidGoalId) return true;
+                    for (const EnemyStructureMemory& m : enemyStructureMemory)
+                        if (m.id == raidGoalId && frame - m.frame <= 4200) return true;
+                    return false;
+                };
+                bool refreshGoal = !raidGoalValid ||
+                                   frame - raidGoalFrame >= 900 ||
+                                   (rc > 0 && dist2D(rcx, rcz, raidGoalX, raidGoalZ) < 230.0f) ||
+                                   (raidGoalId >= 0 && !goalStillKnown());
+                if (!refreshGoal) {
+                    rtx = raidGoalX; rty = raidGoalY; rtz = raidGoalZ;
+                } else {
+                    auto isStaticEcoDef = [&](int defId) -> bool {
+                        auto dit = defs.find(defId);
+                        if (dit == defs.end()) return false;
+                        const DefInfo& d = dit->second;
+                        if (d.speed > 1.0f || d.costMetal < 20.0f) return false;
+                        std::string ln = lower(d.name);
+                        return d.extractsMetal > 0.01f || d.energyMake > 0.01f ||
+                               d.energyUpkeep < -0.01f || d.windGen > 0.01f ||
+                               isManufacturingDef(defId) ||
+                               contains(ln, "makr") || contains(ln, "mmkr") ||
+                               contains(ln, "solar") || contains(ln, "fus") ||
+                               contains(ln, "radar") || contains(ln, "rad");
+                    };
+                    auto raidValue = [&](int defId, bool fromMemory) -> float {
+                        auto dit = defs.find(defId);
+                        if (dit == defs.end()) return 0.0f;
+                        const DefInfo& d = dit->second;
+                        if (!isStaticEcoDef(defId)) return 0.0f;
+                        float v = std::max(30.0f, d.costMetal);
+                        std::string ln = lower(d.name);
+                        if (d.extractsMetal > 0.01f) v *= 1.25f;
+                        if (d.energyMake > 0.01f || d.energyUpkeep < -0.01f ||
+                            d.windGen > 0.01f) v *= 1.35f;
+                        if (contains(ln, "fus")) v *= 1.65f;
+                        if (contains(ln, "makr") || contains(ln, "mmkr")) v *= 1.55f;
+                        if (isManufacturingDef(defId)) v *= 1.25f;
+                        if (contains(ln, "rad")) v *= 0.45f;
+                        if (contains(ln, "nano")) v *= 0.45f;
+                        if (fromMemory) v *= 0.80f;
+                        return v;
+                    };
+                    auto raidDangerAt = [&](float tx0, float tz0) -> float {
+                        float danger = 0.0f;
+                        for (const EnemyInfo& o : enemies) {
+                            if (o.radarOnly || o.isEconomy || o.isConstructor ||
+                                o.isExtractor)
+                                continue;
+                            if (dist2D(tx0, tz0, o.x, o.z) > 950.0f) continue;
+                            auto od = defs.find(o.def);
+                            if (od == defs.end() || !od->second.canAttack) continue;
+                            float w = 240.0f + std::min(500.0f, o.power * 0.45f);
+                            if (od->second.speed <= 1.0f) w += 320.0f;
+                            danger += w;
+                        }
+                        for (const EnemyStructureMemory& ms : enemyStructureMemory) {
+                            if (frame - ms.frame > 2400) continue;
+                            if (dist2D(tx0, tz0, ms.x, ms.z) > 950.0f) continue;
+                            auto md = defs.find(ms.defId);
+                            if (md == defs.end() || !md->second.canAttack) continue;
+                            float w = 300.0f + std::min(500.0f, md->second.costMetal * 0.35f);
+                            if (md->second.speed <= 1.0f) w += 260.0f;
+                            danger += w;
+                        }
+                        danger += std::min(1800.0f, threatAt(tx0, tz0) * 0.35f);
+                        float mxx = (rcx + tx0) * 0.5f;
+                        float mzz = (rcz + tz0) * 0.5f;
+                        danger += std::min(900.0f, threatAt(mxx, mzz) * 0.25f);
+                        return danger;
+                    };
+                    struct RaidCandidate {
+                        float x = 0.0f, z = 0.0f;
+                        int id = -1;
+                        int def = -1;
+                        float value = 0.0f;
+                        float score = 1e30f;
+                        float danger = 0.0f;
+                        bool blind = false;
+                    };
+                    RaidCandidate best;
+                    auto considerRaid = [&](float tx0, float tz0, int id, int def,
+                                            float value, bool fromMemory, int age) {
+                        if (value <= 0.0f) return;
+                        float danger = raidDangerAt(tx0, tz0);
+                        float dist = dist2D(rcx, rcz, tx0, tz0);
+                        float valBonus = std::min(2400.0f, value * 2.2f);
+                        float agePenalty = fromMemory
+                                               ? std::min(700.0f, float(age) * 0.14f)
+                                               : 0.0f;
+                        float score = dist * 0.85f + danger * 0.90f +
+                                      agePenalty - valBonus;
+                        if (score < best.score) {
+                            best.x = tx0; best.z = tz0; best.id = id; best.def = def;
+                            best.value = value; best.danger = danger;
+                            best.score = score; best.blind = false;
+                        }
+                    };
+                    std::unordered_set<int> visEnemyIds;
+                    for (const EnemyInfo& e : enemies) {
+                        visEnemyIds.insert(e.id);
+                        if (!isStaticEcoDef(e.def)) continue;
+                        if (e.radarOnly && e.isConstructor) continue;
+                        float val = raidValue(e.def, false) * (e.radarOnly ? 0.80f : 1.0f);
+                        considerRaid(e.x, e.z, e.id, e.def, val, false, 0);
                     }
                     for (const EnemyStructureMemory& ms : enemyStructureMemory) {
-                        if (frame - ms.frame > 1800) continue;
-                        if (dist2D(e.x, e.z, ms.x, ms.z) > 900.0f) continue;
-                        auto md = defs.find(ms.defId);
-                        if (md == defs.end() || !md->second.canAttack) continue;
-                        float w = 320.0f + std::min(420.0f, md->second.costMetal * 0.35f);
-                        if (md->second.speed <= 1.0f) w += 220.0f;
-                        danger += w;
+                        if (visEnemyIds.count(ms.id)) continue;
+                        int age = frame - ms.frame;
+                        if (age < 0 || age > 4200) continue;
+                        if (!isStaticEcoDef(ms.defId)) continue;
+                        float val = raidValue(ms.defId, true) *
+                                    (1.0f - std::min(0.45f, float(age) / 4200.0f * 0.5f));
+                        considerRaid(ms.x, ms.z, ms.id, ms.defId, val, true, age);
                     }
-                    score += danger;
-                    if (score < bestScore) {
-                        bestScore = score; bestDanger = danger; eco = &e;
-                    }
-                }
-                bool raidMemTarget = false;
-                if (!eco) {
-                    // Use remembered enemy mobile economy/constructors when
-                    // they left LOS; raiders can still hit their last area.
-                    float bestMemScore = 1e30f;
-                    int bestMemDef = -1;
-                    float bmx = 0.0f, bmz = 0.0f;
-                    for (const MobileMemory& m : enemyMobileMemory) {
-                        int age = frame - m.frame;
-                        if (age < 0 || age > 1800) continue;
-                        if (!(m.isEconomy || m.isConstructor || m.isExtractor))
-                            continue;
-                        float sc = dist2D(m.x, m.z, rcx, rcz) + float(age) * 0.06f;
-                        if (m.isConstructor) sc -= 380.0f;
-                        if (m.isExtractor) sc -= 260.0f;
-                        if (sc < bestMemScore) {
-                            bestMemScore = sc; bestMemDef = m.defId;
-                            bmx = m.x; bmz = m.z;
+                    bool haveKnown = best.def >= 0;
+                    if (!haveKnown) {
+                        // Nothing of theirs is known yet: the nearest metal spot
+                        // on their half is a real economy objective, not a chase.
+                        int ns = int(metalSpots.size() / 2);
+                        for (int idx = 0; idx < ns; ++idx) {
+                            float sx0 = spotX(idx), sz0 = spotZ(idx);
+                            if (dist2D(sx0, sz0, enemyBase[0], enemyBase[2]) >=
+                                dist2D(sx0, sz0, home[0], home[2]))
+                                continue;
+                            bool ownHere = false;
+                            for (const UnitInfo& u : ownUnits) {
+                                if (!u.beingBuilt && u.isExtractor &&
+                                    dist2D(u.x, u.z, sx0, sz0) < 180.0f) {
+                                    ownHere = true; break;
+                                }
+                            }
+                            if (ownHere) continue;
+                            float danger = raidDangerAt(sx0, sz0) * 0.70f +
+                                           std::min(1200.0f, threatAt(sx0, sz0) * 0.20f);
+                            float score = dist2D(rcx, rcz, sx0, sz0) +
+                                          danger - 180.0f;
+                            if (score < best.score) {
+                                best.x = sx0; best.z = sz0; best.id = -1;
+                                best.def = mexDef; best.value = 120.0f;
+                                best.danger = danger; best.score = score;
+                                best.blind = true;
+                            }
                         }
                     }
-                    if (bestMemDef >= 0) {
-                        rtx = bmx; rtz = bmz;
-                        raidMemTarget = true;
+                    if (best.def >= 0 || best.blind) {
+                        rtx = best.x; rtz = best.z;
                         rty = cb->Map_getElevationAt
                                   ? cb->Map_getElevationAt(aiId, rtx, rtz) : 50.0f;
-                        if (frame - lastRaidMemoryLogFrame >= 600) {
-                            lastRaidMemoryLogFrame = frame;
-                            char rmbuf[190];
-                            std::snprintf(rmbuf, sizeof(rmbuf),
-                                          "raid target: remembered %s at (%.0f,%.0f)",
-                                          defName(bestMemDef).c_str(), rtx, rtz);
-                            log(rmbuf);
+                        raidGoalX = rtx; raidGoalY = rty; raidGoalZ = rtz;
+                        raidGoalId = best.id; raidGoalDef = best.def;
+                        raidGoalValid = true; raidGoalFrame = frame;
+                        if (frame - lastRaidChoiceLogFrame >= 600 ||
+                            best.blind) {
+                            lastRaidChoiceLogFrame = frame;
+                            char rcbuf[230];
+                            std::snprintf(rcbuf, sizeof(rcbuf),
+                                          "raid target: %s %s at (%.0f,%.0f) danger=%.0f score=%.0f pack=%d attacking=%d",
+                                          best.blind ? "blind" : "chose",
+                                          defName(best.def).c_str(), rtx, rtz,
+                                          best.danger, best.score,
+                                          int(raidIds.size()), int(attacking));
+                            log(rcbuf);
                         }
-                    }
-                }
-                if (eco) {
-                    rtx = eco->x; rty = eco->y; rtz = eco->z;
-                    if (frame - lastRaidChoiceLogFrame >= 600) {
-                        lastRaidChoiceLogFrame = frame;
-                        char rcbuf[220];
-                        std::snprintf(rcbuf, sizeof(rcbuf),
-                                      "raid target: chose %s at (%.0f,%.0f) danger=%.0f score=%.0f pack=%d attacking=%d",
-                                      defName(eco->def).c_str(), rtx, rtz,
-                                      bestDanger, bestScore, int(raidIds.size()),
-                                      int(attacking));
-                        log(rcbuf);
-                    }
-                } else if (!raidMemTarget) {
-                    const EnemyStructureMemory* mem = bestRememberedEnemyStructure(rcx, rcz);
-                    if (mem) {
-                        rtx = mem->x; rtz = mem->z;
-                        rty = cb->Map_getElevationAt
-                                  ? cb->Map_getElevationAt(aiId, rtx, rtz) : 50.0f;
-                        if (frame - lastRaidMemoryLogFrame >= 600) {
-                            lastRaidMemoryLogFrame = frame;
-                            char rmbuf[180];
-                            std::snprintf(rmbuf, sizeof(rmbuf),
-                                          "raid target: remembered %s at (%.0f,%.0f)",
-                                          defName(mem->defId).c_str(), rtx, rtz);
-                            log(rmbuf);
+                    } else {
+                        const EnemyStructureMemory* mem =
+                            bestRememberedEnemyStructure(rcx, rcz);
+                        if (mem) {
+                            rtx = mem->x; rtz = mem->z;
+                            rty = cb->Map_getElevationAt
+                                      ? cb->Map_getElevationAt(aiId, rtx, rtz) : 50.0f;
+                            raidGoalX = rtx; raidGoalY = rty; raidGoalZ = rtz;
+                            raidGoalId = mem->id; raidGoalDef = mem->defId;
+                            raidGoalValid = true; raidGoalFrame = frame;
+                            if (frame - lastRaidMemoryLogFrame >= 600) {
+                                lastRaidMemoryLogFrame = frame;
+                                char rmbuf[190];
+                                std::snprintf(rmbuf, sizeof(rmbuf),
+                                              "raid target: remembered %s at (%.0f,%.0f)",
+                                              defName(mem->defId).c_str(), rtx, rtz);
+                                log(rmbuf);
+                            }
+                        } else {
+                            rtx = enemyBase[0]; rtz = enemyBase[2];
+                            rty = enemyBase[1];
+                            raidGoalX = rtx; raidGoalY = rty; raidGoalZ = rtz;
+                            raidGoalId = -1; raidGoalDef = -1;
+                            raidGoalValid = true; raidGoalFrame = frame;
+                            if (frame - lastRaidMemoryLogFrame >= 600) {
+                                lastRaidMemoryLogFrame = frame;
+                                char rmbuf[180];
+                                std::snprintf(rmbuf, sizeof(rmbuf),
+                                              "raid target: blind enemy base at (%.0f,%.0f)",
+                                              rtx, rtz);
+                                log(rmbuf);
+                            }
                         }
                     }
                 }
                 raiding = true;
             }
+        } else {
+            raidGoalValid = false;
         }
         raidCount = int(raidIds.size());
         if (raiding && !wasRaiding) raidLaunchCount++;

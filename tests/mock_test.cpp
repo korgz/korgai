@@ -1236,7 +1236,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.7.1/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.8.0/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6372,6 +6372,142 @@ int main() {
     std::printf("front-staging scenario: frontLog=%d forward=%d bad=%d\n",
                 int(frontLog123), int(forward123), g.badCommands);
     ok = ok && ok123;
+
+    // Scenario 124: outmassed main army holds while a raider pack targets
+    // static enemy economy instead of chasing mobile support/resurrect bots.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed124 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        for (int i = 0; i < 4; ++i) seed124(12400 + i, 6, 1000.0f + i * 20.0f, 1000.0f, 1);
+        for (int i = 0; i < 14; ++i)
+            seed124(12420 + i, 6, 4300.0f + i * 15.0f, 3200.0f, 2);
+        seed124(12490, 43, 1250.0f, 1080.0f, 2); // mobile resurrect support
+        seed124(12491, 2, 3000.0f, 2400.0f, 2);  // static extractor
+        seed124(12492, 4, 3080.0f, 2460.0f, 2);  // static solar
+    }
+    if (pinit(124, &cb) != 0) { std::printf("init124 failed\n"); return 1; }
+    SInitEvent initEvent124{124, &cb, false};
+    pevent(124, EVENT_INIT, &initEvent124);
+    runFrames(124, 2100);
+    pevent(124, EVENT_RELEASE, &rel);
+    prelease(124);
+    bool massingLog124 = g.logText.find("massing:") != std::string::npos;
+    bool raidChose124 = g.logText.find("raid target: chose") != std::string::npos;
+    bool raidSupport124 = g.logText.find("raid target: chose armrectr") != std::string::npos;
+    int movedRaider124 = 0;
+    for (const auto& kv : g.units) {
+        if (kv.second.def != 6) continue;
+        auto ft = g.fightTargets.find(kv.second.id);
+        if (ft != g.fightTargets.end() &&
+            std::hypot(ft->second.first - 3040.0f, ft->second.second - 2430.0f) < 600.0f)
+            movedRaider124++;
+    }
+    bool ok124 = g.badCommands == 0 && massingLog124 && raidChose124 &&
+                 !raidSupport124 && movedRaider124 >= 1;
+    std::printf("massing-raid-economy scenario: massing=%d raid=%d support=%d moved=%d bad=%d\n",
+                int(massingLog124), int(raidChose124), int(raidSupport124),
+                movedRaider124, g.badCommands);
+    ok = ok && ok124;
+
+    // Scenario 125: a losing field squad falls back to a rearward own tower
+    // instead of staging back toward the enemy.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.metalCurrent = 800.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed125 = [&](int id, int def, float x, float z, int team) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = team;
+            if (team == 1) g.units[id] = u; else g.enemyUnits[id] = u;
+        };
+        seed125(12501, 3, 460.0f, 340.0f, 1);
+        seed125(12502, 7, 1600.0f, 1250.0f, 1);
+        for (int i = 0; i < 4; ++i)
+            seed125(12510 + i, 6, 2450.0f + i * 20.0f, 1750.0f, 1);
+        for (int i = 0; i < 2; ++i)
+            seed125(12520 + i, 6, 2750.0f + i * 25.0f, 1950.0f, 2);
+    }
+    if (pinit(125, &cb) != 0) { std::printf("init125 failed\n"); return 1; }
+    SInitEvent initEvent125{125, &cb, false};
+    pevent(125, EVENT_INIT, &initEvent125);
+    for (int f125 = 0; f125 <= 240; ++f125) {
+        g.frame = f125;
+        advanceWorld();
+        if (f125 == 60) {
+            for (int i = 2; i < 16; ++i) {
+                Unit e; e.id = 12520 + i; e.def = 6;
+                e.x = 2720.0f + (i % 4) * 25.0f;
+                e.z = 1930.0f + (i / 4) * 25.0f;
+                e.maxHealth = g.defs[6].health; e.health = e.maxHealth; e.team = 2;
+                g.enemyUnits[e.id] = e;
+            }
+        }
+        SUpdateEvent ev{f125};
+        pevent(125, EVENT_UPDATE, &ev);
+    }
+    pevent(125, EVENT_RELEASE, &rel);
+    prelease(125);
+    bool retreatLog125 =
+        g.logText.find("retreat: regroup at (1600,1250) tower=1") != std::string::npos;
+    int nearTower125 = 0;
+    for (const auto& kv : g.units) {
+        if (kv.second.def != 6) continue;
+        auto ft = g.fightTargets.find(kv.second.id);
+        if (ft != g.fightTargets.end() &&
+            std::hypot(ft->second.first - 1600.0f, ft->second.second - 1250.0f) < 500.0f)
+            nearTower125++;
+    }
+    bool ok125 = g.badCommands == 0 && retreatLog125 && nearTower125 >= 1;
+    std::printf("retreat-to-tower scenario: retreat=%d nearTower=%d bad=%d\n",
+                int(retreatLog125), nearTower125, g.badCommands);
+    ok = ok && ok125;
+
+    // Scenario 126: a nanite tower in reach of an actively producing factory
+    // pulls off unfinished base construction and assists the factory queue.
+    g = World{};
+    setupDefs();
+    g.mapW = 6000.0f; g.mapH = 4500.0f;
+    g.metalIncome = 120.0f; g.energyIncome = 400.0f;
+    g.metalCurrent = 900.0f; g.energyCurrent = 900.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    {
+        auto seed126 = [&](int id, int def, float x, float z, bool built) {
+            Unit u; u.id = id; u.def = def; u.x = x; u.y = 50.0f; u.z = z;
+            u.maxHealth = g.defs[def].health; u.health = u.maxHealth; u.team = 1;
+            u.beingBuilt = built;
+            g.units[id] = u;
+        };
+        seed126(12601, 3, 600.0f, 500.0f, false);
+        seed126(12602, 16, 760.0f, 560.0f, false);
+        seed126(12603, 4, 820.0f, 620.0f, true);
+    }
+    if (pinit(126, &cb) != 0) { std::printf("init126 failed\n"); return 1; }
+    SInitEvent initEvent126{126, &cb, false};
+    pevent(126, EVENT_INIT, &initEvent126);
+    runFrames(126, 180);
+    pevent(126, EVENT_RELEASE, &rel);
+    prelease(126);
+    int nanoGuard126 = -1;
+    auto nit126 = g.units.find(12602);
+    if (nit126 != g.units.end()) nanoGuard126 = nit126->second.guardTarget;
+    bool ok126 = g.badCommands == 0 && nanoGuard126 == 12601 &&
+                 g.factoryQueue.size() >= 1;
+    std::printf("nano-factory-support scenario: nanoGuard=%d factory=%d queued=%zu bad=%d\n",
+                nanoGuard126, int(nanoGuard126 == 12601), g.factoryQueue.size(),
+                g.badCommands);
+    ok = ok && ok126;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
