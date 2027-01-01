@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.7.0";
+static constexpr const char* KORGAI_VERSION = "0.7.1";
 
 class KorgAI {
 public:
@@ -4174,12 +4174,18 @@ public:
             cb->Economy_getIncome && cb->Economy_getUsage) {
             auto dit = defs.find(defId);
             if (dit != defs.end() && dit->second.costEnergy > 200.0f && energyId >= 0) {
+                std::string ln = lower(dit->second.name);
+                bool makesPower = dit->second.energyMake > 0.05f ||
+                                  dit->second.windGen > 0.05f ||
+                                  contains(ln, "fus") || contains(ln, "sol") ||
+                                  contains(ln, "win") || contains(ln, "geo") ||
+                                  contains(ln, "makr");
                 float eCur = cb->Economy_getCurrent(aiId, energyId);
                 float eStore = cb->Economy_getStorage(aiId, energyId);
                 float eInc = cb->Economy_getIncome(aiId, energyId);
                 float eUse = cb->Economy_getUsage(aiId, energyId);
-                float eFloor = std::max(80.0f, eStore * 0.05f);
-                if (eCur < eFloor && eInc <= eUse + 5.0f) return false;
+                float eFloor = std::max(40.0f, eStore * 0.02f);
+                if (!makesPower && eCur < eFloor && eInc < eUse - 1.0f) return false;
             }
         }
         // Never send the commander to distant/hill sites; constructors handle
@@ -5023,10 +5029,6 @@ public:
             }
             return deficit;
         };
-        int nanoFloorDeficitNow = factoryNanoDeficit();
-        bool nanoSupportReady = (nanoDef < 0) ||
-                                (nanoFloorDeficitNow == 0 && (nNano + pendNano) >= 2);
-
         // On large maps with many metal spots a full bank should turn into
         // production capacity immediately instead of idling behind one lab.
         // Extra T1 lines stay gated on a working mex count and real metal
@@ -5038,20 +5040,26 @@ public:
         bool bigMap = totalSpotsScale >= 24 ||
                       (mapW * mapH >= 60000000.0f);
         int desiredFactories = 1;
-        if (bigMap && nFactory >= 1 && (nMex + pendMex) >= 6 &&
-            effIncome >= 18.0f && metalFill >= 0.55f) {
+        if (bigMap && nFactory >= 1 && (nMex + pendMex) >= 4 &&
+            effIncome >= 18.0f && metalFill >= 0.45f) {
             desiredFactories = 2;
         }
-        if (t2Ready && (nanoSupportReady || (nNano + pendNano) >= 2)) {
-            desiredFactories = std::max(desiredFactories, 1);
-            desiredFactories += (effIncome >= 180.0f ? 1 : 0) +
-                                (effIncome >= 420.0f ? 1 : 0) +
-                                (effIncome >= 850.0f ? 1 : 0);
-            if (bigMap && effIncome >= 35.0f && metalFill >= 0.55f &&
-                (nNano + pendNano) >= 3)
-                desiredFactories = std::max(desiredFactories, 3);
-            desiredFactories = std::min(desiredFactories, 6);
+        // Additional production lines unlock after T2 exists and build-power
+        // towers are already covering the working lines, so factory spam does
+        // not starve extractors, power, defense or tech.
+        if (t2Ready) {
+            int nanoReady = nNano + pendNano;
+            if (bigMap) desiredFactories = std::max(desiredFactories, 2);
+            if (nanoReady >= 2) {
+                desiredFactories = std::max(desiredFactories, 2);
+                if (effIncome >= 90.0f && nanoReady >= 4) desiredFactories++;
+                if (effIncome >= 160.0f && nanoReady >= 8) desiredFactories++;
+                if (effIncome >= 260.0f && nanoReady >= 12) desiredFactories++;
+                if (effIncome >= 380.0f && nanoReady >= 16) desiredFactories++;
+                if (metalFill >= 0.65f && effIncome >= 60.0f) desiredFactories++;
+            }
         }
+        desiredFactories = std::clamp(desiredFactories, 1, bigMap ? 6 : 3);
         // T2 timing: in normal games the opening economy (several nanos,
         // converters, advanced power and extractors) comes first, then the
         // first T2 lab is ordered around 6:30 and finishes near 8:30. Seeing
@@ -5099,7 +5107,7 @@ public:
             // Extra T2 labs are expensive; only add them once actual extractor
             // upgrades and fusion/nano capacity exist (no second tech lab while
             // the land extractors are still unupgraded).
-            if (nFusion >= 1 && nNano >= 6 && effIncome >= 135.0f &&
+            if (nFusion >= 1 && nNano >= 4 && effIncome >= 110.0f &&
                 (nAdvMex >= std::min(2, std::max(1, nMex)) || nMex <= 1))
                 desiredAdvFactories = 2;
             if (nFusion >= 2 && nNano >= 10 && effIncome >= 230.0f &&
@@ -5124,7 +5132,9 @@ public:
         // growing the T1 wind/solar grid. T1 power was the main land hog in
         // the limited-space 8v8 game (250+ turbines before T2 replacements).
         bool haveT2PowerDef = advEnergyDef >= 0 || fusionDef >= 0 || advancedFusionDef >= 0;
-        bool t2PowerSwitch = t2Ready && haveT2PowerDef;
+        int t2PowerNow = nAdvEnergy + nFusion + nAdvFusionNow +
+                         pendAdvEnergy + pendFusion + pendAdvFusion;
+        bool t2PowerSwitch = t2Ready && haveT2PowerDef && t2PowerNow > 0;
         bool t2ConvSwitch = t2PowerSwitch && advConverterDef >= 0;
         if (t2PowerSwitch) desiredEnergy = std::min(desiredEnergy, 8);
         int farUnguarded = 0;
@@ -5227,7 +5237,7 @@ public:
             if ((nFusion >= 5 || nAdvFusionNow >= 2) && nNano >= 24 && effIncome >= 480.0f)
                 desiredGant = 3;
         }
-        float airFactoryIncome = enemyAirKnown ? 10.0f : 18.0f;
+        float airFactoryIncome = enemyAirKnown ? 12.0f : 50.0f;
         int desiredAirFactory = 0;
         bool haveAnyAirUnit = false;
         for (const UnitInfo& u : ownUnits) {
@@ -5242,18 +5252,18 @@ public:
                               float(rememberedEnemyAirCount()) * 3.0f +
                               (haveAnyAirUnit ? 14.0f : 0.0f) -
                               float(enemyAAseenCount()) * 2.0f;
-        bool airPlantPayback = effIncome >= airFactoryIncome ||
-            (t2Ready && nMex >= 8 && metalFill >= 0.68f) ||
+        bool airPlantPayback =
+            (enemyAirKnown && nFactory >= 1 && effIncome >= airFactoryIncome) ||
+            (t2Ready && nFactory >= 1 && effIncome >= airFactoryIncome &&
+             metalFill >= 0.60f) ||
             (haveAnyAirUnit && nAirFactory == 0 && effIncome >= 12.0f);
         if (airFactoryDef >= 0 && nFactory >= 1 &&
             airPlantPayback && (t2Ready || enemyAirKnown)) {
-            // A second air plant before the very late game supports the
-            // air-constructor stream that expands and repairs the base.
-            // Do not block the first plant on four nanos clustered around
-            // the T2 lab; a nearby nano shortage can be repaired after it
-            // starts, while no air plant meant no fighters against bombers.
-            desiredAirFactory = std::min(3, 1 + (effIncome >= 100.0f ? 1 : 0) +
-                                              (effIncome >= 420.0f ? 1 : 0));
+            // Against no enemy air, keep one late plant so air strikes remain
+            // available without diverting the early metal from land production.
+            desiredAirFactory = std::min(3,
+                1 + ((enemyAirKnown && effIncome >= 100.0f) || effIncome >= 420.0f ? 1 : 0) +
+                    (effIncome >= 650.0f ? 1 : 0));
         }
         if (frame - lastAirPlantLogFrame >= 900) {
             lastAirPlantLogFrame = frame;
@@ -5276,7 +5286,7 @@ public:
         // (roughly 10-15 min and 150-300 metal/s), not minute 3.
         int desiredFusion = 0;
         if (fusionDef >= 0 && nAdvFactory >= 1) {
-            float fusionStart = preferWind ? 170.0f : 190.0f;
+            float fusionStart = preferWind ? 120.0f : 135.0f;
             // A large extractor-upgrade backlog pays for fusion sooner.
             int upgradableMex = std::max(0, nMex - nAdvMex);
             fusionStart = std::max(120.0f, fusionStart -
@@ -5452,8 +5462,8 @@ public:
             // logs show a dozen basic towers before T2 and over twenty later,
             // because many towers both speed factories and act as a repair
             // pool. Gate on real income so low-econ maps do not overbuild.
-            desiredNano = 4 + std::min(12, nProduction * 2) +
-                          int(std::clamp(mIncome, 0.0f, 520.0f) / 10.0f) +
+            desiredNano = 4 + std::min(10, nProduction) +
+                          int(std::clamp(mIncome, 0.0f, 480.0f) / 18.0f) +
                           (nAdvFactory >= 1 ? 4 : 0);
             if (nFusion >= 1) desiredNano += 2;
             if (nFusion >= 3) desiredNano += 4;
@@ -5503,15 +5513,13 @@ public:
             desiredConverters = std::min(desiredConverters, 10);
             desiredJammer = std::min(desiredJammer, 1);
         }
-        int t2PowerNow = nAdvEnergy + nFusion + nAdvFusionNow +
-                         pendAdvEnergy + pendFusion + pendAdvFusion;
         bool allowBasicPower = !t2PowerSwitch;
-        if (!allowBasicPower) {
-            // Only a narrow emergency fallback is allowed while literally no
-            // T2 power source exists or is under construction.
-            if (t2PowerNow == 0 && (powerDeficit || energyLow) &&
-                (nEnergy + pendEnergy) < 12)
-                allowBasicPower = true;
+        if (!allowBasicPower && (powerDeficit || energyLow) &&
+            eIncome < eUsage * 1.03f + 2.0f &&
+            (nEnergy + pendEnergy) < 32) {
+            // T2 power is online but the grid is still genuinely short while
+            // production keeps growing; let cheap T1 power bridge the gap.
+            allowBasicPower = true;
         }
 
         auto tryMex = [&](const UnitInfo& builder) -> bool {
@@ -7528,6 +7536,8 @@ public:
             builderSliceCursor = static_cast<unsigned int>(
                 (start + kMaxBuildersPerTick) % idle.size());
         }
+        int maxRoutineDirect = std::max(1, (int(builderBatch.size()) * 2) / 3);
+        int routineDirectUsed = 0;
         for (int idx : builderBatch) {
             const UnitInfo& b = ownUnits[idx];
             bool assigned = false;
@@ -7572,14 +7582,8 @@ public:
             // A far builder next to reclaimable field wreckage clears it
             // before optional upgrades/buildings/market work.
             if (!assigned && tryFieldReclaimNearby(b)) assigned = true;
-            // T2 constructors upgrade finished T1 extractors before being
-            // pulled into routine opening construction; after the opening,
-            // local field reclaim above still has first claim. Extra big-map
-            // factories and the first air plant also unlock before the opening
-            // plan finishes while the base is safe, converting a full bank into
-            // production/air capacity instead of waiting behind scheduled
-            // steps; during a direct base attack emergency defence keeps
-            // priority.
+            // During the opening, T2 constructors upgrade standing extractors
+            // before being pulled into routine T1 construction.
             if (!assigned && !openingDone && nAdvFactory >= 1 && advMexDef >= 0 &&
                 canBuilderBuild(b.def, advMexDef)) {
                 assigned = tryMexUpgrade(b);
@@ -7590,7 +7594,8 @@ public:
                 if (assigned) pendFactory++;
             }
             if (!assigned && nAdvFactory >= 1 && airFactoryDef >= 0 &&
-                (nAirFactory + pendAirFactory) < desiredAirFactory) {
+                (nAirFactory + pendAirFactory) < desiredAirFactory &&
+                (openingDone || !isCommanderUnit(b.id))) {
                 assigned = tryAirFactory(b);
                 if (assigned) pendAirFactory++;
             }
@@ -7743,17 +7748,11 @@ public:
                     if (assigned) pendMex++;
                 }
             }
-            // T2 constructors first upgrade extractors, one hand per mex.
-            // This does not need to wait for the T1 opening sequence: a T2
-            // constructor is otherwise idle while its upgraded extractor
-            // income would accelerate everything else.
-            if (!assigned && nAdvFactory >= 1 && advMexDef >= 0 &&
-                canBuilderBuild(b.def, advMexDef)) {
-                assigned = tryMexUpgrade(b);
-            }
 
             int totalSpots = int(metalSpotsByHome.size());
-            int desiredMex = std::min(totalSpots,
+            int mexCap = std::min(totalSpots,
+                                  std::max(36, (totalSpots * 3) / 4));
+            int desiredMex = std::min(mexCap,
                                       4 + int(std::min(60.0f, std::max(0.0f, mIncome) * 0.45f)) +
                                           nCtors / 2 + int(frame / 900));
             int earlyMexTarget = desiredMex;
@@ -7815,39 +7814,93 @@ public:
             if (!assigned && tryFieldReclaimNearby(b)) assigned = true;
 
             // Direct core-growth priorities run before the scored market:
-            // power stalls, extractor expansion, conversion and build power
-            // must never wait behind a heuristic score comparison.
+            // power stalls, build-power towers, extractor expansion and
+            // conversion never wait behind a heuristic score comparison. Each
+            // category is capped to a small in-flight quota and advanced T2
+            // builders are not allowed to disappear into extractor upgrades
+            // forever, so tech/power/support cannot starve behind basic work.
             if (!assigned && openingDone) {
-                if (allowBasicPower && energyLow && tryEnergy(b)) {
-                    assigned = true; pendEnergy++;
-                }
-                if (!assigned && allowBasicPower && powerDeficit && tryEnergy(b)) {
-                    assigned = true; pendEnergy++;
-                }
-                if (!assigned && nFactory >= 1 && (nMex + pendMex) < desiredMex &&
-                    tryMex(b)) {
-                    assigned = true; pendMex++;
-                }
-                int stableConvNow = (t2ConvSwitch ? nAdvConverter : nConverter) + pendConverter;
-                if (!assigned && allowConverter && stableConvNow < desiredConverters &&
-                    tryConverter(b)) {
-                    assigned = true; pendConverter++;
-                }
+                int maxPendingMex = std::clamp(2 + nCtors / 2, 2, 16);
+                int nanoQuota = std::max(1, std::min(4, 1 + nFactory));
                 int nanoNow = nNano + pendNano;
-                int nanoDirectTarget = std::min(
-                    desiredNano, 2 + nFactory * 2 + nAdvFactory * 2 +
-                                     int(std::max(0.0f, mIncome) / 80.0f));
-                if (!assigned && nanoDef >= 0 && nFactory >= 1 &&
-                    (factoryNanoDeficit() > 0 || nanoNow < nanoDirectTarget)) {
-                    bool willAdvNano = advNanoDef >= 0 && nAdvFactory >= 1 &&
-                                       mIncome >= 35.0f &&
-                                       (nAdvNano + pendAdvNano) < desiredAdvNano &&
-                                       canBuilderBuild(b.def, advNanoDef);
-                    if (tryNano(b)) {
-                        assigned = true;
-                        if (willAdvNano) pendAdvNano++;
-                        else pendNano++;
+                int nanoFloorTarget = std::min(
+                    desiredNano, (nanoDef >= 0 ? 2 : 0) + nFactory + nAdvFactory);
+                bool t2TechBuilder =
+                    (advMexDef >= 0 && canBuilderBuild(b.def, advMexDef)) ||
+                    (fusionDef >= 0 && canBuilderBuild(b.def, fusionDef));
+                if (allowBasicPower && (energyLow || powerDeficit) &&
+                    pendEnergy < 3 && tryEnergy(b)) {
+                    assigned = true; pendEnergy++;
+                }
+                // First advanced-power reactors are needed by the T2 gate and
+                // to end basic power stagnation; cap in-flight work so other
+                // builders still reach defense/market jobs.
+                int advPowerFloor = std::min(
+                    desiredAdvEnergy,
+                    (energyLow || powerDeficit) ? 4 : 2);
+                if (!assigned && advEnergyDef >= 0 &&
+                    canBuilderBuild(b.def, advEnergyDef) &&
+                    pendAdvEnergy < 2 &&
+                    (nAdvEnergy + pendAdvEnergy) < advPowerFloor &&
+                    tryAdvEnergy(b)) {
+                    assigned = true; pendAdvEnergy++;
+                }
+                if (!assigned && t2TechBuilder) {
+                    int fusionGap = std::max(0, desiredFusion - (nFusion + pendFusion));
+                    if (fusionDef >= 0 && canBuilderBuild(b.def, fusionDef) &&
+                        !groundThreatNearBase && fusionGap > 0 &&
+                        (nAdvEnergy + pendAdvEnergy) >= 1 &&
+                        pendFusion < std::min(2, fusionGap)) {
+                        if (tryFusion(b)) {
+                            assigned = true; pendFusion++;
+                        }
                     }
+                    if (!assigned && advNanoDef >= 0 && nAdvFactory >= 1 &&
+                        canBuilderBuild(b.def, advNanoDef) && mIncome >= 35.0f &&
+                        pendAdvNano < 2 &&
+                        (nAdvNano + pendAdvNano) <
+                            std::min(desiredAdvNano, 2 + nAdvFactory * 2)) {
+                        if (tryNano(b, advNanoDef)) {
+                            assigned = true; pendAdvNano++;
+                        }
+                    }
+                    int pendingUp = pendingCount(12);
+                    int maxPendingUpgrades =
+                        std::max(1, std::min(4, (nCtors + 1) / 2));
+                    if (!assigned && advMexDef >= 0 &&
+                        canBuilderBuild(b.def, advMexDef) &&
+                        (nAdvMex + pendingUp) < nMex &&
+                        pendingUp < maxPendingUpgrades) {
+                        assigned = tryMexUpgrade(b);
+                    }
+                }
+                // Basic constructors keep a floor of build-power and expansion
+                // work direct, but leave roughly one third of idle hands to the
+                // priced market so defense, radar, extra towers and tech are
+                // never starved behind core jobs. T2 tech builders go straight
+                // to the market once their advanced tasks are satisfied.
+                if (!assigned && !t2TechBuilder &&
+                    routineDirectUsed < maxRoutineDirect) {
+                    if (nanoDef >= 0 && nFactory >= 1 &&
+                        pendNano < nanoQuota &&
+                        (factoryNanoDeficit() > 0 || nanoNow < nanoFloorTarget)) {
+                        if (tryNano(b)) {
+                            assigned = true; pendNano++;
+                        }
+                    }
+                    if (!assigned && nFactory >= 1 &&
+                        (nMex + pendMex) < desiredMex &&
+                        pendMex < maxPendingMex && tryMex(b)) {
+                        assigned = true; pendMex++;
+                    }
+                    int stableConvNow =
+                        (t2ConvSwitch ? nAdvConverter : nConverter) + pendConverter;
+                    if (!assigned && allowConverter &&
+                        stableConvNow < desiredConverters && pendConverter < 2 &&
+                        tryConverter(b)) {
+                        assigned = true; pendConverter++;
+                    }
+                    if (assigned) routineDirectUsed++;
                 }
             }
 
@@ -8950,7 +9003,9 @@ public:
         }
         for (const EnemyInfo& e : enemies)
             if (e.isAir) enemyAirPower += std::max(10.0f, e.power) * 0.5f;
-        float airValueTarget = std::max(700.0f, mIncome * 16.0f + enemyAirPower);
+        float airValueTarget = std::max(enemyAirKnown ? 700.0f : 450.0f,
+                                        mIncome * (enemyAirKnown ? 16.0f : 8.0f) +
+                                            enemyAirPower);
         if (frame - lastAirBuildLogFrame >= 600 && !ownUnits.empty()) {
             bool haveAirFactory = false;
             for (const UnitInfo& u : ownUnits)
@@ -9228,8 +9283,7 @@ public:
             if (mIncome >= 120.0f) maxQueue++;
             if (mIncome >= 240.0f) maxQueue++;
             maxQueue = std::min(maxQueue, 14);
-            if (basePushThreat && landLab) maxQueue = std::min(maxQueue, 2);
-            if (localDefenseUrgent && landLab) maxQueue = std::min(maxQueue, 1);
+            if (basePushThreat && landLab) maxQueue = std::min(maxQueue, 4);
             if (u.commands >= maxQueue) continue;
 
             int toBuild = -1;
@@ -9254,7 +9308,9 @@ public:
                 bool armyRatioOk = nonComBuilders < maxBuildersByArmy;
                 bool targetOk = (projectedBuilders < totalBuilderTarget && have < target) ||
                                 (specialWaterCtor && !localDefenseUrgent);
-                bool ctorAllowed = !localDefenseUrgent && garrisonOk &&
+                // Local raids are answered by mobile/static defenders; only
+                // a real close base push pauses constructor production.
+                bool ctorAllowed = !basePushThreat && garrisonOk &&
                                    armyRatioOk && targetOk;
                 float armyFill = armyValue / std::max(1.0f, armyValueTarget);
                 bool armyUrgent = localDefenseUrgent ||
@@ -10204,7 +10260,13 @@ public:
                 issueGuard(escortId, builderId);
             ++it;
         }
+        int totalCombatNow = 0;
+        for (const UnitInfo& u : ownUnits)
+            if (u.isCombat && !u.beingBuilt) totalCombatNow++;
+        int maxBuilderEscorts = totalCombatNow <= 0 ? 0 :
+            std::clamp(totalCombatNow / 6, 1, 4);
         for (const UnitInfo& b : ownUnits) {
+            if (int(builderEscorts.size()) >= maxBuilderEscorts) break;
             if (!isConstructionUnit(b) || b.stunned) continue;
             bool already = false;
             for (const auto& kv : builderEscorts)

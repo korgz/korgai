@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.7.0
+Version: 0.7.1
 Project: `korgai/`
-Package: `dist/korgai-v0.7.0.zip`
+Package: `dist/korgai-v0.7.1.zip`
 
 ## Current build (already in the zip)
 
@@ -108,6 +108,7 @@ Package: `dist/korgai-v0.7.0.zip`
 - [x] v0.6.56: review bug fixes (squad assessment, focus fallback, enemy economy/air intel dedupe, factory order retirement, air-plant log, coastal defense) and cleanup of external names/paths
 - [x] v0.6.57: security/bounds review: callback count caps and null guards, strict-weak-order sort comparators, spatial/vision/map bounds hardening, spot-loss bounds check, coastal AA fallback, stale-map pruning
 - [x] v0.7.0: radical throughput economy, local raid isolation, map front staging/chokes, allied fortification and status telemetry
+- [x] v0.7.1: loss-log recovery: quota-limited direct core priorities with market reserve, nano-floor priority, T2 constructor advanced power/fusion/upgrade rotation, actual T2 power switch and basic emergency bridge, deficit-only energy guard exempting power producers, local raids do not block constructors or collapse queues, gradual T2+nano-gated factory scaling, rebalanced nano/mex targets, single air plant without enemy air, capped builder escorts
 - [x] v0.1.20 long-game analysis (44–57 min reference logs): raised long-game caps for nano farms
       (habitat up to 80), converters (40), adv solar/fusion, nuke silos (20), LRPCs (8), gantries (8),
       air/naval factories, AA/defence; larger attack waves (up to 12; air waves scale with air
@@ -193,7 +194,7 @@ Package: `dist/korgai-v0.7.0.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.7.0.zip
+   dist/korgai-v0.7.1.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -619,6 +620,7 @@ Package: `dist/korgai-v0.7.0.zip`
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
 
+- v0.7.1: real 1v1 loss-log build-power/tech recovery: quota-limited direct core priorities with 1/3 market reserve, nano floors before extractor sprawl, T2 constructor rotation across adv power/fusion/adv nano/upgrade quota (no unconditional mex-upgrade preemption, T2 builders skip basic core jobs), actual T2 power switch plus basic emergency bridge, true-deficit-only energy command guard that never blocks power producers, local raids no longer block constructors or collapse queues, gradual T2+nano-gated factory scaling, rebalanced nano/mex targets, single air plant unless enemy air/high income, capped builder escorts; 123 mock scenarios pass; warning-clean.
 - v0.7.0: radical economy/front/army rewrite: shortened bootstrap, no metal build budget, direct core build priorities, constructor/factory throughput scaling, builders preserve sites under local dodge, no factory queue clearing, front geometry from own/ally held ground + map centre/choke/ally-front anchors, forward staging/regroup at front, local-only raid response with real-attack full recall, earlier smaller attack waves, focus-fire fix, allied fortification clusters, status/front/ally-fortify logs; 123 mock scenarios pass; warning-clean.
 
 - v0.6.57: security/bounds review: capped callback counts (unit defs/build options/metal spots), guarded optional cost/team callbacks, validated resource ids, fixed strict-weak-order sort comparators, NaN-safe ordering, bounded spatial-grid queries, clamped vision mip/map grid dimensions, safe map-coordinate clamping, spot-loss bounds check, coastal-defense AA/ground fallback classification, factory open-spot calculation, stale per-unit map pruning, 64-bit unit-id math; all 120 pass; warning-clean.
