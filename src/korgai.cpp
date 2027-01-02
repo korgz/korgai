@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.10.1";
+static constexpr const char* KORGAI_VERSION = "0.10.2";
 
 class KorgAI {
 public:
@@ -315,12 +315,28 @@ public:
     long long spotMemoHits = 0;
     // Per-tick work budget for expensive placement searches. Crowded late-game
     // bases can otherwise trigger hundreds of failed ring scans in one second.
-    static constexpr int PLACEMENT_CELLS_PER_TICK = 6000;
+    // The runtime limits below shrink automatically when recent ticks are slow.
+    static constexpr int PLACEMENT_CELLS_PER_TICK_MAX = 6000;
+    static constexpr int PLACEMENT_CELLS_PER_BUILDER_MAX = 2500;
+    int placementCellsPerTickLimit = PLACEMENT_CELLS_PER_TICK_MAX;
+    int placementCellsPerBuilderLimit = PLACEMENT_CELLS_PER_BUILDER_MAX;
     int placementCellsThisTick = 0;
     int placementBudgetBuilder = -1;
     int placementCellsThisBuilder = 0;
     int activeBuilderId = -1;
-    static constexpr int PLACEMENT_CELLS_PER_BUILDER = 2500;
+    static constexpr int BUILDER_BATCH_MAX = 16;
+    int builderBatchLimit = BUILDER_BATCH_MAX;
+    // Wall-clock guardrails: hard caps stop expensive placement/builder work
+    // within a tick and adapt future budgets based on a smoothed tick time.
+    static constexpr double CPU_TICK_SOFT_MS = 12.0;
+    static constexpr double CPU_TICK_HARD_MS = 25.0;
+    static constexpr double CPU_BUILDER_STOP_MS = 18.0;
+    std::chrono::steady_clock::time_point tickStartTime{};
+    bool tickTimerActive = false;
+    double tickMsEma = 0.0;
+    bool tickMsEmaInit = false;
+    long long cpuGuardEvents = 0;
+    int lastCpuGuardLogFrame = -100000;
     struct PlacementFailKey {
         int defId = -1;
         int cx = 0, cz = 0;
@@ -368,6 +384,58 @@ public:
             if (placementFailCache.size() > 1024) placementFailCache.clear();
         }
         placementFailCache[k] = frame;
+    }
+
+    double tickElapsedMs() const {
+        if (!tickTimerActive) return 0.0;
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - tickStartTime).count();
+    }
+
+    void noteCpuGuard(const char* reason, double elapsedMs = -1.0) {
+        cpuGuardEvents++;
+        if (frame - lastCpuGuardLogFrame < 300) return;
+        lastCpuGuardLogFrame = frame;
+        if (elapsedMs < 0.0) elapsedMs = tickElapsedMs();
+        char buf[220];
+        std::snprintf(buf, sizeof(buf),
+                      "cpu guard: %s elapsed=%.1fms ema=%.1fms builderCap=%d placeCap=%d events=%lld",
+                      reason, elapsedMs, tickMsEma, builderBatchLimit,
+                      placementCellsPerTickLimit, cpuGuardEvents);
+        log(buf);
+    }
+
+    void updateCpuGuardMetrics() {
+        if (!tickTimerActive) return;
+        double ms = tickElapsedMs();
+        if (!tickMsEmaInit) {
+            tickMsEma = ms;
+            tickMsEmaInit = true;
+        } else {
+            tickMsEma = tickMsEma * 0.75 + ms * 0.25;
+        }
+        int newBuilderLimit = BUILDER_BATCH_MAX;
+        int newTickLimit = PLACEMENT_CELLS_PER_TICK_MAX;
+        int newBuilderCellLimit = PLACEMENT_CELLS_PER_BUILDER_MAX;
+        if (tickMsEma > 30.0) {
+            newBuilderLimit = 4;
+            newTickLimit = 1500;
+            newBuilderCellLimit = 600;
+        } else if (tickMsEma > 22.0) {
+            newBuilderLimit = 6;
+            newTickLimit = 2400;
+            newBuilderCellLimit = 900;
+        } else if (tickMsEma > 15.0) {
+            newBuilderLimit = 10;
+            newTickLimit = 4000;
+            newBuilderCellLimit = 1500;
+        }
+        builderBatchLimit = newBuilderLimit;
+        placementCellsPerTickLimit = newTickLimit;
+        placementCellsPerBuilderLimit = newBuilderCellLimit;
+        if (ms > CPU_TICK_HARD_MS || tickMsEma > CPU_TICK_SOFT_MS)
+            noteCpuGuard("tick over budget", ms);
+        tickTimerActive = false;
     }
     int lastPerfLogFrame = -100000;
     int lastScoutPickLogFrame = -100000;
@@ -3235,7 +3303,13 @@ public:
                 else ++nit;
             }
         }
+        int pendingChecks = 0;
         for (auto it = pending.begin(); it != pending.end();) {
+            if (((++pendingChecks) & 7) == 0 && tickTimerActive &&
+                tickElapsedMs() > CPU_TICK_HARD_MS) {
+                noteCpuGuard("pending cleanup deferred");
+                break;
+            }
             bool done = false;
             const int age = frame - it->frame;
             const UnitInfo* b = nullptr;
@@ -3513,13 +3587,18 @@ public:
     }
 
     bool consumePlacementCell(int builderId) {
-        if (placementCellsThisTick >= PLACEMENT_CELLS_PER_TICK) return false;
+        if (placementCellsThisTick >= placementCellsPerTickLimit) return false;
         int key = builderId >= 0 ? builderId : activeBuilderId;
         if (key != placementBudgetBuilder) {
             placementBudgetBuilder = key;
             placementCellsThisBuilder = 0;
         }
-        if (placementCellsThisBuilder >= PLACEMENT_CELLS_PER_BUILDER) return false;
+        if (placementCellsThisBuilder >= placementCellsPerBuilderLimit) return false;
+        if (((placementCellsThisTick + 1) & 31) == 0 && tickTimerActive &&
+            tickElapsedMs() > CPU_TICK_HARD_MS) {
+            noteCpuGuard("placement time cap");
+            return false;
+        }
         placementCellsThisTick++;
         placementCellsThisBuilder++;
         return true;
@@ -3647,7 +3726,13 @@ public:
             spotBuildMemo.assign(size_t(std::max(0, nSpotTotal)), -1);
             spotLandMemo.assign(size_t(std::max(0, nSpotTotal)), -1);
         }
+        int spotScanChecks = 0;
         for (int idx : metalSpotsByHome) {
+            if (((++spotScanChecks) & 15) == 0 && tickTimerActive &&
+                tickElapsedMs() > CPU_TICK_HARD_MS) {
+                noteCpuGuard("spot scan time cap");
+                return -1;
+            }
             if (idx >= 0 && idx < int(spotClaimedTick.size()) &&
                 spotClaimedTick[size_t(idx)]) {
                 spotClaimHits++;
@@ -8026,15 +8111,25 @@ public:
         std::vector<int> builderBatch;
         int jobPicked[17] = {0};
         int jobPickedTotal = 0;
-        const size_t kMaxBuildersPerTick = 16;
-        if (idle.size() <= kMaxBuildersPerTick) {
-            builderBatch = idle;
-        } else {
-            size_t start = size_t(builderSliceCursor) % idle.size();
-            for (size_t k = 0; k < kMaxBuildersPerTick; ++k)
-                builderBatch.push_back(idle[(start + k) % idle.size()]);
-            builderSliceCursor = static_cast<unsigned int>(
-                (start + kMaxBuildersPerTick) % idle.size());
+        const size_t idleN = idle.size();
+        const size_t kMaxBuildersPerTick = size_t(std::max(1, builderBatchLimit));
+        const size_t batchLimit = std::min(kMaxBuildersPerTick, idleN);
+        size_t batchStart = 0;
+        if (idleN > 0) {
+            size_t start = size_t(builderSliceCursor) % idleN;
+            bool rotateBatch = (idleN > batchLimit) || (start != 0);
+            if (!rotateBatch) {
+                builderBatch = idle;
+            } else {
+                batchStart = start;
+                for (size_t k = 0; k < batchLimit; ++k)
+                    builderBatch.push_back(idle[(start + k) % idleN]);
+                if (idleN > batchLimit)
+                    builderSliceCursor = static_cast<unsigned int>(
+                        (start + batchLimit) % idleN);
+                else
+                    builderSliceCursor = 0;
+            }
         }
         int maxRoutineDirect = std::max(1, (int(builderBatch.size()) * 2) / 3);
         int routineDirectUsed = 0;
@@ -8057,7 +8152,17 @@ public:
                 } else ++hit;
             }
         }
+        size_t batchProcessed = 0;
         for (int idx : builderBatch) {
+            if (batchProcessed > 0 && tickTimerActive &&
+                tickElapsedMs() > CPU_BUILDER_STOP_MS) {
+                if (idleN > 0)
+                    builderSliceCursor = static_cast<unsigned int>(
+                        (batchStart + batchProcessed) % idleN);
+                noteCpuGuard("builder batch deferred");
+                break;
+            }
+            batchProcessed++;
             const UnitInfo& b = ownUnits[idx];
             activeBuilderId = b.id;
             bool assigned = false;
@@ -8909,14 +9014,15 @@ public:
         }
         if (frame - lastPerfLogFrame >= 1800) {
             lastPerfLogFrame = frame;
-            char pfbuf[280];
+            char pfbuf[360];
             std::snprintf(pfbuf, sizeof(pfbuf),
-                          "perf: units=%zu enemies=%zu spots=%zu builders=%d pending=%d groups=%d sentOrders=%d placeCells=%d spotClaimRebuilds=%lld spotMemoHits=%lld",
+                          "perf: units=%zu enemies=%zu spots=%zu builders=%d pending=%d groups=%d sentOrders=%d placeCells=%d placeCap=%d builderCap=%d cpuGuard=%lld spotClaimRebuilds=%lld spotMemoHits=%lld",
                           ownUnits.size(), enemies.size(), metalSpotsByHome.size(),
                           int(idle.size()), int(pending.size()),
                           int(enemyMobileMemory.size()),
                           int(sentFactoryOrders.size()), placementCellsThisTick,
-                          spotClaimRebuilds, spotMemoHits);
+                          placementCellsPerTickLimit, builderBatchLimit,
+                          cpuGuardEvents, spotClaimRebuilds, spotMemoHits);
             log(pfbuf);
         }
         if (jobPickedTotal > 0 && frame - lastMarketSummaryLogFrame >= 600) {
@@ -13184,7 +13290,9 @@ public:
             sendChat(std::string("KorgAI v") + KORGAI_VERSION + " online");
         }
         if (frame % TICK_FRAMES != 0) return;
-        const auto collectStart = std::chrono::steady_clock::now();
+        tickStartTime = std::chrono::steady_clock::now();
+        tickTimerActive = true;
+        const auto collectStart = tickStartTime;
 
         collectUnits();
         if (frame == 0 && !rosterLogged0) { rosterLogged0 = true; logRoster("roster@0"); }
@@ -13288,11 +13396,15 @@ public:
             perfSlices.factoriesMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
             sliceStart = t1;
         }
-        runNanoAssist();
-        runStrategic();
-        runBuilderEscorts();
-        updateFightLedger();
-        runResourceShare();
+        if (!(tickTimerActive && tickElapsedMs() > CPU_TICK_HARD_MS)) {
+            runNanoAssist();
+            runStrategic();
+            runBuilderEscorts();
+            updateFightLedger();
+            runResourceShare();
+        } else {
+            noteCpuGuard("optional support stages deferred");
+        }
         {
             auto t1 = std::chrono::steady_clock::now();
             perfSlices.otherMs += std::chrono::duration<double, std::milli>(t1 - sliceStart).count();
@@ -13397,6 +13509,7 @@ public:
             log(decisions.summary());
             decisions.reset();
         }
+        updateCpuGuardMetrics();
     }
 };
 

@@ -12,6 +12,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <map>
 #include <set>
 #include <string>
@@ -140,6 +142,7 @@ struct World {
     float waterStartX = 900.0f;
     bool useVisionMaps = false;
     int visionLosValue = 0, visionRadarValue = 0;
+    int slowTickDelayMs = 0;
     std::string logText;
 };
 
@@ -788,6 +791,8 @@ float fakeDefBuildSpeed(int, int id) {
 }
 
 int fakeGetFriendlyUnits(int, int* out, int max) {
+    if (out && g.slowTickDelayMs > 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(g.slowTickDelayMs));
     int n = int(g.units.size() + g.allyUnits.size());
     if (!out) return n;
     int i = 0;
@@ -1236,7 +1241,7 @@ void addAllyUnits() {
 } // namespace
 
 int main() {
-    void* lib = dlopen("./dist/KorgAI/0.10.1/libSkirmishAI.so", RTLD_NOW);
+    void* lib = dlopen("./dist/KorgAI/0.10.2/libSkirmishAI.so", RTLD_NOW);
     if (!lib) { std::printf("dlopen failed: %s\n", dlerror()); return 1; }
     auto pinit = reinterpret_cast<int(*)(int, const SSkirmishAICallback*)>(dlsym(lib, "init"));
     auto pevent = reinterpret_cast<int(*)(int, int, const void*)>(dlsym(lib, "handleEvent"));
@@ -6811,6 +6816,30 @@ int main() {
     std::printf("afus-buildpower-gate scenario: advFus=%d orders=%d bad=%d\n",
                 advFus134, g.buildOrdersByDef[68], g.badCommands);
     ok = ok && ok134;
+
+    // Scenario 135: CPU guardrails. A deliberately slow callback pushes the
+    // active AI tick over the hard budget; guard telemetry and adaptive limits
+    // must engage without corrupting commands.
+    g = World{};
+    setupDefs();
+    g.mapW = 5200.0f; g.mapH = 4200.0f;
+    g.metalIncome = 80.0f; g.energyIncome = 300.0f;
+    g.units[10] = {10, 1, 200.0f, 50.0f, 200.0f, false, -1, 1000.0f, 1000.0f};
+    g.slowTickDelayMs = 25;
+    if (pinit(135, &cb) != 0) { std::printf("init135 failed\n"); return 1; }
+    SInitEvent initEvent135{135, &cb, false};
+    pevent(135, EVENT_INIT, &initEvent135);
+    runFrames(135, 180);
+    pevent(135, EVENT_RELEASE, &rel);
+    prelease(135);
+    bool guardLog135 = g.logText.find("cpu guard:") != std::string::npos;
+    bool guardMetrics135 = g.logText.find("placeCap=") != std::string::npos &&
+                           g.logText.find("builderCap=") != std::string::npos &&
+                           g.logText.find("cpuGuard=") != std::string::npos;
+    bool ok135 = g.badCommands == 0 && guardLog135 && guardMetrics135;
+    std::printf("cpu-guard scenario: log=%d metrics=%d bad=%d\n",
+                int(guardLog135), int(guardMetrics135), g.badCommands);
+    ok = ok && ok135;
 
     if (g.unsnappedOrders != 0) { ok = false; std::printf("unsnapped build commands in final scenario=%d\n", g.unsnappedOrders); }
     std::printf("%s\n", ok ? "MOCK TEST PASS" : "MOCK TEST FAIL");
