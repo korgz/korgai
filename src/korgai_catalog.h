@@ -21,6 +21,7 @@ enum class UnitRole {
 struct DefInfo {
     int id = -1;
     std::string name;
+    std::string lowerName;
     float costMetal = 0.0f;
     float costEnergy = 0.0f;
     float speed = 0.0f;
@@ -56,6 +57,10 @@ struct DefInfo {
     bool stockpileKnown = false;
     int stockpileDef = -1;
     UnitRole role = UnitRole::Other;
+    bool isWaterOnly = false;
+    bool isBaseBuilder = false;
+    bool isAssistDrone = false;
+    bool isCommander = false;
     std::vector<int> buildOptions;
 };
 
@@ -68,6 +73,7 @@ struct UnitInfo {
     int commands = 0;
     bool isFactory = false;
     bool isMobileBuilder = false;
+    bool isConstructor = false;
     bool isExtractor = false;
     bool isEnergy = false;
     bool isCombat = false;
@@ -126,6 +132,8 @@ struct EnemyInfo {
     bool isAntiNuke = false;
     bool seenLos = true;
     bool radarOnly = false;
+    mutable int waterCheckFrame = -1;
+    mutable bool onWater = false;
 };
 
 } // namespace korgai

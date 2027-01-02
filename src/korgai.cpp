@@ -50,7 +50,7 @@ static constexpr int KORG_CMD_GUARD = 25;       // Recoil CMD_GUARD
 static constexpr int KORG_CMD_REPAIR = 40;      // Recoil CMD_REPAIR
 static constexpr int MAX_PENDING_AGE = 3600;    // give up on a stalled task after 2 min
 static constexpr float MAX_METAL_SPOT_DIST = 20000.0f;
-static constexpr const char* KORGAI_VERSION = "0.10.2";
+static constexpr const char* KORGAI_VERSION = "0.10.3";
 
 class KorgAI {
 public:
@@ -120,6 +120,7 @@ public:
     std::string factionPrefix; // e.g. "arm", "cor", "leg" from our own unit names
     std::vector<int> metalSpots;       // pairs x,z
     std::vector<int> metalSpotsByHome; // indices into metalSpots
+    std::vector<int> spotHomeIndex;    // spot index -> home-order index
     bool metalSpotsScanned = false;
     // Coarse land-connectivity grid from home (BFS over terrain height) so
     // land constructors do not waste trips on island spots while still
@@ -140,6 +141,8 @@ public:
     int energyStorageDef = -1;
     int metalStorageDef = -1;
     bool t1LabRetired = false;
+    mutable std::unordered_map<int, int> unitTeamCache;
+    mutable std::unordered_map<int, int> unitDefCache;
     std::unordered_set<int> mexAssistHelperIds;
     int lastMexAssistLogFrame = -100000;
     int heavyPauseStartFrame = -100000;
@@ -178,6 +181,33 @@ public:
 
     std::vector<UnitInfo> ownUnits;
     std::vector<EnemyInfo> enemies;
+    std::vector<int> commanderUnitIds;
+    struct NeutralUnitInfo { int def = -1; float x = 0.0f, z = 0.0f; };
+    std::vector<NeutralUnitInfo> neutralUnitsCache;
+    bool neutralUnitsCacheValid = false;
+    SpatialGrid enemyGrid;
+    struct TerrainCacheKey {
+        int x = 0, z = 0, radius = 0, relief = 0;
+        bool operator==(const TerrainCacheKey& o) const {
+            return x == o.x && z == o.z && radius == o.radius && relief == o.relief;
+        }
+    };
+    struct TerrainCacheHash {
+        size_t operator()(const TerrainCacheKey& k) const {
+            uint64_t h = 1469598103934665603ull;
+            auto mix = [&](int v) { h ^= uint32_t(v); h *= 1099511628211ull; };
+            mix(k.x); mix(k.z); mix(k.radius); mix(k.relief);
+            return size_t(h);
+        }
+    };
+    mutable std::unordered_map<TerrainCacheKey, uint8_t, TerrainCacheHash> openGroundCache;
+    mutable int openGroundCacheFrame = -1;
+    struct CorridorCacheEntry { float x = 0.0f, z = 0.0f; bool found = false; int frame = -1000000; };
+    std::unordered_map<uint64_t, CorridorCacheEntry> corridorCache;
+    std::vector<int> corridorParent;
+    std::vector<int> corridorQueue;
+    std::vector<uint32_t> corridorSeen;
+    uint32_t corridorGeneration = 0;
     std::vector<std::pair<float, float>> allyExtractors;
     std::vector<std::pair<float, float>> allyStructures;
     struct AllyStructureInfo {
@@ -661,28 +691,22 @@ public:
 
     bool isWaterOnlyDef(int defId) const {
         auto it = defs.find(defId);
-        if (it == defs.end()) return false;
-        const DefInfo& d = it->second;
-        if (d.minWaterDepth > 0.5f) return true;
-        std::string ln = lower(d.name);
-        return contains(ln, "uw") || contains(ln, "plat") || contains(ln, "frt") ||
-               contains(ln, "naval") || contains(ln, "ship");
+        return it != defs.end() && it->second.isWaterOnly;
     }
 
     bool isBaseBuilderDef(int defId) const {
         auto it = defs.find(defId);
-        if (it == defs.end()) return false;
-        const DefInfo& d = it->second;
-        std::string ln = lower(d.name);
-        if (contains(ln, "respawn") || contains(ln, "basebuilder")) return true;
-        return d.isBuilder && d.buildOptions.empty() && d.canAssist && d.costMetal <= 5.0f;
+        return it != defs.end() && it->second.isBaseBuilder;
     }
 
     bool isAssistDroneDef(int defId) const {
         auto it = defs.find(defId);
-        if (it == defs.end()) return false;
-        std::string ln = lower(it->second.name);
-        return contains(ln, "assistdrone") || contains(ln, "assistvehicle");
+        return it != defs.end() && it->second.isAssistDrone;
+    }
+
+    bool isCommanderDef(int defId) const {
+        auto it = defs.find(defId);
+        return it != defs.end() && it->second.isCommander;
     }
 
     bool isManufacturingDef(int defId) const {
@@ -798,7 +822,7 @@ public:
         if (it == defs.end()) return false;
         const DefInfo& d = it->second;
         if (!d.isBuilder || d.speed <= 1.0f) return false;
-        std::string ln = lower(d.name);
+        const std::string& ln = d.lowerName;
         if (contains(ln, "com") || contains(ln, "assistdrone") || contains(ln, "assistvehicle") ||
             contains(ln, "respawn") || contains(ln, "basebuilder") || contains(ln, "effigy"))
             return false;
@@ -819,8 +843,7 @@ public:
     }
 
     bool isConstructionUnit(const UnitInfo& u) const {
-        if (!u.isMobileBuilder || u.beingBuilt) return false;
-        return isRealConstructorDef(u.def);
+        return u.isConstructor;
     }
 
     bool init(const SSkirmishAICallback* callback) {
@@ -900,7 +923,7 @@ public:
 
     bool sameFaction(const DefInfo& d) const {
         if (factionPrefix.empty()) return true;
-        return lower(d.name).rfind(factionPrefix, 0) == 0;
+        return d.lowerName.rfind(factionPrefix, 0) == 0;
     }
 
     // Single fixed Superior difficulty: decisions use a 1.30x effective income
@@ -1008,9 +1031,29 @@ public:
 
     // getFriendlyUnits() returns the whole ally team, not just our own team.
     // In 2v2/team games we must only control our own team's units.
+    int unitTeamOf(int unitId) const {
+        if (!cb || !cb->Unit_getTeam) return team;
+        auto it = unitTeamCache.find(unitId);
+        if (it != unitTeamCache.end()) return it->second;
+        int ut = cb->Unit_getTeam(aiId, unitId);
+        if (unitTeamCache.size() >= 8192) unitTeamCache.clear();
+        unitTeamCache.emplace(unitId, ut);
+        return ut;
+    }
+
+    int unitDefOf(int unitId) const {
+        if (!cb || !cb->Unit_getDef) return -1;
+        auto it = unitDefCache.find(unitId);
+        if (it != unitDefCache.end()) return it->second;
+        int def = cb->Unit_getDef(aiId, unitId);
+        if (unitDefCache.size() >= 8192) unitDefCache.clear();
+        unitDefCache.emplace(unitId, def);
+        return def;
+    }
+
     bool isOwnUnit(int unitId) const {
         if (!cb || !cb->Unit_getTeam) return true;
-        return cb->Unit_getTeam(aiId, unitId) == team;
+        return unitTeamOf(unitId) == team;
     }
 
     bool canBuilderBuild(int builderDef, int targetDef) const {
@@ -1062,7 +1105,7 @@ public:
         for (int i = 0; i < ownCount; ++i) {
             int id = unitBuffer[i];
             if (!isOwnUnit(id)) continue;
-            int d = cb->Unit_getDef ? cb->Unit_getDef(aiId, id) : -1;
+            int d = unitDefOf(id);
             if (d < 0) continue;
             if (firstUnitId < 0) firstUnitId = id;
             const char* nm = (cb->UnitDef_getName) ? cb->UnitDef_getName(aiId, d) : nullptr;
@@ -1120,6 +1163,7 @@ public:
             d.id = id;
             const char* nm = cb->UnitDef_getName ? cb->UnitDef_getName(aiId, id) : nullptr;
             d.name = nm ? nm : "";
+            d.lowerName = lower(d.name);
 
             if (metalId >= 0 && cb->UnitDef_getCost)
                 d.costMetal = cb->UnitDef_getCost(aiId, id, metalId);
@@ -1235,7 +1279,19 @@ public:
                     d.buildOptions.resize(size_t(std::clamp(b, 0, nb)));
                 }
             }
-            d.role = inferRole(d, lower(d.name));
+            d.isWaterOnly = d.minWaterDepth > 0.5f ||
+                            contains(d.lowerName, "uw") || contains(d.lowerName, "plat") ||
+                            contains(d.lowerName, "frt") || contains(d.lowerName, "naval") ||
+                            contains(d.lowerName, "ship");
+            d.isBaseBuilder = contains(d.lowerName, "respawn") ||
+                              contains(d.lowerName, "basebuilder") ||
+                              (d.isBuilder && d.buildOptions.empty() && d.canAssist &&
+                               d.costMetal <= 5.0f);
+            d.isAssistDrone = contains(d.lowerName, "assistdrone") ||
+                              contains(d.lowerName, "assistvehicle");
+            d.isCommander = contains(d.lowerName, "com") &&
+                            !contains(d.lowerName, "effigy");
+            d.role = inferRole(d, d.lowerName);
             defs[id] = d;
         }
 
@@ -1988,6 +2044,12 @@ public:
             metalSpots.push_back(t.z);
             metalSpotsByHome.push_back(int(metalSpotsByHome.size()));
         }
+        spotHomeIndex.assign(metalSpots.size() / 2, -1);
+        for (int si = 0; si < int(metalSpotsByHome.size()); ++si) {
+            int idx = metalSpotsByHome[size_t(si)];
+            if (idx >= 0 && idx < int(spotHomeIndex.size()))
+                spotHomeIndex[size_t(idx)] = si;
+        }
         spotHeat.assign(metalSpotsByHome.size(), 0.0f);
         spotLostFrame.assign(metalSpotsByHome.size(), -100000);
         spotClaimCacheFrame = -1;
@@ -2097,6 +2159,9 @@ public:
 
     void collectUnits() {
         ownUnits.clear();
+        commanderUnitIds.clear();
+        neutralUnitsCache.clear();
+        neutralUnitsCacheValid = false;
         allyExtractors.clear();
         allyStructures.clear();
         allyStructureInfo.clear();
@@ -2109,14 +2174,14 @@ public:
         ownUnits.reserve(n);
         for (int i = 0; i < n; ++i) {
             int id = unitBuffer[i];
-            int def = cb->Unit_getDef ? cb->Unit_getDef(aiId, id) : -1;
+            int def = unitDefOf(id);
             auto it = defs.find(def);
             if (it == defs.end()) continue;
             if (!isOwnUnit(id)) {
                 // Remember allied-team extractors so we do not try to build a
                 // competing mex on the same spot (common in 2v2/3v3/4v4).
                 const DefInfo& ad = it->second;
-                std::string aln = lower(ad.name);
+                const std::string& aln = ad.lowerName;
                 float apos[3] = {0, 0, 0};
                 if (cb->Unit_getPos) cb->Unit_getPos(aiId, id, apos);
                 if (ad.extractsMetal > 0.0f || contains(aln, "mex") || contains(aln, "moho")) {
@@ -2128,7 +2193,7 @@ public:
                 // Detect allied human bases: never drop our buildings inside a
                 // human teammate's base. Teams without an AI controller are
                 // controlled by a player; collect their structures/commanders.
-                int ut = cb->Unit_getTeam ? cb->Unit_getTeam(aiId, id) : team;
+                int ut = unitTeamOf(id);
                 bool aiControlled = true;
                 if (cb->Team_hasAIController) aiControlled = cb->Team_hasAIController(aiId, ut);
                 if (!aiControlled && humanStructures.size() < 160 &&
@@ -2176,7 +2241,7 @@ public:
             u.commands = cb->Unit_getCurrentCommands ? cb->Unit_getCurrentCommands(aiId, id) : 0;
             u.isFactory = d.isBuilder && d.speed <= 1.0f && !d.buildOptions.empty();
             u.isMobileBuilder = d.isBuilder && d.speed > 1.0f;
-            std::string ln = lower(d.name);
+            const std::string& ln = d.lowerName;
             u.isExtractor = d.extractsMetal > 0.0f || contains(ln, "mex");
             if (u.isExtractor) {
                 float bx = u.x, bz = u.z;
@@ -2187,7 +2252,9 @@ public:
                           contains(ln, "solar") || contains(ln, "win") || contains(ln, "fus"));
             u.isCombat = !d.isBuilder && d.canAttack && d.speed > 1.0f;
             u.isDefense = !d.isBuilder && d.canAttack && d.speed <= 1.0f;
+            u.isConstructor = !u.beingBuilt && u.isMobileBuilder && isRealConstructorDef(def);
             u.role = d.role;
+            if (u.isMobileBuilder && d.isCommander) commanderUnitIds.push_back(id);
             u.maxHealth = cb->Unit_getMaxHealth ? cb->Unit_getMaxHealth(aiId, id) : d.health;
             if (u.maxHealth <= 0.0f) u.maxHealth = d.health;
             u.health = cb->Unit_getHealth ? cb->Unit_getHealth(aiId, id) : u.maxHealth;
@@ -2203,23 +2270,28 @@ public:
         // fail/disappear. Record neutral extractor nanoframes from every team
         // so isSpotClaimed skips those spots.
         if (cb->getNeutralUnits && cb->Unit_getDef && cb->Unit_getPos) {
+            neutralUnitsCacheValid = true;
             int nn = cb->getNeutralUnits(aiId, unitBuffer, UNIT_BUFFER);
             nn = std::clamp(nn, 0, UNIT_BUFFER);
+            neutralUnitsCache.reserve(size_t(nn));
             for (int i = 0; i < nn; ++i) {
                 int uid = unitBuffer[i];
-                int udef = cb->Unit_getDef(aiId, uid);
+                int udef = unitDefOf(uid);
                 auto nit = defs.find(udef);
                 if (nit == defs.end()) continue;
                 const DefInfo& nd = nit->second;
-                std::string nln = lower(nd.name);
-                if (!(nd.extractsMetal > 0.0f || contains(nln, "mex") || contains(nln, "moho")))
+                if (!(nd.isBuilder || nd.speed <= 1.0f || nd.extractsMetal > 0.0f))
                     continue;
                 float npos[3] = {0.0f, 0.0f, 0.0f};
                 cb->Unit_getPos(aiId, uid, npos);
+                neutralUnitsCache.push_back({udef, npos[0], npos[2]});
+                const std::string& nln = nd.lowerName;
+                if (!(nd.extractsMetal > 0.0f || contains(nln, "mex") || contains(nln, "moho")))
+                    continue;
                 float bx = npos[0], bz = npos[2];
                 if (extractorBasePos(udef, npos[0], npos[2], bx, bz)) {}
                 allyExtractors.push_back({bx, bz});
-                int nteam = cb->Unit_getTeam ? cb->Unit_getTeam(aiId, uid) : -1;
+                int nteam = cb->Unit_getTeam ? unitTeamOf(uid) : -1;
                 if (nteam != team) otherTeamExtractors.push_back({bx, bz});
             }
         }
@@ -2244,7 +2316,7 @@ public:
             float maxHealth = 0.0f, health = 0.0f;
             UnitRole role = UnitRole::Other;
             if (cb->Unit_getDef) {
-                enemyDef = cb->Unit_getDef(aiId, id);
+                enemyDef = unitDefOf(id);
                 auto dit = defs.find(enemyDef);
                 if (dit != defs.end()) {
                     const DefInfo& d = dit->second;
@@ -2252,7 +2324,7 @@ public:
                     isAir = d.isAir;
                     maxHealth = d.health;
                     role = d.role;
-                    std::string ln = lower(d.name);
+                    const std::string& ln = d.lowerName;
                     isConstructor = d.isBuilder && d.speed > 1.0f;
                     isExtractor = d.extractsMetal > 0.0f || contains(ln, "mex") || contains(ln, "moho");
                     isNuke = contains(ln, "silo") || ln == "armada_armageddon" || ln == "cortex_apocalypse";
@@ -2281,6 +2353,19 @@ public:
             classifyContact(e.x, e.z, isAir, e.seenLos, e.radarOnly);
             enemies.push_back(e);
         }
+        enemyGrid.clear();
+        for (size_t i = 0; i < enemies.size(); ++i)
+            enemyGrid.add(int(i), enemies[i].x, enemies[i].z);
+    }
+
+    bool enemyIsOnWater(const EnemyInfo& e) const {
+        if (e.isAir) return false;
+        if (e.waterCheckFrame != frame) {
+            e.waterCheckFrame = frame;
+            e.onWater = cb->Map_getElevationAt &&
+                        cb->Map_getElevationAt(aiId, e.x, e.z) < -1.0f;
+        }
+        return e.onWater;
     }
 
     void chooseRallyPoint() {
@@ -2521,7 +2606,7 @@ public:
             }
             if (!duplicate) {
                 statsStructureLosses++;
-                if (d.extractsMetal > 0.01f || contains(lower(defName(kv.second.defId)), "mex")) {
+                if (d.extractsMetal > 0.01f || contains(d.lowerName, "mex")) {
                     float bestD = 1e30f; int bestI = -1;
                     for (int si = 0; si < int(metalSpotsByHome.size()); ++si) {
                         int idx = metalSpotsByHome[si];
@@ -3005,7 +3090,7 @@ public:
         if (dit == defs.end()) return false;
         const DefInfo& d = dit->second;
         if (d.speed > 1.0f || d.costMetal < 20.0f) return false;
-        std::string ln = lower(d.name);
+        const std::string& ln = d.lowerName;
         return d.extractsMetal > 0.01f || d.energyMake > 0.01f ||
                d.energyUpkeep < -0.01f || d.windGen > 0.01f ||
                isManufacturingDef(defId) ||
@@ -3020,7 +3105,7 @@ public:
         const DefInfo& d = dit->second;
         if (!isStaticEconomyDef(defId)) return 0.0f;
         float v = std::max(30.0f, d.costMetal);
-        std::string ln = lower(d.name);
+        const std::string& ln = d.lowerName;
         if (d.extractsMetal > 0.01f) v *= 1.25f;
         if (d.energyMake > 0.01f || d.energyUpkeep < -0.01f ||
             d.windGen > 0.01f) v *= 1.35f;
@@ -3111,20 +3196,36 @@ public:
     // duplicated while the nanoframe is still hidden.
     bool neutralNanoframeNear(int defId, float x, float z, float radius,
                               bool anyExtractor = false) const {
+        if (neutralUnitsCacheValid) {
+            for (const NeutralUnitInfo& nu : neutralUnitsCache) {
+                bool match = (nu.def == defId);
+                if (!match && anyExtractor) {
+                    auto dit = defs.find(nu.def);
+                    if (dit != defs.end()) {
+                        const DefInfo& nd = dit->second;
+                        match = nd.extractsMetal > 0.01f ||
+                                contains(nd.lowerName, "mex") ||
+                                contains(nd.lowerName, "moho");
+                    }
+                }
+                if (match && dist2D(nu.x, nu.z, x, z) < radius) return true;
+            }
+            return false;
+        }
         if (!cb->getNeutralUnitsIn || !cb->Unit_getDef || !cb->Unit_getPos) return false;
         float pos[3] = {x, cb->Map_getElevationAt ? cb->Map_getElevationAt(aiId, x, z) : 0.0f, z};
         int ids[64];
         int n = cb->getNeutralUnitsIn(aiId, pos, radius, false, ids, 64);
         n = std::clamp(n, 0, 64);
         for (int i = 0; i < n; ++i) {
-            int ndef = cb->Unit_getDef(aiId, ids[i]);
+            int ndef = unitDefOf(ids[i]);
             bool match = (ndef == defId);
             if (!match && anyExtractor) {
                 auto dit = defs.find(ndef);
                 if (dit != defs.end()) {
-                    std::string ln = lower(dit->second.name);
-                    match = dit->second.extractsMetal > 0.01f || contains(ln, "mex") ||
-                            contains(ln, "moho");
+                    const DefInfo& nd = dit->second;
+                    match = nd.extractsMetal > 0.01f || contains(nd.lowerName, "mex") ||
+                            contains(nd.lowerName, "moho");
                 }
             }
             if (!match) continue;
@@ -3143,13 +3244,13 @@ public:
         int shown = 0;
         for (int i = 0; i < n && shown < 8; ++i) {
             int id = ids[i];
-            int def = cb->Unit_getDef ? cb->Unit_getDef(aiId, id) : -1;
+            int def = unitDefOf(id);
             float pos[3] = {0, 0, 0};
             if (cb->Unit_getPos) cb->Unit_getPos(aiId, id, pos);
             int cmds = cb->Unit_getCurrentCommands ? cb->Unit_getCurrentCommands(aiId, id) : 0;
             bool bb = cb->Unit_isBeingBuilt ? cb->Unit_isBeingBuilt(aiId, id) : false;
             bool st = cb->Unit_isParalyzed ? cb->Unit_isParalyzed(aiId, id) : false;
-            int teamId = cb->Unit_getTeam ? cb->Unit_getTeam(aiId, id) : -1;
+            int teamId = cb->Unit_getTeam ? unitTeamOf(id) : -1;
             float prog = cb->Unit_getBuildProgress ? cb->Unit_getBuildProgress(aiId, id) : 0.0f;
             char item[192];
             std::snprintf(item, sizeof(item), "%s#%d(%d)t=%d d=%.0f c=%d b=%d p=%.2f s=%d ",
@@ -3854,13 +3955,11 @@ public:
             if (mapSharePressure > 1.01f) score /= std::min(1.25f, mapSharePressure);
             // Recent extractor loss / failed build heat raises the price of
             // the same spot until it cools down.
-            for (int si = 0; si < int(metalSpotsByHome.size()); ++si) {
-                if (metalSpotsByHome[si] != idx) continue;
-                if (si < int(spotHeat.size()))
-                    score += std::min(1200.0f, spotHeat[si] * 240.0f) *
-                             (pOpen > 0.5f ? 1.0f : 0.6f);
-                break;
-            }
+            int heatIdx = (idx >= 0 && idx < int(spotHomeIndex.size()))
+                              ? spotHomeIndex[size_t(idx)] : -1;
+            if (heatIdx >= 0 && heatIdx < int(spotHeat.size()))
+                score += std::min(1200.0f, spotHeat[size_t(heatIdx)] * 240.0f) *
+                         (pOpen > 0.5f ? 1.0f : 0.6f);
             if (score < bestScore) {
                 bestScore = score;
                 outIdx = idx;
@@ -3917,18 +4016,40 @@ public:
     bool isUnitOpenGround(float x, float z, float radius = 90.0f,
                           float maxRelief = 50.0f) const {
         if (!cb->Map_getElevationAt) return true;
-        if (x < 160.0f || z < 160.0f || x > mapW - 160.0f || z > mapH - 160.0f) return false;
-        float h0 = cb->Map_getElevationAt(aiId, x, z);
-        if (h0 < 2.0f) return false;
-        for (int ring = 0; ring < 2; ++ring) {
-            float r = radius * (ring == 0 ? 0.55f : 1.0f);
-            for (int k = 0; k < 8; ++k) {
-                float a = 2.0f * PI * float(k) / 8.0f + 0.31f;
-                float h = cb->Map_getElevationAt(aiId, x + std::cos(a) * r, z + std::sin(a) * r);
-                if (h < 2.0f || std::fabs(h - h0) > maxRelief) return false;
+        if (openGroundCache.size() > 8192) openGroundCache.clear();
+        openGroundCacheFrame = frame;
+        TerrainCacheKey key;
+        key.x = int(std::lround(x * 64.0f));
+        key.z = int(std::lround(z * 64.0f));
+        key.radius = int(std::lround(radius * 64.0f));
+        key.relief = int(std::lround(maxRelief * 64.0f));
+        auto cit = openGroundCache.find(key);
+        if (cit != openGroundCache.end()) return cit->second != 0;
+        bool open = true;
+        if (x < 160.0f || z < 160.0f || x > mapW - 160.0f || z > mapH - 160.0f) {
+            open = false;
+        } else {
+            float h0 = cb->Map_getElevationAt(aiId, x, z);
+            if (h0 < 2.0f) {
+                open = false;
+            } else {
+                for (int ring = 0; ring < 2 && open; ++ring) {
+                    float r = radius * (ring == 0 ? 0.55f : 1.0f);
+                    for (int k = 0; k < 8; ++k) {
+                        float a = 2.0f * PI * float(k) / 8.0f + 0.31f;
+                        float h = cb->Map_getElevationAt(aiId, x + std::cos(a) * r,
+                                                         z + std::sin(a) * r);
+                        if (h < 2.0f || std::fabs(h - h0) > maxRelief) {
+                            open = false;
+                            break;
+                        }
+                    }
+                }
             }
         }
-        return true;
+        if (openGroundCache.size() < 8192)
+            openGroundCache[key] = open ? 1 : 0;
+        return open;
     }
 
     // Large factories need a clear, reasonably flat apron around their exit
@@ -4471,12 +4592,7 @@ public:
     }
 
     bool isCommanderUnit(int unitId) const {
-        for (const UnitInfo& u : ownUnits) {
-            if (u.id != unitId) continue;
-            if (!u.isMobileBuilder) return false;
-            std::string ln = lower(defName(u.def));
-            return contains(ln, "com") && !contains(ln, "effigy");
-        }
+        for (int id : commanderUnitIds) if (id == unitId) return true;
         return false;
     }
 
@@ -4519,7 +4635,7 @@ public:
             cb->Economy_getIncome && cb->Economy_getUsage) {
             auto dit = defs.find(defId);
             if (dit != defs.end() && dit->second.costEnergy > 200.0f && energyId >= 0) {
-                std::string ln = lower(dit->second.name);
+                const std::string& ln = dit->second.lowerName;
                 bool makesPower = dit->second.energyMake > 0.05f ||
                                   dit->second.windGen > 0.05f ||
                                   contains(ln, "fus") || contains(ln, "sol") ||
@@ -5070,7 +5186,7 @@ public:
         std::vector<const UnitInfo*> fresh;
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt) continue;
-            bool isCom = contains(lower(defName(u.def)), "com");
+            bool isCom = isCommanderDef(u.def);
             if (!isCom && !isRealConstructorDef(u.def)) continue;
             if (workerRoles.find(u.id) != workerRoles.end()) continue;
             fresh.push_back(&u);
@@ -5080,7 +5196,7 @@ public:
         });
         for (const UnitInfo* up : fresh) {
             const UnitInfo& u = *up;
-            bool isCom = contains(lower(defName(u.def)), "com");
+            bool isCom = isCommanderDef(u.def);
             if (isCom) {
                 workerRoles[u.id] = WorkerRole::Support;
                 continue;
@@ -5135,13 +5251,22 @@ public:
                 else ++it;
             }
         }
+        std::vector<const UnitInfo*> ownedFactories;
+        for (const UnitInfo& v : ownUnits) {
+            if (v.beingBuilt || v.isMobileBuilder) continue;
+            if (isManufacturingDef(v.def)) ownedFactories.push_back(&v);
+        }
+        std::vector<int> nearEnemies;
         for (UnitInfo& u : ownUnits) {
             if (!isConstructionUnit(u) || u.stunned) continue;
             auto fit = builderFleeUntil.find(u.id);
             if (fit != builderFleeUntil.end() && frame < fit->second) continue;
             const EnemyInfo* close = nullptr;
             float best = 1e30f;
-            for (const EnemyInfo& e : enemies) {
+            enemyGrid.query(u.x, u.z, 650.0f, nearEnemies);
+            for (int ei : nearEnemies) {
+                if (ei < 0 || ei >= int(enemies.size())) continue;
+                const EnemyInfo& e = enemies[size_t(ei)];
                 if (e.isAir || e.isEconomy || e.isConstructor || e.isExtractor)
                     continue;
                 auto ed = defs.find(e.def);
@@ -5161,9 +5286,8 @@ public:
             bool found = false;
             const UnitInfo* safeFac = nullptr;
             float bestFacD = 1e30f;
-            for (const UnitInfo& v : ownUnits) {
-                if (v.beingBuilt || v.isMobileBuilder) continue;
-                if (!isManufacturingDef(v.def)) continue;
+            for (const UnitInfo* vp : ownedFactories) {
+                const UnitInfo& v = *vp;
                 if (dist2D(v.x, v.z, close->x, close->z) < 700.0f) continue;
                 float d = dist2D(u.x, u.z, v.x, v.z);
                 if (d < bestFacD) { bestFacD = d; safeFac = &v; }
@@ -5292,7 +5416,7 @@ public:
             // BAR's commander assist drones are support units handled by
             // runNanoAssist(); they must not be dispatched like constructors.
             if (isAssistDroneDef(u.def) || isBaseBuilderDef(u.def)) continue;
-            bool isCom = contains(lower(defName(u.def)), "com");
+            bool isCom = isCommanderDef(u.def);
             if (u.def != resurrectDef && !isCom && !isRealConstructorDef(u.def)) continue;
             bool hasPending = false;
             for (const Pending& p : pending) {
@@ -5305,8 +5429,8 @@ public:
             const UnitInfo& ua = ownUnits[a];
             const UnitInfo& ub = ownUnits[b];
             // prefer a non-commander for dangerous/far work
-            bool ca = defs[ua.def].name.find("com") != std::string::npos;
-            bool cb_ = defs[ub.def].name.find("com") != std::string::npos;
+            bool ca = isCommanderDef(ua.def);
+            bool cb_ = isCommanderDef(ub.def);
             if (ca != cb_) return !ca;
             return defs[ua.def].costMetal > defs[ub.def].costMetal;
         });
@@ -8271,7 +8395,7 @@ public:
             }
 
             if (!assigned && !openingDone) {
-                bool isCom = contains(lower(defName(b.def)), "com");
+                bool isCom = isCommanderDef(b.def);
                 bool energyStalled = (nFactory == 0 && (frame - lastEnergyFailFrame) < 900);
                 int nBasicPower = nEnergy + pendEnergy;
                 auto runOpenStep = [&](char kind) -> bool {
@@ -9156,11 +9280,18 @@ public:
 
     void runNanoAssist() {
         if (ownUnits.empty()) return;
-        int commanderId = -1;
-        for (const UnitInfo& u : ownUnits) {
-            if (!u.isMobileBuilder || u.beingBuilt) continue;
-            std::string ln = lower(defName(u.def));
-            if (contains(ln, "com")) { commanderId = u.id; break; }
+        int commanderId = commanderUnitIds.empty() ? -1 : commanderUnitIds.front();
+        // Cache guard orders once per tick: counting nano caretakers per
+        // factory previously issued two engine command callbacks for every
+        // nano/factory/unit combination on every tick.
+        std::unordered_map<int, int> nanoGuardByUnit;
+        std::unordered_map<int, int> nanoCountByTarget;
+        for (const UnitInfo& v : ownUnits) {
+            if (v.beingBuilt) continue;
+            if (v.def != nanoDef && v.def != advNanoDef) continue;
+            int gt = currentGuardTarget(v.id);
+            nanoGuardByUnit[v.id] = gt;
+            if (gt >= 0) nanoCountByTarget[gt]++;
         }
         for (const UnitInfo& u : ownUnits) {
             if (u.beingBuilt || u.stunned) continue;
@@ -9197,11 +9328,12 @@ public:
                     if (supportRange > 0.0f && fd > supportRange * 0.95f) continue;
                     if (f.commands <= 0) continue;
                     int assigned = 0;
-                    for (const UnitInfo& v : ownUnits) {
-                        if (v.beingBuilt || v.id == u.id) continue;
-                        if (v.def != nanoDef && v.def != advNanoDef) continue;
-                        if (currentGuardTarget(v.id) == f.id) assigned++;
-                    }
+                    auto cntIt = nanoCountByTarget.find(f.id);
+                    if (cntIt != nanoCountByTarget.end()) assigned = cntIt->second;
+                    auto selfIt = nanoGuardByUnit.find(u.id);
+                    if (selfIt != nanoGuardByUnit.end() && selfIt->second == f.id)
+                        assigned--;
+                    if (assigned < 0) assigned = 0;
                     int need = 2;
                     if (f.def == advFactoryDef || f.def == gantDef)
                         need = (f.def == gantDef) ? 9 : 4;
@@ -9280,7 +9412,10 @@ public:
             }
             if (!best) continue;
             int targetId = best->id;
-            int curGuard = currentGuardTarget(u.id);
+            int curGuard = -1;
+            auto git = nanoGuardByUnit.find(u.id);
+            if (git != nanoGuardByUnit.end()) curGuard = git->second;
+            else curGuard = currentGuardTarget(u.id);
             // Leave a unit alone when it is busy with some non-guard order
             // (e.g. repairing/building). Only re-order idle units or units
             // whose current order is a guard.
@@ -9403,9 +9538,9 @@ public:
             auto dit = defs.find(m.defId);
             if (dit == defs.end()) continue;
             const DefInfo& d = dit->second;
-            if ((d.extractsMetal > 0.0f || contains(lower(d.name), "mex") ||
+            if ((d.extractsMetal > 0.0f || contains(d.lowerName, "mex") ||
                  d.converterCapacity > 0.5f ||
-                 d.energyMake > 5.0f || contains(lower(d.name), "fus")) &&
+                 d.energyMake > 5.0f || contains(d.lowerName, "fus")) &&
                 age < 1200)
                 eco++;
         }
@@ -9463,7 +9598,7 @@ public:
                 auto dit = defs.find(defId);
                 if (dit == defs.end()) return;
                 const DefInfo& d = dit->second;
-                std::string ln = lower(d.name);
+                const std::string& ln = d.lowerName;
                 bool isMex = d.extractsMetal > 0.0f || contains(ln, "mex") ||
                              contains(ln, "moho");
                 if (isMex) {
@@ -9514,7 +9649,7 @@ public:
     // Coarse land-grid corridor search used when the direct line crosses water
     // or map void: BFS on landReach and return a nearby reachable waypoint.
     bool findLandCorridorWaypoint(float fromX, float fromZ, float toX, float toZ,
-                                  float& ox, float& oz) const {
+                                  float& ox, float& oz) {
         if (landReach.empty() || landStep <= 0.0f) return false;
         if (!pathCrossesWater(fromX, fromZ, toX, toZ)) return false;
         int sx = std::clamp(int(fromX / landStep), 0, landCols - 1);
@@ -9545,42 +9680,77 @@ public:
                     if (landReach[size_t(ci)]) { targetCell = ci; break; }
                 }
         }
-        if (targetCell < 0) return false;
-        if (start == targetCell) return false;
-        std::vector<int> parent(landReach.size(), -1);
-        std::vector<int> queue;
-        queue.reserve(256);
-        parent[size_t(start)] = start;
-        queue.push_back(start);
+        if (targetCell < 0 || start == targetCell) return false;
+        uint64_t cacheKey = (uint64_t(uint32_t(start)) << 32) | uint32_t(targetCell);
+        auto cit = corridorCache.find(cacheKey);
+        if (cit != corridorCache.end() &&
+            frame - cit->second.frame <= 60 && frame >= cit->second.frame) {
+            if (!cit->second.found) return false;
+            ox = cit->second.x; oz = cit->second.z;
+            return true;
+        }
+        if (corridorParent.size() != landReach.size()) {
+            corridorParent.assign(landReach.size(), -1);
+            corridorSeen.assign(landReach.size(), 0);
+            corridorGeneration = 0;
+        }
+        corridorGeneration++;
+        if (corridorGeneration == 0) {
+            std::fill(corridorSeen.begin(), corridorSeen.end(), 0);
+            corridorGeneration = 1;
+        }
+        uint32_t gen = corridorGeneration;
+        corridorQueue.clear();
+        corridorQueue.push_back(start);
+        corridorSeen[size_t(start)] = gen;
+        corridorParent[size_t(start)] = start;
         const int dxs[4] = {1, -1, 0, 0};
         const int dzs[4] = {0, 0, 1, -1};
         bool reached = false;
-        for (size_t head = 0; head < queue.size() && !reached; ++head) {
-            int cur = queue[head];
+        for (size_t head = 0; head < corridorQueue.size() && !reached; ++head) {
+            int cur = corridorQueue[head];
             int cx = cur % landCols, cz = cur / landCols;
             for (int k = 0; k < 4; ++k) {
                 int nx = cx + dxs[k], nz = cz + dzs[k];
                 if (nx < 0 || nz < 0 || nx >= landCols || nz >= landRows) continue;
                 int ni = nz * landCols + nx;
-                if (parent[size_t(ni)] >= 0 || !landReach[size_t(ni)]) continue;
-                parent[size_t(ni)] = cur;
+                if (corridorSeen[size_t(ni)] == gen || !landReach[size_t(ni)]) continue;
+                corridorSeen[size_t(ni)] = gen;
+                corridorParent[size_t(ni)] = cur;
                 if (ni == targetCell) { reached = true; break; }
-                queue.push_back(ni);
+                corridorQueue.push_back(ni);
             }
         }
-        if (!reached) return false;
-        std::vector<int> path;
-        for (int c = targetCell; c != start; c = parent[size_t(c)]) {
-            path.push_back(c);
-            if (c < 0 || int(path.size()) > landCols * landRows) return false;
+        bool found = false;
+        float outX = 0.0f, outZ = 0.0f;
+        if (reached) {
+            std::vector<int> path;
+            path.reserve(64);
+            for (int c = targetCell; c != start; c = corridorParent[size_t(c)]) {
+                path.push_back(c);
+                if (c < 0 || int(path.size()) > landCols * landRows) break;
+            }
+            if (!path.empty()) {
+                int idx = std::max(0, int(path.size()) - 7);
+                int c = path[size_t(idx)];
+                float wx = (float(c % landCols) + 0.5f) * landStep;
+                float wz = (float(c / landCols) + 0.5f) * landStep;
+                if (isUnitOpenGround(wx, wz, 80.0f, 50.0f)) {
+                    outX = wx; outZ = wz;
+                    found = true;
+                }
+            }
         }
-        // Pick a step ~7 cells ahead from start, or the target if closer.
-        int idx = std::max(0, int(path.size()) - 7);
-        int c = path[size_t(idx)];
-        float wx = (float(c % landCols) + 0.5f) * landStep;
-        float wz = (float(c / landCols) + 0.5f) * landStep;
-        if (!isUnitOpenGround(wx, wz, 80.0f, 50.0f)) return false;
-        ox = wx; oz = wz;
+        if (corridorCache.size() > 512) {
+            for (auto it = corridorCache.begin(); it != corridorCache.end();) {
+                if (frame - it->second.frame > 120) it = corridorCache.erase(it);
+                else ++it;
+            }
+            if (corridorCache.size() > 512) corridorCache.clear();
+        }
+        corridorCache[cacheKey] = CorridorCacheEntry{outX, outZ, found, frame};
+        if (!found) return false;
+        ox = outX; oz = outZ;
         return true;
     }
 
@@ -9760,10 +9930,7 @@ public:
         float enemyNavyPower = 0.0f;
         for (const EnemyInfo& e : enemies) {
             if (e.isAir) continue;
-            bool waterEnemy = isWaterOnlyDef(e.def);
-            if (!waterEnemy && cb->Map_getElevationAt &&
-                cb->Map_getElevationAt(aiId, e.x, e.z) < -1.0f)
-                waterEnemy = true;
+            bool waterEnemy = isWaterOnlyDef(e.def) || enemyIsOnWater(e);
             if (waterEnemy) enemyNavyPower += std::max(0.0f, e.power) * 0.5f;
         }
         float navyValueTarget = std::max(800.0f, mIncome * 18.0f + enemyNavyPower);
@@ -9859,10 +10026,7 @@ public:
                 nonComBuilders++;
                 continue;
             }
-            if (x.isMobileBuilder) {
-                std::string ln = lower(defName(x.def));
-                if (contains(ln, "com") && !contains(ln, "effigy")) totalBuilders++;
-            }
+            if (x.isMobileBuilder && isCommanderDef(x.def)) totalBuilders++;
         }
         // Count constructors already queued/in production in factories.
         if (cb->Unit_getCurrentCommands && cb->Unit_CurrentCommand_getId) {
@@ -10571,7 +10735,8 @@ public:
                 float best = -1.0f;
                 int bestDef = -1;
                 int bestId = -1;
-                for (const EnemyInfo& e : enemies) {
+                for (size_t ei = 0; ei < enemies.size(); ++ei) {
+                    const EnemyInfo& e = enemies[ei];
                     if (e.radarOnly) continue;
                     if (e.x <= 0.0f || e.z <= 0.0f) continue;
                     float sc = std::max(10.0f, e.power);
@@ -10581,8 +10746,11 @@ public:
                     if (auto edef = defs.find(e.def); edef != defs.end() &&
                         edef->second.shieldRadius > 1.0f)
                         sc *= 1.5f;
-                    for (const EnemyInfo& o : enemies) {
-                        if (&o == &e) continue;
+                    enemyGrid.query(e.x, e.z, 320.0f, gridScratch);
+                    for (int oi : gridScratch) {
+                        if (oi < 0 || oi >= int(enemies.size()) || oi == int(ei))
+                            continue;
+                        const EnemyInfo& o = enemies[size_t(oi)];
                         if (dist2D(e.x, e.z, o.x, o.z) < 320.0f) {
                             float ow = std::max(10.0f, o.power) * 0.5f;
                             if (o.isAntiNuke || o.isNuke) ow *= 1.4f;
@@ -10658,14 +10826,20 @@ public:
             if (e.radarOnly) continue;
             if (e.x <= 0.0f || e.z <= 0.0f) continue;
             float cluster = 0.0f;
-            for (const EnemyInfo& o : enemies) {
+            enemyGrid.query(e.x, e.z, 350.0f, gridScratch);
+            for (int oi : gridScratch) {
+                if (oi < 0 || oi >= int(enemies.size())) continue;
+                const EnemyInfo& o = enemies[size_t(oi)];
                 if (dist2D(e.x, e.z, o.x, o.z) > 350.0f) continue;
                 float p = std::max(10.0f, o.power);
                 if (o.isEconomy || o.isNuke || o.isExtractor) p *= 1.4f;
                 cluster += p;
             }
             int antiCover = 0;
-            for (const EnemyInfo& o : enemies) {
+            enemyGrid.query(e.x, e.z, 950.0f, gridScratch);
+            for (int oi : gridScratch) {
+                if (oi < 0 || oi >= int(enemies.size())) continue;
+                const EnemyInfo& o = enemies[size_t(oi)];
                 if (o.isAntiNuke && dist2D(e.x, e.z, o.x, o.z) < 950.0f)
                     antiCover++;
             }
@@ -10684,7 +10858,10 @@ public:
             }
         }
         int antiNear = 0;
-        for (const EnemyInfo& e : enemies) {
+        enemyGrid.query(tx, tz, 900.0f, gridScratch);
+        for (int oi : gridScratch) {
+            if (oi < 0 || oi >= int(enemies.size())) continue;
+            const EnemyInfo& e = enemies[size_t(oi)];
             if (e.isAntiNuke && dist2D(e.x, e.z, tx, tz) < 900.0f) antiNear++;
         }
         (void)bestAntiCover;
@@ -11019,10 +11196,11 @@ public:
         Military::formationOffset(u.id, baseR, rear, front, dx, dz);
         float px = bx + dx;
         float pz = bz + dz;
-        if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) { x = px; z = pz; }
-        else if ((bx != cx || bz != cz) && isUnitOpenGround(bx, bz, 45.0f, 35.0f)) {
+        if (isUnitOpenGround(px, pz, 45.0f, 35.0f)) {
+            x = px; z = pz;
+        } else if ((bx != cx || bz != cz) && isUnitOpenGround(bx, bz, 45.0f, 35.0f)) {
             x = bx; z = bz;
-        } else if (!isUnitOpenGround(x, z, 45.0f, 35.0f)) {
+        } else {
             x = cx; z = cz;
         }
     }
@@ -11359,25 +11537,32 @@ public:
         }
         const EnemyInfo* outerThreat = nullptr;
         float outerThreatD = 1e30f;
-        for (const EnemyInfo& e : enemies) {
-            if (e.isAir) continue;
-            bool hitsOuterMex = false;
-            for (const UnitInfo& u : ownUnits) {
-                if (u.beingBuilt) continue;
-                float homeD = dist2D(u.x, u.z, home[0], home[2]);
-                if (homeD <= 1200.0f) continue;
-                if (u.isExtractor) {
-                    if (dist2D(u.x, u.z, e.x, e.z) < 650.0f) {
+        struct OuterAsset { float x, z, reach2; };
+        std::vector<OuterAsset> outerAssets;
+        for (const UnitInfo& u : ownUnits) {
+            if (u.beingBuilt) continue;
+            float reach = 0.0f;
+            if (u.isExtractor) reach = 650.0f;
+            else if (isConstructionUnit(u)) reach = 750.0f;
+            else continue;
+            float hx = u.x - home[0], hz = u.z - home[2];
+            if (hx * hx + hz * hz <= 1200.0f * 1200.0f) continue;
+            outerAssets.push_back({u.x, u.z, reach * reach});
+        }
+        if (!outerAssets.empty()) {
+            for (const EnemyInfo& e : enemies) {
+                if (e.isAir) continue;
+                bool hitsOuterMex = false;
+                for (const OuterAsset& a : outerAssets) {
+                    float dx = a.x - e.x, dz = a.z - e.z;
+                    if (dx * dx + dz * dz < a.reach2) {
                         hitsOuterMex = true; break;
                     }
-                } else if (isConstructionUnit(u) &&
-                           dist2D(u.x, u.z, e.x, e.z) < 750.0f) {
-                    hitsOuterMex = true; break;
                 }
+                if (!hitsOuterMex) continue;
+                float d = dist2D(e.x, e.z, home[0], home[2]);
+                if (d < outerThreatD) { outerThreatD = d; outerThreat = &e; }
             }
-            if (!hitsOuterMex) continue;
-            float d = dist2D(e.x, e.z, home[0], home[2]);
-            if (d < outerThreatD) { outerThreatD = d; outerThreat = &e; }
         }
         float defendRadius = (aggression == 0) ? 3600.0f : (aggression == 2 ? 2800.0f : 3000.0f);
         const EnemyInfo* threat = nullptr;
@@ -11669,7 +11854,7 @@ public:
             }
             if (!guardTarget) {
                 for (const UnitInfo& u : ownUnits) {
-                    if (u.beingBuilt || !contains(lower(defName(u.def)), "com")) continue;
+                    if (u.beingBuilt || !isCommanderDef(u.def)) continue;
                     guardTarget = &u;
                     break;
                 }
@@ -12166,9 +12351,13 @@ public:
                     auto raidValue = [&](int defId, bool fromMemory) -> float {
                         return staticEconomyValue(defId, fromMemory);
                     };
+                    std::vector<int> raidNearIds;
                     auto raidDangerAt = [&](float tx0, float tz0) -> float {
                         float danger = 0.0f;
-                        for (const EnemyInfo& o : enemies) {
+                        enemyGrid.query(tx0, tz0, 950.0f, raidNearIds);
+                        for (int oi : raidNearIds) {
+                            if (oi < 0 || oi >= int(enemies.size())) continue;
+                            const EnemyInfo& o = enemies[size_t(oi)];
                             if (o.radarOnly || o.isEconomy || o.isConstructor ||
                                 o.isExtractor)
                                 continue;
@@ -12507,9 +12696,13 @@ public:
                     bool fromMemory = false;
                     bool valid = false;
                 } airBestCand;
+                std::vector<int> aaNearIds;
                 auto airAAThreatAt = [&](float tx0, float tz0) -> float {
                     float aa = 0.0f;
-                    for (const EnemyInfo& o : enemies) {
+                    enemyGrid.query(tx0, tz0, 900.0f, aaNearIds);
+                    for (int oi : aaNearIds) {
+                        if (oi < 0 || oi >= int(enemies.size())) continue;
+                        const EnemyInfo& o = enemies[size_t(oi)];
                         float dist = dist2D(o.x, o.z, tx0, tz0);
                         if (dist >= 900.0f) continue;
                         auto od = defs.find(o.def);
@@ -12547,7 +12740,10 @@ public:
                         float mxx = (home[0] + tx0) * 0.5f;
                         float mzz = (home[2] + tz0) * 0.5f;
                         float routeAA = 0.0f;
-                        for (const EnemyInfo& re : enemies) {
+                        enemyGrid.query(mxx, mzz, 900.0f, aaNearIds);
+                        for (int ri : aaNearIds) {
+                            if (ri < 0 || ri >= int(enemies.size())) continue;
+                            const EnemyInfo& re = enemies[size_t(ri)];
                             if (re.radarOnly) continue;
                             auto rd = defs.find(re.def);
                             if (rd == defs.end()) continue;
@@ -12850,10 +13046,7 @@ public:
             float bestNavalD = 1e30f;
             for (const EnemyInfo& e : enemies) {
                 if (e.radarOnly || e.isAir) continue;
-                bool waterEnemy = isWaterOnlyDef(e.def);
-                if (!waterEnemy && cb->Map_getElevationAt &&
-                    cb->Map_getElevationAt(aiId, e.x, e.z) < -1.0f)
-                    waterEnemy = true;
+                bool waterEnemy = isWaterOnlyDef(e.def) || enemyIsOnWater(e);
                 if (!waterEnemy) continue;
                 float d = dist2D(e.x, e.z, navalRallyX, navalRallyZ);
                 if (d > 6500.0f) continue;

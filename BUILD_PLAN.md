@@ -1,8 +1,8 @@
 # KorgAI Build Plan
 
-Version: 0.10.2
+Version: 0.10.3
 Project: `korgai/`
-Package: `dist/korgai-v0.10.2.zip`
+Package: `dist/korgai-v0.10.3.zip`
 
 ## Current build (already in the zip)
 
@@ -108,6 +108,7 @@ Package: `dist/korgai-v0.10.2.zip`
 - [x] v0.6.56: review bug fixes (squad assessment, focus fallback, enemy economy/air intel dedupe, factory order retirement, air-plant log, coastal defense) and cleanup of external names/paths
 - [x] v0.6.57: security/bounds review: callback count caps and null guards, strict-weak-order sort comparators, spatial/vision/map bounds hardening, spot-loss bounds check, coastal AA fallback, stale-map pruning
 - [x] v0.7.0: radical throughput economy, local raid isolation, map front staging/chokes, allied fortification and status telemetry
+- [x] v0.10.3: second CPU audit: cached def flags/names and unit team/def lookups, per-tick neutral-unit cache, nano guard-target cache, enemy spatial grid for strategic/raid/air/builder-safety queries, formation terrain cache + duplicate probe removal, cached/reusable land-corridor BFS, enemy water cache, remote-asset outer threat scan, spot heat index; 135 mock scenarios pass; warning-clean.
 - [x] v0.10.2: CPU guardrails: wall-clock soft/hard tick budgets, adaptive builder batch and placement cell limits, deferred placement/pending/spot scans, fair rotation on defer, optional stage skip on overloaded ticks, `placeCap=`/`builderCap=`/`cpuGuard=` perf telemetry, slow-callback guardrail test; 135 mock scenarios pass; warning-clean.
 - [x] v0.10.1: CPU/playability fix: shared per-tick spot-claim cache in placement scans, bounded/cached placement failures, T2/nano/defense/AA search caps and retry cooldown, feature scan/meta caches, rotated idle-builder batches, `placeCells=` perf telemetry; 134 mock scenarios pass; warning-clean.
 - [x] v0.10.0: BAR three-legged economy guide: startup queue 2 mex -> generator -> 3rd mex + generator -> lab -> 2 turrets + energy storage; constructor/raider/resurrect/second-constructor factory rhythm; single T1 lab with turret build power and storage discovery (energy/metal); early converter cap 2; T2 gate 6 min + bank/reclaim >=1000 + 20 metal/s + 300 energy/s; T1 lab/spare solar/early converter bank reclaim with permanent T1 lab retirement; Commander/T1 construction assist on T2 mex upgrades; fusion stepping stones and AFUS build-power gate (20 turrets / 4000 BP, 2 fusions, advanced converters); turret count rule 1 per 100 E/s and 5 metal/s; heavy-project factory batch pause (max 2 min); 134 mock scenarios pass; warning-clean.
@@ -199,7 +200,7 @@ Package: `dist/korgai-v0.10.2.zip`
 1. Close BAR completely.
 2. Use updated zip:
    ```
-   dist/korgai-v0.10.2.zip
+   dist/korgai-v0.10.3.zip
    ```
 3. Copy to Windows, extract, run **`Install.bat`**.
 4. Start a skirmish: e.g. **KorgAI vs KorgAI** on Comet Catcher Remake or a standard map, 1v1 or 2v2.
@@ -625,6 +626,7 @@ Package: `dist/korgai-v0.10.2.zip`
   markers, high-ground LRPC candidate placement with log, cost-derived gantry carry threshold,
   scenario 120 enemy-mobile-memory; all 120 pass; warning-clean.
 
+- v0.10.3: second CPU audit: eliminated repeated lowercase-string allocations and redundant Unit_getDef/Unit_getTeam callbacks with definition/unit caches; cached neutral units once per tick (removing per-pending getNeutralUnitsIn queries); cached nano-tower guard targets; enemy spatial grid for LRPC/nuke cluster scoring, raid danger, air AA route risk and builder safety; persistent formation terrain-check cache and duplicate open-ground probe removal; cached/reused land-corridor BFS; cached enemy water status; remote-only outer-threat scan; O(1) metal-spot heat lookup; 135 mock scenarios pass; warning-clean.
 - v0.10.2: runtime CPU guardrails: hard 25 ms tick cap on placement/builder/pending/spot work, 12 ms soft target that automatically shrinks builder batches and placement budgets with a smoothed tick-time EMA, optional support stage deferral on overloaded ticks, fair rotating defer of remaining builders, and `cpu guard:` / `placeCap=` / `builderCap=` / `cpuGuard=` diagnostics; scenario 135 simulates slow callbacks and verifies guard engagement; 135 mock scenarios pass; warning-clean.
 - v0.10.1: CPU/playability fix from the 8v8 log: shared per-tick extractor claim cache for building placement, bounded per-builder/per-tick placement candidate budgets with failure cooldowns, fewer T2/nano/defense/AA placement anchors/radii, cached feature scans and feature metadata, precomputed AA anchor coverage, rotated idle-builder batches, and `placeCells=` perf diagnostics; eliminates the 19-37 ms average / 220 ms max assign stalls; 134 mock scenarios pass; warning-clean.
 - v0.10.0: implemented the BAR complete economy scaling and startup guide: phase-1 opening queue (2 mex, generator, 3rd mex + generator, lab, turrets, storage), constructor-first factory rhythm with raiders/resurrection bot and second constructor, single T1 lab supported by construction turrets, wind/solar early targets and storage buildings, T1 converter trap limit, phase-3 T2 metal-bank transition (reclaim T1 lab/spare solars/early converters; retire T1 lab so it never rebuilds; T2 constructor extraction upgrade with Commander/T1 assists), phase-4 fusion stepping stones, AFUS heavy build-power gate (20+ turrets / ~4000 BP) with advanced-converter pairing and spare-fusion reclaim, construction-turret ratio rule, heavy-project factory batch pause, and telemetry; 134 mock scenarios pass; warning-clean.

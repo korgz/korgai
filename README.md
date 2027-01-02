@@ -3,7 +3,7 @@
 KorgAI is a small, original skirmish AI for **Beyond All Reason** (Recoil engine), written against
 the engine's public C AI interface.
 
-Version: **0.10.2**
+Version: **0.10.3**
 
 Short name: **KorgAI**
 
@@ -457,13 +457,13 @@ plus ships on water maps), and the offline tuning helper is simple log analysis.
 - `tools/install.ps1`, `tools/Install.bat`, `tools/install.sh` — installer helpers
 - `tools/analyze_log.py`, `tools/package.py` — offline log tuning report + zip packager
 - `IMPLEMENTATION_PLAN.md` — staged rewrite/improvement checklist
-- `dist/KorgAI/0.10.2/` — built AI files
-- `dist/korgai-v0.10.2.zip` — ready-to-transfer Windows package
+- `dist/KorgAI/0.10.3/` — built AI files
+- `dist/korgai-v0.10.3.zip` — ready-to-transfer Windows package
 
 ## Install on Windows
 
 1. Close BAR completely.
-2. Extract `dist/korgai-v0.10.2.zip` somewhere.
+2. Extract `dist/korgai-v0.10.3.zip` somewhere.
 3. Double-click **`Install.bat`**.
 
 The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Reason`,
@@ -471,7 +471,7 @@ The installer finds BAR automatically in `%LOCALAPPDATA%\Programs\Beyond-All-Rea
 It copies KorgAI to the newest engine under:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.10.2\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.10.3\
 ```
 
 It also turns off the lobby's "Simple AI list" (creates `devmode.txt` and sets
@@ -496,22 +496,22 @@ zip extracted with an extra wrapper folder still works. If auto-detection fails,
 BAR folder instead of closing immediately. Extract the whole zip first — do not double-click
 `Install.bat` from inside the Windows zip preview.
 
-Manual install: copy the whole `KorgAI\0.10.2` folder (containing `AIInfo.lua`, `AIOptions.lua`,
+Manual install: copy the whole `KorgAI\0.10.3` folder (containing `AIInfo.lua`, `AIOptions.lua`,
 `SkirmishAI.dll`) to:
 
 ```
-<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.10.2\
+<BAR>\data\engine\<engine>\AI\Skirmish\KorgAI\0.10.3\
 ```
 
-Do not copy the files directly into `AI\Skirmish\` and do not put `0.10.2` directly under
+Do not copy the files directly into `AI\Skirmish\` and do not put `0.10.3` directly under
 `AI\Skirmish\` — it must be inside the `KorgAI` subfolder. For example:
-`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.10.2\AIInfo.lua`.
+`C:\Games\Beyond-All-Reason\data\engine\recoil_2026.09.03\AI\Skirmish\KorgAI\0.10.3\AIInfo.lua`.
 Then turn off **Settings > Developer > Simple AI list** (or create `data\devmode.txt` first to see
 the Developer tab).
 
-Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.10.2**.
+Start BAR -> Skirmish or Host battle -> **Add AI** -> **KorgAI v0.10.3**.
 
-**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.10.2-0.10.2>`;
+**Version check:** the new `infolog.txt` must show `Skirmish AI <KorgAI v0.10.3-0.10.3>`;
 startup lines include `mex2=`, `air=`, `conv=`, `jam=`, and periodic status lines include `m=`,
 `mInc=`, `scout=` and `raid=`.
 
@@ -1155,6 +1155,18 @@ first factory.
     raid group separate; LRPC battery target focus; resurrection search around
     army field; lattice cluster cap/aisle/tiling counters.
   - Added 39th focus-fire and 40th obsolete-reclaim mock scenarios. All 40 pass.
+
+- v0.10.3 second CPU audit:
+  removed additional per-tick hot spots found across the whole decision tick:
+  cached lowercase definition names and classification flags plus per-unit
+  team/definition lookups; cached neutral units once per tick instead of
+  radial engine queries per pending site; cached nano-tower guard targets;
+  added an enemy spatial grid for strategic clusters, raid danger, air AA
+  risk and builder safety; cached formation terrain checks and removed a
+  duplicate open-ground probe; cached land-corridor BFS results with reusable
+  generation-stamped buffers; cached enemy water state; reduced outer-threat
+  scans to remote extractor/constructor assets; and removed a linear metal
+  spot heat lookup. 135 mock scenarios still pass.
 
 - v0.10.2 CPU guardrails:
   added runtime wall-clock protection so no single AI decision tick can keep
